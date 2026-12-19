@@ -1,0 +1,477 @@
+//! System-tray icon, menu and dialogs, written directly against Win32 (no GUI framework).
+
+use crate::{config, server, Shared, NOTIFY_DISPLAY_OFF};
+use std::cell::RefCell;
+use std::net::UdpSocket;
+use std::sync::{Arc, Mutex};
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::*;
+use windows_sys::Win32::System::Threading::CreateMutexW;
+use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+use windows_sys::Win32::UI::Shell::*;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_NOTIFY_BASE: u32 = WM_APP + 10;
+
+const ID_STATUS: usize = 1;
+const ID_PAIR: usize = 2;
+const ID_GAMEPAD: usize = 3;
+const ID_AUTOSTART: usize = 4;
+const ID_POWER: usize = 5;
+const ID_NEW_PIN: usize = 6;
+const ID_FORGET: usize = 7;
+const ID_QUIT: usize = 8;
+
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE: &str = "PCRemote";
+const VIGEM_URL: &str = "https://github.com/nefarius/ViGEmBus/releases/latest";
+
+struct Ui {
+    shared: Arc<Mutex<Shared>>,
+    icon_idle: HICON,
+    icon_connected: HICON,
+    icon_error: HICON,
+    taskbar_created: u32,
+    shown_error: bool,
+}
+
+thread_local! {
+    static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+}
+
+fn w(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn copy_w(dst: &mut [u16], s: &str) {
+    let mut n = 0;
+    for (d, c) in dst.iter_mut().zip(s.encode_utf16()) {
+        *d = c;
+        n += 1;
+    }
+    let end = n.min(dst.len() - 1);
+    dst[end] = 0;
+}
+
+pub fn post(hwnd: usize, what: u32) {
+    unsafe {
+        PostMessageW(hwnd as HWND, WM_NOTIFY_BASE + what, 0, 0);
+    }
+}
+
+fn message(hwnd: HWND, title: &str, text: &str, flags: u32) -> i32 {
+    unsafe { MessageBoxW(hwnd, w(text).as_ptr(), w(title).as_ptr(), flags | MB_SETFOREGROUND) }
+}
+
+/// Returns false (after telling the user) when another copy is already running.
+pub fn single_instance() -> bool {
+    unsafe {
+        CreateMutexW(std::ptr::null(), 1, w("Local\\PCRemoteDesktopCompanion").as_ptr());
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            message(
+                std::ptr::null_mut(),
+                "PC Remote",
+                "PC Remote is already running.\n\nLook for its icon in the system tray, next to the clock. \
+                 You may need to click the ^ arrow to see it.",
+                MB_ICONINFORMATION,
+            );
+            return false;
+        }
+    }
+    true
+}
+
+// ---------- start with Windows ----------
+
+pub fn autostart_enabled() -> bool {
+    unsafe {
+        let mut size = 0u32;
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w(RUN_KEY).as_ptr(),
+            w(RUN_VALUE).as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut size,
+        ) == ERROR_SUCCESS
+    }
+}
+
+pub fn set_autostart(on: bool) {
+    unsafe {
+        if on {
+            let Ok(exe) = std::env::current_exe() else { return };
+            let cmd = w(&format!("\"{}\"", exe.display()));
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                w(RUN_KEY).as_ptr(),
+                w(RUN_VALUE).as_ptr(),
+                REG_SZ,
+                cmd.as_ptr() as *const _,
+                (cmd.len() * 2) as u32,
+            );
+        } else {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, w(RUN_KEY).as_ptr(), w(RUN_VALUE).as_ptr());
+        }
+    }
+}
+
+// ---------- icon drawn in code (no resource files) ----------
+
+/// Rounded-square badge with a white phone outline, anti-aliased with signed distances.
+fn make_icon(size: i32, bg: (u8, u8, u8)) -> HICON {
+    fn rbox(px: f32, py: f32, hx: f32, hy: f32, r: f32) -> f32 {
+        let qx = px.abs() - hx + r;
+        let qy = py.abs() - hy + r;
+        let ox = qx.max(0.0);
+        let oy = qy.max(0.0);
+        (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+    }
+    let cov = |d: f32| (0.5 - d).clamp(0.0, 1.0);
+    let s = size as f32;
+    let mut pixels = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let px = x as f32 + 0.5 - s / 2.0;
+            let py = y as f32 + 0.5 - s / 2.0;
+            let badge = cov(rbox(px, py, s * 0.5 - 0.5, s * 0.5 - 0.5, s * 0.24));
+            let phone = rbox(px, py, s * 0.2, s * 0.33, s * 0.07);
+            let ring = cov(phone.abs() - s * 0.045);
+            let dot = cov(((px).powi(2) + (py - s * 0.2).powi(2)).sqrt() - s * 0.05);
+            let white = ring.max(dot);
+            let mix = |c: u8| (c as f32 * (1.0 - white) + 255.0 * white) as u8;
+            let i = ((y * size + x) * 4) as usize;
+            pixels[i] = mix(bg.2);
+            pixels[i + 1] = mix(bg.1);
+            pixels[i + 2] = mix(bg.0);
+            pixels[i + 3] = (badge * 255.0) as u8;
+        }
+    }
+    unsafe {
+        let mut bmi: BITMAPINFO = std::mem::zeroed();
+        bmi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bmi.bmiHeader.biWidth = size;
+        bmi.bmiHeader.biHeight = -size; // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let color = CreateDIBSection(std::ptr::null_mut(), &bmi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits as *mut u8, pixels.len());
+        let mask_bits = vec![0u8; ((size + 15) / 16 * 2 * size) as usize];
+        let mask = CreateBitmap(size, size, 1, 1, mask_bits.as_ptr() as *const _);
+        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let icon = CreateIconIndirect(&info);
+        DeleteObject(color as _);
+        DeleteObject(mask as _);
+        icon
+    }
+}
+
+fn local_ip() -> String {
+    UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| s.connect("8.8.8.8:80").map(|_| s))
+        .and_then(|s| s.local_addr())
+        .map(|a| a.ip().to_string())
+        .unwrap_or_else(|_| "unknown".into())
+}
+
+// ---------- tray icon ----------
+
+fn nid(hwnd: HWND) -> NOTIFYICONDATAW {
+    let mut n: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+    n.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+    n.hWnd = hwnd;
+    n.uID = 1;
+    n
+}
+
+fn tray_update(hwnd: HWND, add: bool) {
+    // Collect everything inside the borrow; show any dialog only after the borrow ends,
+    // because MessageBox pumps messages and re-enters wndproc.
+    let first_error = UI.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let ui = guard.as_mut()?;
+        let (icon, tip, balloons, error) = {
+            let mut sh = ui.shared.lock().unwrap();
+            let (icon, tip) = if sh.error.is_some() {
+                (ui.icon_error, "PC Remote: not working (click for details)".to_string())
+            } else if sh.connected.is_empty() {
+                (ui.icon_idle, format!("PC Remote: waiting for phone\nPIN {}", sh.cfg.pin))
+            } else {
+                (ui.icon_connected, format!("PC Remote: connected to {}", sh.connected.join(", ")))
+            };
+            (icon, tip, std::mem::take(&mut sh.balloons), sh.error.clone())
+        };
+        let mut n = nid(hwnd);
+        n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+        n.uCallbackMessage = WM_TRAY;
+        n.hIcon = icon;
+        copy_w(&mut n.szTip, &tip);
+        unsafe {
+            Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &n);
+        }
+        for (title, text) in balloons {
+            let mut b = nid(hwnd);
+            b.uFlags = NIF_INFO;
+            b.dwInfoFlags = NIIF_INFO;
+            copy_w(&mut b.szInfoTitle, &title);
+            copy_w(&mut b.szInfo, &text);
+            unsafe {
+                Shell_NotifyIconW(NIM_MODIFY, &b);
+            }
+        }
+        if error.is_some() && !ui.shown_error {
+            ui.shown_error = true;
+            error
+        } else {
+            None
+        }
+    });
+    if let Some(e) = first_error {
+        message(hwnd, "PC Remote", &e, MB_ICONWARNING);
+    }
+}
+
+fn shared() -> Arc<Mutex<Shared>> {
+    UI.with(|ui| ui.borrow().as_ref().unwrap().shared.clone())
+}
+
+fn show_pairing(hwnd: HWND) {
+    let (pin, error, connected) = {
+        let sh = shared();
+        let sh = sh.lock().unwrap();
+        (sh.cfg.pin.clone(), sh.error.clone(), sh.connected.clone())
+    };
+    if let Some(e) = error {
+        message(hwnd, "PC Remote", &e, MB_ICONWARNING);
+        return;
+    }
+    let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let spaced: String = pin.chars().map(|c| format!("{c} ")).collect();
+    let status = if connected.is_empty() {
+        "No phone connected right now.".to_string()
+    } else {
+        format!("Connected: {}", connected.join(", "))
+    };
+    let text = format!(
+        "Pairing PIN:   {spaced}\n\n\
+         To connect a phone:\n\
+         1.  Connect the phone to the same Wi-Fi as this PC.\n\
+         2.  Open PC Remote on the phone and tap \"{pc}\".\n\
+         3.  Enter the PIN above. You only need to do this once.\n\n\
+         Phone can't find this PC? Enter this address on the phone: {}\n\n\
+         {status}",
+        local_ip()
+    );
+    message(hwnd, "PC Remote: pair a phone", &text, MB_ICONINFORMATION);
+}
+
+fn show_menu(hwnd: HWND) {
+    let (connected, pin, gamepad_ok, power, has_devices, error) = {
+        let sh = shared();
+        let sh = sh.lock().unwrap();
+        (
+            sh.connected.clone(),
+            sh.cfg.pin.clone(),
+            sh.gamepad_ok,
+            sh.cfg.power_allowed,
+            !sh.cfg.devices.is_empty(),
+            sh.error.is_some(),
+        )
+    };
+    let autostart = autostart_enabled();
+    unsafe {
+        let m = CreatePopupMenu();
+        let add = |flags: u32, id: usize, text: &str| {
+            AppendMenuW(m, flags, id, w(text).as_ptr());
+        };
+        let status = if error {
+            "Not working (click \"Pair\" for details)".to_string()
+        } else if connected.is_empty() {
+            "Waiting for a phone…".to_string()
+        } else {
+            format!("Connected: {}", connected.join(", "))
+        };
+        add(MF_STRING | MF_GRAYED, ID_STATUS, &status);
+        add(MF_SEPARATOR, 0, "");
+        add(MF_STRING, ID_PAIR, &format!("Pair a phone…   (PIN {pin})"));
+        if gamepad_ok {
+            add(MF_STRING | MF_GRAYED, ID_GAMEPAD, "Gamepad: ready");
+        } else {
+            add(MF_STRING, ID_GAMEPAD, "Gamepad: install driver (ViGEmBus)…");
+        }
+        add(MF_SEPARATOR, 0, "");
+        add(MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
+        add(
+            MF_STRING | if power { MF_CHECKED } else { 0 },
+            ID_POWER,
+            "Allow phone to sleep / shut down / restart this PC",
+        );
+        add(MF_STRING, ID_NEW_PIN, "Change PIN");
+        add(MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget all paired phones…");
+        add(MF_SEPARATOR, 0, "");
+        add(MF_STRING, ID_QUIT, "Quit PC Remote");
+        SetMenuDefaultItem(m, ID_PAIR as u32, 0);
+
+        let mut pt = POINT { x: 0, y: 0 };
+        GetCursorPos(&mut pt);
+        SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(m, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd, std::ptr::null());
+        PostMessageW(hwnd, WM_NULL, 0, 0);
+        DestroyMenu(m);
+        on_command(hwnd, cmd as usize);
+    }
+}
+
+fn on_command(hwnd: HWND, cmd: usize) {
+    let sh = shared();
+    match cmd {
+        ID_PAIR => show_pairing(hwnd),
+        ID_GAMEPAD => {
+            let text = "The gamepad needs the free ViGEmBus driver on this PC.\n\n\
+                        Open the download page now? Install \"ViGEmBus_Setup\", then the gamepad \
+                        works without restarting PC Remote.";
+            if message(hwnd, "PC Remote: gamepad driver", text, MB_YESNO | MB_ICONQUESTION) == IDYES {
+                unsafe {
+                    ShellExecuteW(hwnd, w("open").as_ptr(), w(VIGEM_URL).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+                }
+            }
+        }
+        ID_AUTOSTART => set_autostart(!autostart_enabled()),
+        ID_POWER => {
+            let mut s = sh.lock().unwrap();
+            s.cfg.power_allowed = !s.cfg.power_allowed;
+            s.cfg.save();
+        }
+        ID_NEW_PIN => {
+            let pin = {
+                let mut s = sh.lock().unwrap();
+                s.cfg.pin = config::new_pin();
+                s.cfg.save();
+                s.cfg.pin.clone()
+            };
+            message(
+                hwnd,
+                "PC Remote",
+                &format!("New PIN: {pin}\n\nPhones that are already paired stay connected."),
+                MB_ICONINFORMATION,
+            );
+        }
+        ID_FORGET => {
+            let text = "Forget all paired phones?\n\nThey will be disconnected and will need the PIN to connect again.";
+            if message(hwnd, "PC Remote", text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
+                let mut s = sh.lock().unwrap();
+                s.cfg.devices.clear();
+                s.cfg.save();
+                s.revoke_all = true;
+            }
+        }
+        ID_QUIT => unsafe {
+            DestroyWindow(hwnd);
+        },
+        _ => {}
+    }
+    tray_update(hwnd, false);
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let taskbar_created = UI.with(|ui| ui.borrow().as_ref().map(|u| u.taskbar_created).unwrap_or(0));
+    match msg {
+        WM_TRAY => {
+            match lp as u32 {
+                WM_LBUTTONUP => show_pairing(hwnd),
+                WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
+                _ => {}
+            }
+            0
+        }
+        m if m == WM_NOTIFY_BASE + NOTIFY_DISPLAY_OFF => unsafe {
+            DefWindowProcW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER as usize, 2)
+        },
+        m if m >= WM_NOTIFY_BASE && m < WM_NOTIFY_BASE + 8 => {
+            tray_update(hwnd, false);
+            0
+        }
+        m if m == taskbar_created && m != 0 => {
+            // Explorer restarted: our icon vanished, add it again.
+            tray_update(hwnd, true);
+            0
+        }
+        WM_DESTROY => {
+            let n = nid(hwnd);
+            unsafe {
+                Shell_NotifyIconW(NIM_DELETE, &n);
+                PostQuitMessage(0);
+            }
+            0
+        }
+        _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
+    }
+}
+
+pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let inst = GetModuleHandleW(std::ptr::null());
+        let class = w("PCRemoteTray");
+        let wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: std::ptr::null_mut(),
+            hCursor: std::ptr::null_mut(),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class.as_ptr(),
+        };
+        RegisterClassW(&wc);
+        let size = GetSystemMetrics(SM_CXSMICON).max(16);
+        UI.with(|ui| {
+            *ui.borrow_mut() = Some(Ui {
+                shared: shared.clone(),
+                icon_idle: make_icon(size, (0x25, 0x63, 0xEB)),
+                icon_connected: make_icon(size, (0x16, 0xA3, 0x4A)),
+                icon_error: make_icon(size, (0xDC, 0x26, 0x26)),
+                taskbar_created: RegisterWindowMessageW(w("TaskbarCreated").as_ptr()),
+                shown_error: false,
+            })
+        });
+        let hwnd = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            w("PC Remote").as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            inst,
+            std::ptr::null(),
+        );
+        on_hwnd(hwnd as usize);
+        tray_update(hwnd, true);
+
+        let net = shared.clone();
+        std::thread::Builder::new()
+            .name("net".into())
+            .spawn(move || server::run(net))
+            .expect("spawn network thread");
+
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    // Release anything the phone was holding before we exit.
+    std::process::exit(0);
+}

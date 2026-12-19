@@ -1,0 +1,161 @@
+//! Injects mouse/keyboard input with SendInput and runs system actions.
+
+use std::mem::size_of;
+use std::os::windows::process::CommandExt;
+use windows_sys::Win32::System::Power::SetSuspendState;
+use windows_sys::Win32::System::Shutdown::{ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn send(inputs: &[INPUT]) {
+    if inputs.is_empty() {
+        return;
+    }
+    unsafe {
+        SendInput(inputs.len() as u32, inputs.as_ptr(), size_of::<INPUT>() as i32);
+    }
+}
+
+fn mouse(dx: i32, dy: i32, data: i32, flags: u32) -> INPUT {
+    let mut i: INPUT = unsafe { std::mem::zeroed() };
+    i.r#type = INPUT_MOUSE;
+    i.Anonymous.mi = MOUSEINPUT { dx, dy, mouseData: data as u32, dwFlags: flags as _, time: 0, dwExtraInfo: 0 };
+    i
+}
+
+fn is_extended(vk: u16) -> bool {
+    matches!(
+        vk,
+        0x21..=0x28   // PgUp PgDn End Home arrows
+        | 0x2C..=0x2E // PrintScreen Insert Delete
+        | 0x5B..=0x5D // LWin RWin Apps
+        | 0x6F        // Numpad /
+        | 0x90        // NumLock
+        | 0xA3 | 0xA5 // RCtrl RAlt
+    )
+}
+
+fn key(vk: u16, down: bool) -> INPUT {
+    let mut i: INPUT = unsafe { std::mem::zeroed() };
+    i.r#type = INPUT_KEYBOARD;
+    let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
+    let mut flags = 0u32;
+    if is_extended(vk) {
+        flags |= KEYEVENTF_EXTENDEDKEY as u32;
+    }
+    if !down {
+        flags |= KEYEVENTF_KEYUP as u32;
+    }
+    i.Anonymous.ki = KEYBDINPUT { wVk: vk, wScan: scan, dwFlags: flags as _, time: 0, dwExtraInfo: 0 };
+    i
+}
+
+fn unicode(unit: u16, down: bool) -> INPUT {
+    let mut i: INPUT = unsafe { std::mem::zeroed() };
+    i.r#type = INPUT_KEYBOARD;
+    let mut flags = KEYEVENTF_UNICODE as u32;
+    if !down {
+        flags |= KEYEVENTF_KEYUP as u32;
+    }
+    i.Anonymous.ki = KEYBDINPUT { wVk: 0, wScan: unit, dwFlags: flags as _, time: 0, dwExtraInfo: 0 };
+    i
+}
+
+pub fn mouse_move(dx: i16, dy: i16) {
+    send(&[mouse(dx as i32, dy as i32, 0, MOUSEEVENTF_MOVE as u32)]);
+}
+
+/// 1 left, 2 right, 3 middle, 4 back (X1), 5 forward (X2).
+pub fn mouse_button(button: u8, down: bool) {
+    let (flags, data) = match (button, down) {
+        (1, true) => (MOUSEEVENTF_LEFTDOWN, 0),
+        (1, false) => (MOUSEEVENTF_LEFTUP, 0),
+        (2, true) => (MOUSEEVENTF_RIGHTDOWN, 0),
+        (2, false) => (MOUSEEVENTF_RIGHTUP, 0),
+        (3, true) => (MOUSEEVENTF_MIDDLEDOWN, 0),
+        (3, false) => (MOUSEEVENTF_MIDDLEUP, 0),
+        (4, true) => (MOUSEEVENTF_XDOWN, 1),
+        (4, false) => (MOUSEEVENTF_XUP, 1),
+        (5, true) => (MOUSEEVENTF_XDOWN, 2),
+        (5, false) => (MOUSEEVENTF_XUP, 2),
+        _ => return,
+    };
+    send(&[mouse(0, 0, data, flags as u32)]);
+}
+
+pub fn scroll(v: i16, h: i16) {
+    let mut ev = Vec::with_capacity(2);
+    if v != 0 {
+        ev.push(mouse(0, 0, v as i32, MOUSEEVENTF_WHEEL as u32));
+    }
+    if h != 0 {
+        ev.push(mouse(0, 0, h as i32, MOUSEEVENTF_HWHEEL as u32));
+    }
+    send(&ev);
+}
+
+pub fn key_event(vk: u16, down: bool) {
+    send(&[key(vk, down)]);
+}
+
+pub fn key_tap(vk: u16) {
+    send(&[key(vk, true), key(vk, false)]);
+}
+
+pub fn combo(vks: &[u16]) {
+    let mut ev: Vec<INPUT> = vks.iter().map(|&v| key(v, true)).collect();
+    ev.extend(vks.iter().rev().map(|&v| key(v, false)));
+    send(&ev);
+}
+
+pub fn text(s: &str) {
+    let mut ev = Vec::with_capacity(s.len() * 2);
+    for ch in s.chars() {
+        match ch {
+            '\n' => {
+                ev.push(key(0x0D, true));
+                ev.push(key(0x0D, false));
+            }
+            '\r' => {}
+            '\t' => {
+                ev.push(key(0x09, true));
+                ev.push(key(0x09, false));
+            }
+            _ => {
+                let mut buf = [0u16; 2];
+                for &unit in ch.encode_utf16(&mut buf).iter() {
+                    ev.push(unicode(unit, true));
+                    ev.push(unicode(unit, false));
+                }
+            }
+        }
+    }
+    send(&ev);
+}
+
+fn run(program: &str, args: &[&str]) {
+    let _ = std::process::Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).spawn();
+}
+
+/// Returns true if the action is "display off", which must run on the UI thread.
+pub fn system(action: u8, power_allowed: bool) -> bool {
+    match action {
+        1 => unsafe {
+            LockWorkStation();
+        },
+        5 => run("shutdown", &["/a"]),
+        7 => return true,
+        2 | 3 | 4 | 6 if !power_allowed => {}
+        2 => unsafe {
+            SetSuspendState(0, 0, 0);
+        },
+        3 => run("shutdown", &["/s", "/t", "20", "/c", "PC Remote: shutting down in 20 seconds."]),
+        4 => run("shutdown", &["/r", "/t", "20", "/c", "PC Remote: restarting in 20 seconds."]),
+        6 => unsafe {
+            ExitWindowsEx(EWX_LOGOFF, 0 as SHUTDOWN_REASON);
+        },
+        _ => {}
+    }
+    false
+}

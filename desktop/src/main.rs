@@ -1,0 +1,65 @@
+#![windows_subsystem = "windows"]
+//! PC Remote desktop companion: a tiny tray app that receives input from the phone.
+
+mod config;
+mod gamepad;
+mod input;
+mod proto;
+mod server;
+mod tray;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// State shared between the UI thread (tray) and the network thread.
+pub struct Shared {
+    pub cfg: config::Config,
+    /// Names of phones currently connected.
+    pub connected: Vec<String>,
+    pub gamepad_ok: bool,
+    /// Fatal startup problem to show the user (e.g. port already in use).
+    pub error: Option<String>,
+    /// (title, text) notifications waiting to be shown by the tray.
+    pub balloons: Vec<(String, String)>,
+    /// Set by "Forget all phones"; the server drops live sessions on its next tick.
+    pub revoke_all: bool,
+}
+
+pub const NOTIFY_REFRESH: u32 = 0;
+pub const NOTIFY_DISPLAY_OFF: u32 = 1;
+
+static UI_HWND: AtomicUsize = AtomicUsize::new(0);
+
+/// Wakes the tray thread from any thread.
+pub fn notify_ui(what: u32) {
+    let hwnd = UI_HWND.load(Ordering::Acquire);
+    if hwnd != 0 {
+        tray::post(hwnd, what);
+    }
+}
+
+fn main() {
+    if !tray::single_instance() {
+        return;
+    }
+    let cfg = config::Config::load();
+    let first_run = cfg.first_run;
+    let shared = Arc::new(Mutex::new(Shared {
+        cfg,
+        connected: Vec::new(),
+        gamepad_ok: false,
+        error: None,
+        balloons: Vec::new(),
+        revoke_all: false,
+    }));
+    if first_run {
+        tray::set_autostart(true);
+        shared.lock().unwrap().balloons.push((
+            "PC Remote is running".into(),
+            "Click this icon to see the pairing PIN. If Windows asks, allow access on private networks.".into(),
+        ));
+    } else if tray::autostart_enabled() {
+        tray::set_autostart(true); // keep the path current if the exe moved
+    }
+    tray::run(shared, |hwnd| UI_HWND.store(hwnd, Ordering::Release));
+}
