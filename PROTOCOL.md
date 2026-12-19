@@ -48,6 +48,7 @@ More UDP types:
 | type | R | payload | meaning |
 |---|---|---|---|
 | `0x13` ABS_MOVE | | x u16, y u16 | pointer to a point of the streamed (primary) screen, 0..65535 |
+| `0x14` TOUCH | | n u8, n × (id u8, x u16, y u16) | every finger currently down (Touch mode), injected as real Windows touch; n = 0 lifts all (sent 3×). Older seqs dropped; the PC lifts all fingers after 0.6 s of silence, so the phone repeats the state every 150 ms while fingers rest |
 | `0x50` MEDIA_INFO | | none | PC answers `0x51`: volume u8, muted u8, playing u8, title (u16 len + UTF-8), artist (same) |
 | `0x52` SET_VOLUME | | percent u8 | master volume, latest wins |
 
