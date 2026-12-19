@@ -1,4 +1,4 @@
-# PC Remote wire protocol (v2, app + receiver 1.3.0)
+# PC Remote wire protocol (v2, app + receiver 1.3.0 and later)
 
 One UDP socket and one TCP listener, port **47800**, little-endian. Version byte is **2**.
 v2 is not compatible with v1 (1.2.1 and older): v1 had no encryption and used version byte 1.
@@ -54,7 +54,7 @@ times; the PC ignores duplicate seqs. Everything else is latest-state-wins.
 |---|---|---|---|
 | `0x05` PING | | t u32 | sent every 1 s; PC answers PONG |
 | `0x06` PONG | | t u32, caps u8, player u8 | caps bit0 gamepad ready, bit1 power allowed, bit2 files waiting on PC, bit3 file browsing allowed. player 1-4 = gamepad slot, 0 = none, 5 = all four slots taken |
-| `0x07` ACK | | seq u32 | PC to phone |
+| `0x07` ACK | | none | PC to phone; the seq field of the sealed header is the seq being acknowledged |
 | `0x09` BYE | R | none | phone disconnects; PC releases everything held |
 | `0x10` MOVE | | dx i16, dy i16 | relative mouse move |
 | `0x11` BUTTON | R | button u8 (1 L, 2 R, 3 M, 4 back, 5 forward), action u8 (0 up, 1 down, 2 click) | per button, older seq ignored |

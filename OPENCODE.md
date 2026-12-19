@@ -1,7 +1,7 @@
 # PC Remote: handoff notes for Claude / any coding agent
 
-Read this before touching the repo. It is written by the session that took over from Claude
-after it hit its usage limit on 2026-12-19 and finished the v1.3.0 release.
+Read this before touching the repo. Started by the OpenCode session that took over from Claude
+on 2026-12-19 and shipped v1.3.0; updated by Claude on 2026-12-20 for v1.3.1 (widget rework).
 
 ## What this is
 
@@ -17,19 +17,21 @@ User preferences: minimal, low-resource, clean; JNToolz card style (pure black b
 cards with thin borders, one red accent, Nothing's fonts); no emojis; flat UI; user does phone
 testing themselves, the agent builds and publishes.
 
-## Current state (after v1.3.0)
+## Current state (after v1.3.1)
 
-- **Published:** v1.3.0 (2026-12-19), tag `v1.3.0`, assets `PCRemote.apk` then `PCRemote.exe`.
+- **Published:** v1.3.1 (2026-12-20), tag `v1.3.1`, assets `PCRemote.apk` then `PCRemote.exe`.
+  v1.3.0 (2026-12-19) was the v2 security release.
   `release/` holds the same two files and is tracked in git.
-- **Version numbers:** `android/app/build.gradle.kts` `versionCode = 130`, `versionName = "1.3.0"`;
-  `desktop/Cargo.toml` `version = "1.3.0"`. Bump both every release (Claude's 1.1.0-1.2.1 releases
+- **Version numbers:** `android/app/build.gradle.kts` `versionCode = 131`, `versionName = "1.3.1"`;
+  `desktop/Cargo.toml` `version = "1.3.1"`. Bump both every release (Claude's 1.1.0-1.2.1 releases
   forgot this; they all still said 1.0.0).
 - **v2 security cutover:** pairing is P-256 ECDH, everything afterwards is AES-256-GCM. v1.3.0
-  cannot talk to 1.2.1 or older. The laptop still had the old receiver installed when v1.3.0 was
-  published; run `desktop/install.ps1` to replace it. Every phone must pair once more.
+  cannot talk to 1.2.1 or older. Every phone must pair once more. The laptop runs the v1.3.0
+  receiver (installed 2026-12-19); 1.3.1 changed only the phone app, so the receiver need not be
+  reinstalled (its exe differs only in the version number).
 - **Tests:** the only checked-in tests are 6 Rust unit tests in the desktop crate (`cd desktop;
   cargo test --release`): crypto ECDH/AEAD round-trip and tamper check, tray base64, private IP
-  listing, touch injection availability, media-info read, screen encode. All 6 pass on v1.3.0.
+  listing, touch injection availability, media-info read, screen encode. All 6 pass on v1.3.1.
   Claude's 24-check "plays the phone's role" script was in its scratchpad and was never added to
   the repo. The Android side compiles but has not been run on a real phone as of the v1.3.0 publish.
 
@@ -43,8 +45,28 @@ testing themselves, the agent builds and publishes.
 - Screenshot to phone (Pictures/PC Remote), PC folder browser + file download (tray toggle
   "Allow phones to browse and download files").
 - Up to 4 phones as gamepads (P1-P4, player number in PONG), editable gamepad layout with Reset.
-- Home widgets: Power, Speaker, Clipboard, PC stats (dot-matrix font).
+- Home widgets: Power, Speaker, Clipboard, PC stats (dot-matrix font). Reworked in 1.3.1, see below.
 - JNToolz AMOLED theme, light/dark picker removed.
+
+## Widgets (1.3.1)
+
+All in `android/.../widget/`. The **Speaker** widget is the reference look the user likes (one
+`#202121` card, one big white icon, red card when on); do not change it.
+
+- **Power / Clipboard:** one card (`widget_card*`), tap zones are `widget_hit` (a rounded ripple,
+  invisible until pressed). The old `widget_button` oval was deleted: stretched by `weight` it became a
+  squashed ellipse, which is why the user said these looked bad. Icons are a fixed 26dp; labels are
+  `@style/WidgetLabel` (values/widget_styles.xml). Shut down is the only red icon.
+- **PC status:** still a bitmap (`StatsWidget.render`) for the Ndot font. Auto-fit numbers per cell,
+  a load bar per metric (red when hot: >= 85%, >= 85 degrees, battery <= 15% not charging), 2x2 grid
+  when tall and narrow, header/footer dropped on small sizes, dimmed when offline, `NO DATA` before
+  the first reading. Bitmap capped at 200k pixels (binder limit).
+- **Look options** per widget id (`WidgetLook`, prefs `widget_look`): background Solid / Glass / None,
+  labels Auto / On / Off (Auto = height >= 64dp), Power buttons on/off. Set on
+  `WidgetConfigActivity` (launcher opens it on placement on older Android, and from long-press,
+  Reconfigure; `configuration_optional` so Android 12+ places it straight away). The preview there is
+  the real `RemoteViews` built with `clicks = false`, so tapping it never sends anything.
+- More tab, "Add widgets" now lets the user pick one widget (launchers show one pin dialog at a time).
 
 ## Build
 
@@ -55,7 +77,7 @@ cd desktop; cargo build --release --manifest-path Cargo.toml   # or: cargo build
 cd android; .\gradlew.bat assembleRelease --console=plain
 ```
 
-Both were verified building clean for v1.3.0 (only Compose deprecation warnings in GamepadScreen.kt).
+Both were verified building clean for v1.3.1 (only Compose deprecation warnings in GamepadScreen.kt).
 
 ## Release checklist
 
@@ -72,8 +94,8 @@ Both were verified building clean for v1.3.0 (only Compose deprecation warnings 
    `%LOCALAPPDATA%\Programs\PCRemote`, recreates firewall rules for UDP+TCP 47800, starts it). The
    user does the phone install and pairing test.
 
-Shortcut: `gh release view v1.2.1 -R JudeCJz/pc-remote --json assets` shows asset names match
-`PCRemote.apk` / `PCRemote.exe`.
+Check: `gh release view vX.Y.Z -R JudeCJz/pc-remote --json assets` (asset names `PCRemote.apk`, `PCRemote.exe`,
+APK uploaded first).
 
 ## Gotchas
 
@@ -93,10 +115,12 @@ Shortcut: `gh release view v1.2.1 -R JudeCJz/pc-remote --json assets` shows asse
 
 ## What is left / known rough edges
 
-1. **On-device testing of v1.3.0** was not done by the agent: pairing (PIN + QR), screen view,
-   speaker, file browser, screenshot, widgets, 4-controller slots.
+1. **On-device testing** was not done by the agent (no phone or emulator attached): pairing (PIN + QR),
+   screen view, speaker, file browser, screenshot, 4-controller slots, and the 1.3.1 widgets and
+   their configure screen. The user tests on the phone.
 2. **More screen** is wired up but rough; stats line is plain (Claude's note).
-3. **Laptop receiver** still needs `desktop/install.ps1` run to move from v1.2.x to v1.3.0.
+3. Narrow Power widgets (2 cells wide) crowd five 26dp icons; the user can hide buttons in the
+   widget's look options. An automatic 2-row layout would be the next step if they complain.
 4. **No automated phone-side tests** in the repo; consider promoting the crypto round-trip script
    into `desktop/tests/` or a small Python peer test.
 5. **Widget ideas** the user asked about twice (not built): Now playing (song + play/pause/next),

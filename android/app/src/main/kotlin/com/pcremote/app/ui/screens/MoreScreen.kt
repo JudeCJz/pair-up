@@ -26,6 +26,9 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Button
@@ -108,15 +111,10 @@ fun MoreScreen(onGamepad: () -> Unit) {
       Text(line, fontFamily = com.pcremote.app.ui.dotFamily(), style = MaterialTheme.typography.titleMedium)
     }
     OpenCard(Icons.Filled.Folder, "PC files", "Browse and download") { showFiles = true }
-    OpenCard(Icons.Filled.ContentPaste, "Screenshot", "Saved to Pictures/PC Remote") {
+    OpenCard(Icons.Filled.Screenshot, "Screenshot", "Saved to Pictures/PC Remote") {
       scope.launch { Transfers.screenshot(context) }
     }
-    OpenCard(Icons.Filled.GridView, "Add widgets", "Power · sound · clipboard · PC status") {
-      for (c in listOf(com.pcremote.app.widget.PowerWidget::class.java, com.pcremote.app.widget.SpeakerWidget::class.java,
-          com.pcremote.app.widget.ClipboardWidget::class.java, com.pcremote.app.widget.StatsWidget::class.java)) {
-        if (!com.pcremote.app.widget.Widgets.requestPin(context, c)) break
-      }
-    }
+    WidgetsCard()
     OpenCard(Icons.Filled.SportsEsports, "Gamepad", "Xbox controller", onGamepad)
     SpeakerCard()
     FilesCard()
@@ -133,8 +131,55 @@ private fun OpenCard(icon: ImageVector, title: String, subtitle: String, onClick
       Spacer(Modifier.size(16.dp))
       Column(Modifier.weight(1f)) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
       }
       Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+    }
+  }
+}
+
+/**
+ * "Add widgets": the launcher shows one pin dialog at a time, so the user picks which widget.
+ * Look options (background, labels, power buttons) are on the widget itself: long-press, Reconfigure.
+ */
+@Composable
+private fun WidgetsCard() {
+  val context = LocalContext.current
+  var open by rememberSaveable { mutableStateOf(false) }
+  Card(onClick = { open = !open }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.GridView, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.size(16.dp))
+        Column(Modifier.weight(1f)) {
+          Text("Add widgets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+          Text("Long-press a widget to change its look", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null)
+      }
+      if (open) {
+        Spacer(Modifier.height(12.dp))
+        val choices = listOf(
+          "Power" to com.pcremote.app.widget.PowerWidget::class.java,
+          "PC sound" to com.pcremote.app.widget.SpeakerWidget::class.java,
+          "Clipboard" to com.pcremote.app.widget.ClipboardWidget::class.java,
+          "PC status" to com.pcremote.app.widget.StatsWidget::class.java,
+        )
+        for (row in choices.chunked(2)) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            for ((name, cls) in row) {
+              OutlinedButton(
+                onClick = {
+                  if (!com.pcremote.app.widget.Widgets.requestPin(context, cls)) {
+                    Toast.makeText(context, "Long-press your home screen, Widgets, PC Remote", Toast.LENGTH_LONG).show()
+                  }
+                },
+                modifier = Modifier.weight(1f),
+              ) { Text(name, maxLines = 1) }
+            }
+          }
+        }
+      }
     }
   }
 }

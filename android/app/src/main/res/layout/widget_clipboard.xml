@@ -1,56 +1,58 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Clipboard widget: one card split by a hairline, phone to PC on the left, PC to phone on the right. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/w_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/widget_card"
+    android:gravity="center"
     android:orientation="horizontal"
-    android:padding="8dp">    <LinearLayout
+    android:padding="6dp">
+    <LinearLayout
         android:id="@+id/w_to_pc"
         android:layout_width="0dp"
         android:layout_height="match_parent"
         android:layout_weight="1"
-        android:layout_margin="3dp"
-        android:background="@drawable/widget_button"
-        android:contentDescription="Copy phone clipboard to the PC"
+        android:layout_margin="2dp"
+        android:background="@drawable/widget_hit"
+        android:contentDescription="Copy the phone clipboard to the PC"
         android:gravity="center"
         android:orientation="vertical">
         <ImageView
-            android:layout_width="22dp"
-            android:layout_height="22dp"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
             android:importantForAccessibility="no"
             android:src="@drawable/wic_to_pc" />
         <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:fontFamily="monospace"
-            android:letterSpacing="0.1"
-            android:text="TO PC"
-            android:textColor="#FFFFFFFF"
-            android:textSize="11sp" />
-    </LinearLayout>    <LinearLayout
+            android:id="@+id/w_to_pc_label"
+            style="@style/WidgetLabel"
+            android:text="TO PC" />
+    </LinearLayout>
+    <FrameLayout
+        android:id="@+id/w_divider"
+        android:layout_width="1dp"
+        android:layout_height="match_parent"
+        android:layout_marginTop="14dp"
+        android:layout_marginBottom="14dp"
+        android:background="#FF2E2F2F" />
+    <LinearLayout
         android:id="@+id/w_from_pc"
         android:layout_width="0dp"
         android:layout_height="match_parent"
         android:layout_weight="1"
-        android:layout_margin="3dp"
-        android:background="@drawable/widget_button"
-        android:contentDescription="Copy PC clipboard to the phone"
+        android:layout_margin="2dp"
+        android:background="@drawable/widget_hit"
+        android:contentDescription="Copy the PC clipboard to the phone"
         android:gravity="center"
         android:orientation="vertical">
         <ImageView
-            android:layout_width="22dp"
-            android:layout_height="22dp"
+            android:layout_width="26dp"
+            android:layout_height="26dp"
             android:importantForAccessibility="no"
             android:src="@drawable/wic_from_pc" />
         <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
-            android:fontFamily="monospace"
-            android:letterSpacing="0.1"
-            android:text="FROM PC"
-            android:textColor="#FFFFFFFF"
-            android:textSize="11sp" />
-    </LinearLayout></LinearLayout>
-
+            android:id="@+id/w_from_pc_label"
+            style="@style/WidgetLabel"
+            android:text="FROM PC" />
+    </LinearLayout>
+</LinearLayout>

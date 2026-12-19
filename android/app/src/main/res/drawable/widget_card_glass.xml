@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Glass" widget background: the JNToolz card at 70% so the wallpaper shows through. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#B3202121" />
+    <corners android:radius="24dp" />
+</shape>

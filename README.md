@@ -48,6 +48,8 @@ encryption, so v1.3.0 cannot talk to v1.2.1 or older. After updating, pair each 
 | More | **Gamepad** (Xbox 360 controller, needs the free [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, up to 4 phones at once as P1-P4, editable layout), **Phone as speaker** (PC sound plays on the phone, also with the screen off), **Files** (phone to PC, PC to phone, **browse the PC and download files**, plus Share → PC Remote from any app), **Clipboard** (both ways), **PC status** (CPU, RAM, battery, NVIDIA GPU load and temperature), **My layouts** (your own button pads) |
 
 Home screen widgets in the JNToolz style: **Power**, **Speaker**, **Clipboard** and **PC status**.
+Long-press a widget (Reconfigure) to pick its background (solid, glass or none), labels, and which
+power buttons it shows.
 The app uses a pure black JNToolz-style theme with Nothing's fonts and one red accent.
 
 The PC side uses about 3 MB of RAM and 0% CPU when idle. While the screen is shown it uses about 10% of one CPU core, because the video is encoded on the GPU.
