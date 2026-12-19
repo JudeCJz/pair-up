@@ -63,6 +63,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -111,7 +119,30 @@ fun ControlsScreen() {
 @Composable
 private fun Media() {
   val conn = app.conn
-  Note("Controls whatever is playing on the PC: Spotify, YouTube, VLC, Netflix and more.")
+  val media by conn.media.collectAsState()
+  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+  // Ask the PC what's playing while this tab is visible (a tiny packet every 1.5 s).
+  LaunchedEffect(Unit) {
+    lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+      while (true) {
+        conn.requestMediaInfo()
+        delay(1500)
+      }
+    }
+  }
+  Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.padding(14.dp)) {
+      val m = media
+      if (m == null || m.title.isBlank()) {
+        Text("Nothing playing right now", style = MaterialTheme.typography.titleSmall)
+        Note("Controls whatever plays on the PC: Spotify, YouTube, VLC, Netflix and more.")
+      } else {
+        Note(if (m.playing) "Now playing" else "Paused")
+        Text(m.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        if (m.artist.isNotBlank()) Note(m.artist)
+      }
+    }
+  }
   Gap(4)
   KeyRow {
     KeyButton("Previous", { conn.tap(Vk.PREV_TRACK) }, Modifier.weight(1f), icon = Icons.Filled.SkipPrevious, height = 84)
@@ -124,12 +155,48 @@ private fun Media() {
     Spacer(Modifier.weight(1f))
   }
   SectionTitle("PC volume")
+  VolumeSlider(media?.volume, media?.muted == true)
   KeyRow {
     KeyButton("Quieter", { conn.tap(Vk.VOL_DOWN) }, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.VolumeDown, repeat = true, height = 72)
     KeyButton("Mute", { conn.tap(Vk.VOL_MUTE) }, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.VolumeOff, height = 72)
     KeyButton("Louder", { conn.tap(Vk.VOL_UP) }, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.VolumeUp, repeat = true, height = 72)
   }
   Note("Hold Quieter or Louder to keep changing the volume.")
+}
+
+/** Drag to set the PC's exact volume. Shows the PC's real level when not being dragged. */
+@Composable
+private fun VolumeSlider(pcVolume: Int?, muted: Boolean) {
+  val conn = app.conn
+  var dragging by remember { mutableStateOf(false) }
+  var local by remember { mutableFloatStateOf(0f) }
+  var lastSent by remember { mutableLongStateOf(0L) }
+  val shown = if (dragging || pcVolume == null) local else pcVolume.toFloat()
+  Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+    Slider(
+      value = shown,
+      onValueChange = {
+        dragging = true
+        local = it
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastSent > 60) { conn.setVolume(it.toInt()); lastSent = now }
+      },
+      onValueChangeFinished = { conn.setVolume(local.toInt()); dragging = false },
+      valueRange = 0f..100f,
+      enabled = pcVolume != null,
+      modifier = Modifier.weight(1f).semantics { contentDescription = "PC volume" },
+    )
+    Spacer(Modifier.size(12.dp))
+    Text(
+      when {
+        pcVolume == null -> "–"
+        muted && !dragging -> "Muted"
+        else -> "${shown.toInt()}%"
+      },
+      style = MaterialTheme.typography.labelLarge,
+      modifier = Modifier.width(52.dp),
+    )
+  }
 }
 
 @Composable

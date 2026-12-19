@@ -43,6 +43,29 @@ up to 3 times until ACKed; the PC ignores duplicate seqs. Everything else is
 | `0x31` GAMEPAD_OFF | R | none | unplug this phone's virtual pad |
 | `0x40` SYSTEM | R | action u8 | 1 lock, 2 sleep, 3 shut down (20 s), 4 restart (20 s), 5 cancel shutdown, 6 sign out, 7 display off |
 
+More UDP types:
+
+| type | R | payload | meaning |
+|---|---|---|---|
+| `0x13` ABS_MOVE | | x u16, y u16 | pointer to a point of the streamed (primary) screen, 0..65535 |
+| `0x50` MEDIA_INFO | | none | PC answers `0x51`: volume u8, muted u8, playing u8, title (u16 len + UTF-8), artist (same) |
+| `0x52` SET_VOLUME | | percent u8 | master volume, latest wins |
+
+PONG caps bit2 (`4`) = the PC has files waiting for the phone.
+
+## TCP streams (same port 47800)
+
+Each connection starts with `"PR"`, version, kind u8, token u64. Unknown tokens are closed at once.
+
+| kind | name | then |
+|---|---|---|
+| 1 | Screen | phone sends quality u8 (0 full, 1 half) + fps u8. PC sends `[type u8][len u32][payload]`: 1 CONFIG (w u16, h u16), 2 FRAME (flags u8 bit0 key, cursor x u16, y u16, H.264 Annex-B), 3 CURSOR (x u16, y u16). Phone may send byte `1` = keyframe please |
+| 2 | Audio | PC sends 1 FORMAT (rate u32, channels u8 = 2), then 2 PCM (s16le stereo) |
+| 3 | Upload | phone sends name (u16 len + UTF-8), size u64, bytes; PC replies `0`. Saved in Downloads\PC Remote, name sanitised, never overwrites |
+| 4 | Download | PC sends count u16, then per file name (u16 len + UTF-8), size u64, bytes |
+| 5 | Clipboard get | PC sends len u32 + UTF-8 |
+| 6 | Clipboard set | phone sends len u32 + UTF-8; PC replies `0` |
+
 ## Safety rules on the PC
 
 - No packets from a phone for 5 s → every key and mouse button it holds is released and its gamepad is unplugged.

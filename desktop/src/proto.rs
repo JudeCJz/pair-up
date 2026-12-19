@@ -23,6 +23,23 @@ pub const COMBO: u8 = 0x22;
 pub const GAMEPAD: u8 = 0x30;
 pub const GAMEPAD_OFF: u8 = 0x31;
 pub const SYSTEM: u8 = 0x40;
+/// Absolute pointer position over the streamed screen: x u16, y u16 (0..65535).
+pub const ABS_MOVE: u8 = 0x13;
+/// Phone asks for what's playing + volume; PC answers MEDIA_INFO_REPLY.
+pub const MEDIA_INFO: u8 = 0x50;
+pub const MEDIA_INFO_REPLY: u8 = 0x51;
+/// volume u8 0..100 (latest wins).
+pub const SET_VOLUME: u8 = 0x52;
+
+pub const CAP_FILES_WAITING: u8 = 4;
+
+// TCP streams (same port). Hello: "PR", version, kind, token u64.
+pub const STREAM_SCREEN: u8 = 1;
+pub const STREAM_AUDIO: u8 = 2;
+pub const STREAM_UPLOAD: u8 = 3;
+pub const STREAM_DOWNLOAD: u8 = 4;
+pub const STREAM_CLIP_GET: u8 = 5;
+pub const STREAM_CLIP_SET: u8 = 6;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

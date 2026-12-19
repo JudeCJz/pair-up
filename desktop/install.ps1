@@ -25,11 +25,13 @@ $s.Description = 'PC Remote: control this PC from your phone'
 $s.Save()
 
 $fw = @"
-Get-NetFirewallRule -DisplayName 'PC Remote' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+Get-NetFirewallRule -DisplayName 'PC Remote*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 Get-NetFirewallApplicationFilter | Where-Object { `$_.Program -like '*pcremote\desktop\target*' } | Get-NetFirewallRule | Remove-NetFirewallRule
-New-NetFirewallRule -DisplayName 'PC Remote' -Description 'Lets the PC Remote phone app reach this PC (UDP 47800, local network only).' ``
-  -Direction Inbound -Program '$dest' -Protocol UDP -LocalPort 47800 -RemoteAddress LocalSubnet ``
-  -Profile Any -Action Allow | Out-Null
+foreach (`$p in 'UDP','TCP') {
+  New-NetFirewallRule -DisplayName "PC Remote (`$p)" -Description 'Lets the PC Remote phone app reach this PC (port 47800, local network only).' ``
+    -Direction Inbound -Program '$dest' -Protocol `$p -LocalPort 47800 -RemoteAddress LocalSubnet ``
+    -Profile Any -Action Allow | Out-Null
+}
 "@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($fw))
 Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $encoded

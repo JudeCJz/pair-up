@@ -41,8 +41,22 @@ object Proto {
   const val GAMEPAD_OFF = 0x31
   const val SYSTEM = 0x40
 
+  const val ABS_MOVE = 0x13
+  const val MEDIA_INFO = 0x50
+  const val MEDIA_INFO_REPLY = 0x51
+  const val SET_VOLUME = 0x52
+
   const val CAP_GAMEPAD = 1
   const val CAP_POWER = 2
+  const val CAP_FILES_WAITING = 4
+
+  // TCP stream kinds (see desktop/src/stream.rs)
+  const val STREAM_SCREEN = 1
+  const val STREAM_AUDIO = 2
+  const val STREAM_UPLOAD = 3
+  const val STREAM_DOWNLOAD = 4
+  const val STREAM_CLIP_GET = 5
+  const val STREAM_CLIP_SET = 6
 
   fun open(type: Int, extra: Int = 0): ByteBuffer =
     ByteBuffer.allocate(4 + extra).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -95,6 +109,10 @@ class Connection(private val context: android.content.Context) {
   private val _caps = MutableStateFlow(0)
   /** Capability bits from the PC (Proto.CAP_*). */
   val caps: StateFlow<Int> = _caps.asStateFlow()
+
+  private val _media = MutableStateFlow<MediaInfo?>(null)
+  /** Latest answer to [requestMediaInfo]; null until the PC has answered once. */
+  val media: StateFlow<MediaInfo?> = _media.asStateFlow()
 
   private val io = Executors.newSingleThreadScheduledExecutor { r ->
     Thread(r, "pcremote-io").apply { isDaemon = true }
@@ -186,6 +204,21 @@ class Connection(private val context: android.content.Context) {
         _state.value = LinkState.Online(rtt)
       }
       Proto.ACK -> pending.remove(bb.getInt(12))
+      Proto.MEDIA_INFO_REPLY -> if (len >= 23) runCatching {
+        bb.position(16)
+        val vol = bb.get().toInt() and 0xFF
+        val muted = bb.get().toInt() != 0
+        val playing = bb.get().toInt() != 0
+        fun str(): String {
+          val n = bb.getShort().toInt() and 0xFFFF
+          val s = String(b, bb.position(), n, Charsets.UTF_8)
+          bb.position(bb.position() + n)
+          return s
+        }
+        val title = str()
+        val artist = str()
+        _media.value = MediaInfo(vol, muted, playing, title, artist)
+      }
       Proto.UNAUTHORIZED -> {
         _state.value = LinkState.Unauthorized
         io.execute { closeNow() }
@@ -288,8 +321,19 @@ class Connection(private val context: android.content.Context) {
 
   fun system(action: Int) = sendReliable(Proto.SYSTEM, 1) { put(action.toByte()) }
 
+  /** Pointer to a point of the streamed screen, both axes 0..65535. */
+  fun moveTo(x: Int, y: Int) = send(Proto.ABS_MOVE, 4) {
+    putShort(x.coerceIn(0, 65535).toShort()); putShort(y.coerceIn(0, 65535).toShort())
+  }
+
+  fun requestMediaInfo() = send(Proto.MEDIA_INFO)
+
+  fun setVolume(percent: Int) = send(Proto.SET_VOLUME, 1) { put(percent.coerceIn(0, 100).toByte()) }
+
   private fun Int.clampShort(): Short = coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
 }
+
+data class MediaInfo(val volume: Int, val muted: Boolean, val playing: Boolean, val title: String, val artist: String)
 
 /** Snapshot of the virtual Xbox controller. Sticks are -32768..32767, triggers 0..255. */
 data class PadState(

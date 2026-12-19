@@ -62,6 +62,22 @@ fn unicode(unit: u16, down: bool) -> INPUT {
     i
 }
 
+/// Moves the pointer to a point on the primary monitor given as 0..65535 in both axes
+/// (the screen-view stream shows the primary monitor).
+pub fn move_to(nx: u16, ny: u16) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let (pw, ph) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2), GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2));
+        let px = nx as i64 * (pw as i64 - 1) / 65535;
+        let py = ny as i64 * (ph as i64 - 1) / 65535;
+        let ax = ((px - vx as i64) * 65535 / (vw as i64 - 1)) as i32;
+        let ay = ((py - vy as i64) * 65535 / (vh as i64 - 1)) as i32;
+        send(&[mouse(ax, ay, 0, (MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK) as u32)]);
+    }
+}
+
 pub fn mouse_move(dx: i16, dy: i16) {
     send(&[mouse(dx as i32, dy as i32, 0, MOUSEEVENTF_MOVE as u32)]);
 }

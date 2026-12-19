@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
@@ -78,7 +79,9 @@ import com.pcremote.app.ui.screens.ConnectScreen
 import com.pcremote.app.ui.screens.ControlsScreen
 import com.pcremote.app.ui.screens.GamepadScreen
 import com.pcremote.app.ui.screens.KeyboardScreen
-import com.pcremote.app.ui.screens.LayoutsScreen
+import com.pcremote.app.data.Transfers
+import com.pcremote.app.ui.screens.MoreScreen
+import com.pcremote.app.ui.screens.ScreenViewScreen
 import com.pcremote.app.ui.screens.SettingsScreen
 import com.pcremote.app.ui.screens.TouchpadScreen
 import kotlinx.coroutines.delay
@@ -86,9 +89,9 @@ import kotlinx.coroutines.delay
 enum class Tab(val title: String, val icon: ImageVector) {
   TOUCHPAD("Touchpad", Icons.Filled.Mouse),
   KEYBOARD("Keyboard", Icons.Filled.Keyboard),
-  GAMEPAD("Gamepad", Icons.Filled.SportsEsports),
+  SCREEN("Screen", Icons.Filled.DesktopWindows),
   CONTROLS("Controls", Icons.Filled.Tune),
-  LAYOUTS("Layouts", Icons.Filled.GridView),
+  MORE("More", Icons.Filled.GridView),
 }
 
 /** Wording shared with the PC tray menu (desktop/src/tray.rs POWER_LABEL). */
@@ -156,7 +159,20 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
   var lastTab by rememberSaveable { mutableIntStateOf(Tab.TOUCHPAD.ordinal) }
   var showSettings by rememberSaveable { mutableStateOf(false) }
   var showSheet by rememberSaveable { mutableStateOf(false) }
+  var showGamepad by rememberSaveable { mutableStateOf(false) }
   val state by app.conn.state.collectAsState()
+  val caps by app.conn.caps.collectAsState()
+  val context = LocalContext.current
+
+  // Files the PC queued with "Send a file to the phone…" download as soon as the app is open.
+  LaunchedEffect(caps and Proto.CAP_FILES_WAITING != 0) {
+    if (caps and Proto.CAP_FILES_WAITING != 0) {
+      val n = Transfers.receive(context)
+      if (n > 0) {
+        android.widget.Toast.makeText(context, if (n == 1) "Received a file in Downloads/PC Remote" else "Received $n files in Downloads/PC Remote", android.widget.Toast.LENGTH_LONG).show()
+      }
+    }
+  }
 
   if (state is LinkState.Unauthorized) {
     AlertDialog(
@@ -177,8 +193,13 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     return
   }
 
-  if (tab == Tab.GAMEPAD.ordinal) {
-    GamepadScreen(onExit = { tab = lastTab })
+  if (showGamepad) {
+    GamepadScreen(onExit = { showGamepad = false })
+    return
+  }
+
+  if (tab == Tab.SCREEN.ordinal) {
+    ScreenViewScreen(onExit = { tab = lastTab })
     return
   }
 
@@ -203,7 +224,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
           NavigationBarItem(
             selected = tab == t.ordinal,
             onClick = {
-              if (t == Tab.GAMEPAD) lastTab = tab
+              if (t == Tab.SCREEN) lastTab = tab
               tab = t.ordinal
             },
             icon = { Icon(t.icon, contentDescription = null) },
@@ -220,8 +241,8 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
           Tab.TOUCHPAD -> TouchpadScreen()
           Tab.KEYBOARD -> KeyboardScreen()
           Tab.CONTROLS -> ControlsScreen()
-          Tab.LAYOUTS -> LayoutsScreen()
-          Tab.GAMEPAD -> {}
+          Tab.MORE -> MoreScreen(onGamepad = { showGamepad = true })
+          Tab.SCREEN -> {}
         }
       }
     }

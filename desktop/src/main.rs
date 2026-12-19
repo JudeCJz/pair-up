@@ -1,11 +1,17 @@
 #![windows_subsystem = "windows"]
 //! PC Remote desktop companion: a tiny tray app that receives input from the phone.
 
+mod audio;
+mod clip;
 mod config;
+mod files;
 mod gamepad;
 mod input;
+mod media;
 mod proto;
+mod screen;
 mod server;
+mod stream;
 mod tray;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -23,6 +29,14 @@ pub struct Shared {
     pub balloons: Vec<(String, String)>,
     /// Set by "Forget all phones"; the server drops live sessions on its next tick.
     pub revoke_all: bool,
+    /// Files waiting for the phone to pick up ("Send a file to the phone…").
+    pub outbox: Vec<std::path::PathBuf>,
+    /// Last file received from the phone (clicking its notification opens the folder).
+    pub last_received: Option<std::path::PathBuf>,
+}
+
+pub fn ui_hwnd() -> usize {
+    UI_HWND.load(Ordering::Acquire)
 }
 
 pub const NOTIFY_REFRESH: u32 = 0;
@@ -51,6 +65,8 @@ fn main() {
         error: None,
         balloons: Vec::new(),
         revoke_all: false,
+        outbox: Vec::new(),
+        last_received: None,
     }));
     if first_run {
         tray::set_autostart(true);

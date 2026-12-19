@@ -1,5 +1,9 @@
 package com.pcremote.app.ui.screens
 
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -14,19 +18,25 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.UnfoldMore
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,25 +44,61 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import com.pcremote.app.net.Mouse
 import com.pcremote.app.ui.HoldButton
+import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.rememberHaptic
 import com.pcremote.app.ui.settings
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
+private class AirMouseState {
+  @Volatile var aiming: Boolean = false
+}
+
 @Composable
 fun TouchpadScreen() {
+  val context = LocalContext.current
+  val hasGyro = remember(context) {
+    context.getSystemService(SensorManager::class.java)?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
+  }
+  var airMouse by rememberSaveable { mutableStateOf(false) }
+  val airMouseOn = airMouse && hasGyro
+  val airMouseState = remember { AirMouseState() }
+
+  AirMouseSensor(enabled = airMouseOn, state = airMouseState)
+
   Column(Modifier.fillMaxSize().padding(Ui.ScreenPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+      FilterChip(
+        selected = airMouseOn,
+        onClick = { airMouse = !airMouse },
+        enabled = hasGyro,
+        label = { Text(if (hasGyro) "Air mouse" else "Air mouse (no gyroscope)") },
+        leadingIcon = {
+          Icon(
+            Icons.Filled.ScreenRotation,
+            contentDescription = null,
+            modifier = Modifier.size(FilterChipDefaults.IconSize),
+          )
+        },
+      )
+    }
+    if (airMouseOn) {
+      Note("Point the phone like a TV remote. Hold your thumb on the touchpad to move the pointer; lift it to stop.")
+    }
     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-      Pad(Modifier.weight(1f).fillMaxHeight())
+      Pad(Modifier.weight(1f).fillMaxHeight(), airMouseOn = airMouseOn, airMouseState = airMouseState)
       ScrollStrip(Modifier.width(52.dp).fillMaxHeight())
     }
     MouseButtons()
@@ -60,8 +106,65 @@ fun TouchpadScreen() {
 }
 
 @Composable
-private fun Pad(modifier: Modifier) {
+private fun AirMouseSensor(enabled: Boolean, state: AirMouseState) {
+  val context = LocalContext.current
   val s by rememberUpdatedState(settings())
+  val conn = app.conn
+
+  LifecycleStartEffect(enabled) {
+    if (!enabled) {
+      state.aiming = false
+      return@LifecycleStartEffect onStopOrDispose {}
+    }
+    val sm = context.getSystemService(SensorManager::class.java)
+    val sensor = sm?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    if (sensor == null) {
+      return@LifecycleStartEffect onStopOrDispose {}
+    }
+    var lastTimestamp = 0L
+    var remX = 0f
+    var remY = 0f
+    val listener = object : SensorEventListener {
+      override fun onSensorChanged(e: SensorEvent) {
+        if (!state.aiming) {
+          lastTimestamp = 0L
+          remX = 0f
+          remY = 0f
+          return
+        }
+        val prev = lastTimestamp
+        lastTimestamp = e.timestamp
+        if (prev == 0L) return
+        val dt = (e.timestamp - prev) / 1_000_000_000f
+        if (dt <= 0f || dt > 0.25f) return
+
+        val rx = -e.values[2]
+        val ry = -e.values[0]
+        if (hypot(rx, ry) < 0.02f) return
+
+        val gain = 900f * s.pointerSpeed
+        remX += rx * dt * gain
+        remY += ry * dt * gain
+        val ix = remX.toInt()
+        val iy = remY.toInt()
+        remX -= ix
+        remY -= iy
+        if (ix != 0 || iy != 0) conn.move(ix, iy)
+      }
+
+      override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+    }
+    sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+    onStopOrDispose {
+      sm.unregisterListener(listener)
+    }
+  }
+}
+
+@Composable
+private fun Pad(modifier: Modifier, airMouseOn: Boolean, airMouseState: AirMouseState) {
+  val s by rememberUpdatedState(settings())
+  val airMouse by rememberUpdatedState(airMouseOn)
   val conn = app.conn
   val haptic by rememberUpdatedState(rememberHaptic())
   var lastTapUp by remember { mutableLongStateOf(0L) }
@@ -79,6 +182,7 @@ private fun Pad(modifier: Modifier) {
         awaitEachGesture {
           val first = awaitFirstDown(requireUnconsumed = false)
           val downAt = first.uptimeMillis
+          airMouseState.aiming = true
           // Tap, then quickly touch again and move = drag (like a laptop touchpad).
           // The button goes down only once that second touch really moves with one finger.
           val wantsDrag = s.tapToClick && downAt - lastTapUp < 300
@@ -111,17 +215,19 @@ private fun Pad(modifier: Modifier) {
                   conn.button(Mouse.LEFT, true)
                   haptic()
                 }
-                val dt = max(1L, c.uptimeMillis - c.previousUptimeMillis)
-                val speed = d.getDistance() / dp / dt // dp per ms
-                val accel = if (s.acceleration) 0.7f + min(speed, 2.5f) * 0.9f else 1f
-                val gain = 3.5f * s.pointerSpeed * accel / dp
-                remX += d.x * gain
-                remY += d.y * gain
-                val ix = remX.toInt()
-                val iy = remY.toInt()
-                remX -= ix
-                remY -= iy
-                conn.move(ix, iy)
+                if (!airMouse) {
+                  val dt = max(1L, c.uptimeMillis - c.previousUptimeMillis)
+                  val speed = d.getDistance() / dp / dt // dp per ms
+                  val accel = if (s.acceleration) 0.7f + min(speed, 2.5f) * 0.9f else 1f
+                  val gain = 3.5f * s.pointerSpeed * accel / dp
+                  remX += d.x * gain
+                  remY += d.y * gain
+                  val ix = remX.toInt()
+                  val iy = remY.toInt()
+                  remX -= ix
+                  remY -= iy
+                  conn.move(ix, iy)
+                }
               } else if (down.size >= 2) {
                 var sum = Offset.Zero
                 down.forEach { sum += it.positionChange() }
@@ -140,6 +246,7 @@ private fun Pad(modifier: Modifier) {
               ev.changes.forEach { it.consume() }
             }
           } finally {
+            airMouseState.aiming = false
             // Also runs if the tab changes mid-drag, so the button can't stay held on the PC.
             if (dragging) conn.button(Mouse.LEFT, false)
           }

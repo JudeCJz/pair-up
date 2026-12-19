@@ -25,6 +25,8 @@ const ID_FORGET: usize = 7;
 const ID_QUIT: usize = 8;
 const ID_FIREWALL: usize = 9;
 const ID_ADMIN: usize = 10;
+const ID_SEND_FILE: usize = 11;
+const ID_OPEN_RECEIVED: usize = 12;
 
 /// Same wording is quoted by the phone app; keep them in sync.
 const POWER_LABEL: &str = "Allow power controls (sleep, sign out, restart, shut down)";
@@ -40,6 +42,8 @@ struct Ui {
     icon_error: HICON,
     taskbar_created: u32,
     shown_error: bool,
+    /// The last notification was "file received": clicking it opens the folder.
+    balloon_opens_folder: bool,
 }
 
 thread_local! {
@@ -234,6 +238,51 @@ fn local_ips() -> Vec<String> {
     out
 }
 
+fn open_received() {
+    let dir = crate::files::download_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            w("open").as_ptr(),
+            w(&dir.display().to_string()).as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// Standard Windows "Open" dialog, several files allowed.
+fn pick_files(hwnd: HWND) -> Vec<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let mut buf = vec![0u16; 32 * 1024];
+    let filter = w("All files\0*.*\0");
+    let title = w("Send files to the phone");
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
+        return Vec::new();
+    }
+    // One file: "C:\dir\file.txt\0\0". Several: "C:\dir\0a.txt\0b.txt\0\0".
+    let parts: Vec<String> = buf
+        .split(|&c| c == 0)
+        .take_while(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect();
+    match parts.len() {
+        0 => Vec::new(),
+        1 => vec![std::path::PathBuf::from(&parts[0])],
+        _ => parts[1..].iter().map(|f| std::path::Path::new(&parts[0]).join(f)).collect(),
+    }
+}
+
 fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
@@ -242,9 +291,9 @@ fn is_admin() -> bool {
 fn fix_firewall(hwnd: HWND) {
     let Ok(exe) = std::env::current_exe() else { return };
     let script = format!(
-        "Get-NetFirewallRule -DisplayName 'PC Remote' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
-         New-NetFirewallRule -DisplayName 'PC Remote' -Direction Inbound -Program '{}' -Protocol UDP \
-         -LocalPort 47800 -RemoteAddress LocalSubnet -Profile Any -Action Allow | Out-Null",
+        "Get-NetFirewallRule -DisplayName 'PC Remote*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         foreach ($p in 'UDP','TCP') {{ New-NetFirewallRule -DisplayName \"PC Remote ($p)\" -Direction Inbound \
+         -Program '{0}' -Protocol $p -LocalPort 47800 -RemoteAddress LocalSubnet -Profile Any -Action Allow | Out-Null }}",
         exe.display().to_string().replace('\'', "''")
     );
     let utf16: Vec<u8> = script.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
@@ -332,6 +381,7 @@ fn tray_update(hwnd: HWND, add: bool) {
             Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &n);
         }
         for (title, text) in balloons {
+            ui.balloon_opens_folder = title.starts_with("Received");
             let mut b = nid(hwnd);
             b.uFlags = NIF_INFO;
             b.dwInfoFlags = NIIF_INFO;
@@ -432,6 +482,10 @@ fn show_menu(hwnd: HWND) {
         } else {
             add(MF_STRING, ID_GAMEPAD, "Gamepad: install driver (ViGEmBus)…");
         }
+        add(MF_SEPARATOR, 0, "");
+        add(MF_STRING, ID_SEND_FILE, "Send a file to the phone…");
+        add(MF_STRING, ID_OPEN_RECEIVED, "Open files received from the phone");
+        add(MF_SEPARATOR, 0, "");
         add(MF_STRING, ID_FIREWALL, "Fix firewall…");
         if is_admin() {
             add(MF_STRING | MF_GRAYED, ID_ADMIN, "Running as administrator");
@@ -473,6 +527,23 @@ fn on_command(hwnd: HWND, cmd: usize) {
             }
         }
         ID_FIREWALL => fix_firewall(hwnd),
+        ID_OPEN_RECEIVED => open_received(),
+        ID_SEND_FILE => {
+            let picked = pick_files(hwnd);
+            if !picked.is_empty() {
+                let n = picked.len();
+                sh.lock().unwrap().outbox.extend(picked);
+                message(
+                    hwnd,
+                    "PC Remote",
+                    &format!(
+                        "{n} file(s) ready. Open PC Remote on the phone: they download automatically into the \
+                         phone's Downloads folder."
+                    ),
+                    MB_ICONINFORMATION,
+                );
+            }
+        }
         ID_ADMIN => {
             let text = "Windows ignores input from apps that aren't administrators in admin windows: \
                         Task Manager, \"Do you want to allow changes?\" prompts and some games.\n\n\
@@ -525,8 +596,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TRAY => {
             match lp as u32 {
-                // NIN_BALLOONUSERCLICK: clicking the "PC Remote is running" notification.
-                WM_LBUTTONUP | 0x0405 => show_pairing(hwnd),
+                WM_LBUTTONUP => show_pairing(hwnd),
+                // NIN_BALLOONUSERCLICK: clicking one of our notifications.
+                0x0405 => {
+                    let folder = UI.with(|u| u.borrow().as_ref().map(|u| u.balloon_opens_folder).unwrap_or(false));
+                    if folder { open_received() } else { show_pairing(hwnd) }
+                }
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 _ => {}
             }
@@ -583,6 +658,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
                 icon_error: make_icon(size, (0xDC, 0x26, 0x26)),
                 taskbar_created: RegisterWindowMessageW(w("TaskbarCreated").as_ptr()),
                 shown_error: false,
+                balloon_opens_folder: false,
             })
         });
         let hwnd = CreateWindowExW(
@@ -607,6 +683,8 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
             .name("net".into())
             .spawn(move || server::run(net))
             .expect("spawn network thread");
+        let streams = shared.clone();
+        let _ = std::thread::Builder::new().name("streams".into()).spawn(move || crate::stream::run(streams));
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {

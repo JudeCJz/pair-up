@@ -77,6 +77,10 @@ struct Server {
 }
 
 pub fn run(shared: Arc<Mutex<Shared>>) {
+    // COM for the volume / now-playing queries answered on this thread.
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
+    }
     let sock = match UdpSocket::bind(("0.0.0.0", proto::PORT)) {
         Ok(s) => s,
         Err(e) => {
@@ -251,9 +255,9 @@ impl Server {
         let token = r.u64().unwrap();
         let seq = r.u32().unwrap();
 
-        let (known, power_allowed) = {
+        let (known, power_allowed, files_waiting) = {
             let sh = self.shared.lock().unwrap();
-            (sh.cfg.device_name(token).map(str::to_string), sh.cfg.power_allowed)
+            (sh.cfg.device_name(token).map(str::to_string), sh.cfg.power_allowed, !sh.outbox.is_empty())
         };
         let Some(name) = known else {
             if self.sessions.contains_key(&token) {
@@ -300,6 +304,9 @@ impl Server {
                 if power_allowed {
                     caps |= proto::CAP_POWER;
                 }
+                if files_waiting {
+                    caps |= proto::CAP_FILES_WAITING;
+                }
                 let gp = caps & proto::CAP_GAMEPAD != 0;
                 {
                     let mut sh = self.shared.lock().unwrap();
@@ -321,6 +328,30 @@ impl Server {
             proto::MOVE => {
                 if let (Some(dx), Some(dy)) = (r.i16(), r.i16()) {
                     input::mouse_move(dx, dy);
+                }
+            }
+            proto::ABS_MOVE => {
+                if let (Some(x), Some(y)) = (r.u16(), r.u16()) {
+                    input::move_to(x, y);
+                }
+            }
+            proto::MEDIA_INFO => {
+                let i = crate::media::info();
+                let mut out = proto::auth_header(proto::MEDIA_INFO_REPLY, token, seq);
+                out.push(i.volume);
+                out.push(i.muted as u8);
+                out.push(i.playing as u8);
+                for s in [&i.title, &i.artist] {
+                    let b: Vec<u8> = s.as_bytes().iter().copied().take(200).collect();
+                    let b = String::from_utf8_lossy(&b).into_owned();
+                    out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+                    out.extend_from_slice(b.as_bytes());
+                }
+                self.send(&out, addr);
+            }
+            proto::SET_VOLUME => {
+                if let Some(v) = r.u8() {
+                    crate::media::set_volume(v);
                 }
             }
             proto::SCROLL => {

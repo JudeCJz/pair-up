@@ -1,0 +1,580 @@
+//! Screen view: captures the primary monitor (DXGI Desktop Duplication), converts it to NV12
+//! and encodes H.264 with Media Foundation (hardware encoder first, software fallback).
+//! Only changed frames are encoded, so a still desktop costs almost nothing.
+//!
+//! Stream (PC → phone): messages [type u8][len u32][payload]
+//!   1 CONFIG  w u16, h u16           (encoded size)
+//!   2 FRAME   flags u8 (1 = keyframe), cursor x u16, cursor y u16 (0..65535, 0xFFFF = hidden), H.264 Annex-B
+//!   3 CURSOR  x u16, y u16           (pointer moved, screen unchanged)
+//! Phone → PC: single bytes. 1 = send a keyframe.
+//! Request after hello: quality u8 (0 = full resolution, 1 = half), fps u8.
+
+use std::io::{Read, Write};
+use std::mem::ManuallyDrop;
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use windows::core::{Interface, Result as WinResult};
+use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
+use windows::Win32::System::Variant::VARIANT;
+
+const MSG_CONFIG: u8 = 1;
+const MSG_FRAME: u8 = 2;
+const MSG_CURSOR: u8 = 3;
+
+pub fn serve(mut s: TcpStream) -> std::io::Result<()> {
+    let mut req = [0u8; 2];
+    s.read_exact(&mut req)?;
+    let half = req[0] == 1;
+    let fps = req[1].clamp(10, 60) as u32;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+    }
+    let result = run(&mut s, half, fps);
+    unsafe {
+        let _ = MFShutdown();
+    }
+    result
+}
+
+fn send_msg(s: &mut TcpStream, ty: u8, payload: &[&[u8]]) -> std::io::Result<()> {
+    let len: usize = payload.iter().map(|p| p.len()).sum();
+    let mut buf = Vec::with_capacity(5 + len);
+    buf.push(ty);
+    buf.extend_from_slice(&(len as u32).to_le_bytes());
+    for p in payload {
+        buf.extend_from_slice(p);
+    }
+    s.write_all(&buf)
+}
+
+fn run(s: &mut TcpStream, half: bool, fps: u32) -> std::io::Result<()> {
+    let err = |e: windows::core::Error| std::io::Error::other(e.message());
+    let want_key = Arc::new(AtomicBool::new(true));
+    {
+        // Reader thread: keyframe requests from the phone; ends when the socket closes.
+        let mut r = s.try_clone()?;
+        let flag = want_key.clone();
+        std::thread::spawn(move || {
+            let mut b = [0u8; 1];
+            while let Ok(1) = r.read(&mut b) {
+                if b[0] == 1 {
+                    flag.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+    }
+
+    let mut cap = Capture::new(half).map_err(err)?;
+    let (w, h) = (cap.out_w, cap.out_h);
+    // ~0.12 bits per pixel per frame: crisp text without flooding the Wi-Fi.
+    let bitrate = ((w * h * fps) as f64 * 0.12).clamp(1.5e6, 12e6) as u32;
+    let mut enc = Encoder::new(w, h, fps, bitrate).map_err(err)?;
+    send_msg(s, MSG_CONFIG, &[&(w as u16).to_le_bytes(), &(h as u16).to_le_bytes()])?;
+
+    let frame_time = Duration::from_millis(1000 / fps as u64);
+    let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
+    let mut have_image = false;
+    let mut last_sent = Instant::now() - Duration::from_secs(10);
+    let mut ts: i64 = 0;
+    let mut last_cursor = (u16::MAX, u16::MAX);
+    loop {
+        // Never faster than the requested fps: changes in between are merged by Windows into
+        // the next frame, and pointer updates are sent at the same pace.
+        if let Some(rest) = frame_time.checked_sub(last_sent.elapsed()) {
+            std::thread::sleep(rest);
+        }
+        let got = cap.next(&mut nv12, 100).map_err(err)?;
+        let cursor = cap.cursor();
+        let key = want_key.swap(false, Ordering::Relaxed);
+        // Re-encode the last image when a keyframe is requested even if nothing changed.
+        if got || (key && have_image) {
+            have_image = true;
+            ts += 10_000_000 / fps as i64;
+            for (data, is_key) in enc.encode(&nv12, ts, key).map_err(err)? {
+                send_msg(s, MSG_FRAME, &[&[is_key as u8], &cursor.0.to_le_bytes(), &cursor.1.to_le_bytes(), &data])?;
+            }
+            last_sent = Instant::now();
+            last_cursor = cursor;
+        } else if cursor != last_cursor {
+            send_msg(s, MSG_CURSOR, &[&cursor.0.to_le_bytes(), &cursor.1.to_le_bytes()])?;
+            last_cursor = cursor;
+            last_sent = Instant::now();
+        }
+    }
+}
+
+// ---------------- capture ----------------
+
+struct Capture {
+    device: ID3D11Device,
+    ctx: ID3D11DeviceContext,
+    output: IDXGIOutput1,
+    dup: Option<IDXGIOutputDuplication>,
+    /// Full-size GPU copy with a mip chain, used for the half-resolution mode.
+    mip: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
+    staging: ID3D11Texture2D,
+    src_w: u32,
+    src_h: u32,
+    out_w: u32,
+    out_h: u32,
+    half: bool,
+    cursor: (u16, u16),
+    cursor_visible: bool,
+}
+
+/// Finds the adapter/output that shows the primary monitor (the one at 0,0).
+fn primary_output() -> WinResult<(IDXGIAdapter1, IDXGIOutput1, RECT)> {
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let mut fallback = None;
+        let mut i = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            let mut j = 0;
+            while let Ok(out) = adapter.EnumOutputs(j) {
+                let desc = out.GetDesc()?;
+                let r = desc.DesktopCoordinates;
+                if desc.AttachedToDesktop.as_bool() {
+                    let o1: IDXGIOutput1 = out.cast()?;
+                    if r.left == 0 && r.top == 0 {
+                        return Ok((adapter, o1, r));
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((adapter.clone(), o1, r));
+                    }
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        fallback.ok_or_else(|| windows::core::Error::new(windows::core::HRESULT(-1), "no monitor found"))
+    }
+}
+
+impl Capture {
+    fn new(half: bool) -> WinResult<Capture> {
+        unsafe {
+            let (adapter, output, _rect) = primary_output()?;
+            let mut device = None;
+            let mut ctx = None;
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut ctx),
+            )?;
+            let device = device.unwrap();
+            let ctx = ctx.unwrap();
+            let dup = output.DuplicateOutput(&device)?;
+            let d = dup.GetDesc();
+            let (src_w, src_h) = (d.ModeDesc.Width, d.ModeDesc.Height);
+            // Very large screens (4K) are always halved: the phone can't show more detail.
+            let half = half || src_w > 2560;
+            let (out_w, out_h) = if half { (src_w / 2 & !1, src_h / 2 & !1) } else { (src_w & !1, src_h & !1) };
+            let mip = if half {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: src_w,
+                    Height: src_h,
+                    MipLevels: 2,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
+                };
+                let mut tex = None;
+                device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+                let tex = tex.unwrap();
+                let mut srv = None;
+                device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+                Some((tex, srv.unwrap()))
+            } else {
+                None
+            };
+            let sdesc = D3D11_TEXTURE2D_DESC {
+                Width: if half { src_w / 2 } else { src_w },
+                Height: if half { src_h / 2 } else { src_h },
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut staging = None;
+            device.CreateTexture2D(&sdesc, None, Some(&mut staging))?;
+            Ok(Capture {
+                device,
+                ctx,
+                output,
+                dup: Some(dup),
+                mip,
+                staging: staging.unwrap(),
+                src_w,
+                src_h,
+                out_w,
+                out_h,
+                half,
+                cursor: (u16::MAX, u16::MAX),
+                cursor_visible: false,
+            })
+        }
+    }
+
+    fn cursor(&self) -> (u16, u16) {
+        if self.cursor_visible { self.cursor } else { (u16::MAX, u16::MAX) }
+    }
+
+    /// Waits up to `timeout_ms` for a new desktop image; writes it into `nv12` and returns true.
+    fn next(&mut self, nv12: &mut [u8], timeout_ms: u32) -> WinResult<bool> {
+        unsafe {
+            if self.dup.is_none() {
+                // Lost after a desktop switch (UAC prompt, lock screen, resolution change). Retry.
+                match self.output.DuplicateOutput(&self.device) {
+                    Ok(d) => self.dup = Some(d),
+                    Err(_) => {
+                        std::thread::sleep(Duration::from_millis(200));
+                        return Ok(false);
+                    }
+                }
+            }
+            let dup = self.dup.as_ref().unwrap();
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res = None;
+            match dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
+                Ok(()) => {}
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
+                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
+                    self.dup = None;
+                    return Ok(false);
+                }
+                Err(e) => return Err(e),
+            }
+            if info.LastMouseUpdateTime != 0 {
+                self.cursor_visible = info.PointerPosition.Visible.as_bool();
+                let p = info.PointerPosition.Position;
+                let nx = (p.x.max(0) as u64 * 65535 / self.src_w.max(1) as u64).min(65534) as u16;
+                let ny = (p.y.max(0) as u64 * 65535 / self.src_h.max(1) as u64).min(65534) as u16;
+                self.cursor = (nx, ny);
+            }
+            let changed = info.AccumulatedFrames > 0 && res.is_some();
+            if changed {
+                let tex: ID3D11Texture2D = res.unwrap().cast()?;
+                if let Some((mip, srv)) = &self.mip {
+                    self.ctx.CopySubresourceRegion(mip, 0, 0, 0, 0, &tex, 0, None);
+                    self.ctx.GenerateMips(srv);
+                    self.ctx.CopySubresourceRegion(&self.staging, 0, 0, 0, 0, mip, 1, None);
+                } else {
+                    self.ctx.CopyResource(&self.staging, &tex);
+                }
+            }
+            let _ = dup.ReleaseFrame();
+            if !changed {
+                return Ok(false);
+            }
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let pitch = m.RowPitch as usize;
+            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * self.out_h as usize);
+            bgra_to_nv12(src, pitch, self.out_w as usize, self.out_h as usize, nv12);
+            self.ctx.Unmap(&self.staging, 0);
+            let _ = self.half;
+            Ok(true)
+        }
+    }
+}
+
+/// BT.601 limited-range conversion (what H.264 decoders expect by default).
+fn bgra_to_nv12(src: &[u8], pitch: usize, w: usize, h: usize, out: &mut [u8]) {
+    let (y_plane, uv_plane) = out.split_at_mut(w * h);
+    for y in 0..h {
+        let row = &src[y * pitch..y * pitch + w * 4];
+        let dst = &mut y_plane[y * w..y * w + w];
+        for x in 0..w {
+            let (b, g, r) = (row[x * 4] as i32, row[x * 4 + 1] as i32, row[x * 4 + 2] as i32);
+            dst[x] = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
+        }
+    }
+    for y in (0..h).step_by(2) {
+        let r0 = &src[y * pitch..];
+        let r1 = &src[(y + 1).min(h - 1) * pitch..];
+        let dst = &mut uv_plane[(y / 2) * w..(y / 2) * w + w];
+        for x in (0..w).step_by(2) {
+            let i = x * 4;
+            let b = (r0[i] as i32 + r0[i + 4] as i32 + r1[i] as i32 + r1[i + 4] as i32) >> 2;
+            let g = (r0[i + 1] as i32 + r0[i + 5] as i32 + r1[i + 1] as i32 + r1[i + 5] as i32) >> 2;
+            let r = (r0[i + 2] as i32 + r0[i + 6] as i32 + r1[i + 2] as i32 + r1[i + 6] as i32) >> 2;
+            dst[x] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+            dst[x + 1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+        }
+    }
+}
+
+// ---------------- encoder ----------------
+
+struct Encoder {
+    mft: IMFTransform,
+    events: Option<IMFMediaEventGenerator>,
+    codec: Option<ICodecAPI>,
+    provides_samples: bool,
+    out_size: u32,
+    duration: i64,
+    /// Async (hardware) encoders tell us when they want input.
+    need_input: u32,
+}
+
+fn mt_video(subtype: &windows::core::GUID, w: u32, h: u32, fps: u32) -> WinResult<IMFMediaType> {
+    unsafe {
+        let t = MFCreateMediaType()?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+        t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
+        t.SetUINT64(&MF_MT_FRAME_RATE, ((fps as u64) << 32) | 1)?;
+        t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
+        Ok(t)
+    }
+}
+
+impl Encoder {
+    fn new(w: u32, h: u32, fps: u32, bitrate: u32) -> WinResult<Encoder> {
+        let mut last_err = None;
+        for flags in [MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER] {
+            for act in enum_encoders(flags)? {
+                match Self::try_one(&act, w, h, fps, bitrate) {
+                    Ok(e) => return Ok(e),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| windows::core::Error::new(windows::core::HRESULT(-1), "no H.264 encoder")))
+    }
+
+    fn try_one(act: &IMFActivate, w: u32, h: u32, fps: u32, bitrate: u32) -> WinResult<Encoder> {
+        unsafe {
+            let mft: IMFTransform = act.ActivateObject()?;
+            let mut events = None;
+            if let Ok(attrs) = mft.GetAttributes() {
+                if attrs.GetUINT32(&MF_TRANSFORM_ASYNC).unwrap_or(0) == 1 {
+                    attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)?;
+                    events = Some(mft.cast::<IMFMediaEventGenerator>()?);
+                }
+            }
+            let codec: Option<ICodecAPI> = mft.cast().ok();
+            if let Some(c) = &codec {
+                let _ = c.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
+                let _ = c.SetValue(&CODECAPI_AVEncCommonRateControlMode, &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32));
+                let _ = c.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(fps * 4));
+                let _ = c.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
+            }
+            let out = mt_video(&MFVideoFormat_H264, w, h, fps)?;
+            out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)?;
+            mft.SetOutputType(0, &out, 0)?;
+            let inp = mt_video(&MFVideoFormat_NV12, w, h, fps)?;
+            mft.SetInputType(0, &inp, 0)?;
+            let info = mft.GetOutputStreamInfo(0)?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            Ok(Encoder {
+                mft,
+                events,
+                codec,
+                provides_samples: info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0,
+                out_size: info.cbSize.max(w * h),
+                duration: 10_000_000 / fps as i64,
+                need_input: 0,
+            })
+        }
+    }
+
+    fn encode(&mut self, nv12: &[u8], ts: i64, key: bool) -> WinResult<Vec<(Vec<u8>, bool)>> {
+        unsafe {
+            if key {
+                if let Some(c) = &self.codec {
+                    let _ = c.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &VARIANT::from(1u32));
+                }
+            }
+            let buf = MFCreateMemoryBuffer(nv12.len() as u32)?;
+            let mut p = std::ptr::null_mut();
+            buf.Lock(&mut p, None, None)?;
+            std::ptr::copy_nonoverlapping(nv12.as_ptr(), p, nv12.len());
+            buf.Unlock()?;
+            buf.SetCurrentLength(nv12.len() as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buf)?;
+            sample.SetSampleTime(ts)?;
+            sample.SetSampleDuration(self.duration)?;
+
+            let mut out = Vec::new();
+            match self.events.clone() {
+                None => {
+                    self.mft.ProcessInput(0, &sample, 0)?;
+                    while let Some(o) = self.pull()? {
+                        out.push(o);
+                    }
+                }
+                Some(ev) => {
+                    // Wait until the encoder asks for input, collecting any output on the way.
+                    while self.need_input == 0 {
+                        self.handle_event(&ev, 0, &mut out)?;
+                    }
+                    self.need_input -= 1;
+                    self.mft.ProcessInput(0, &sample, 0)?;
+                    // Block (no polling) until the encoder either hands back this frame or asks
+                    // for more input first; either way an event is guaranteed to come.
+                    while out.is_empty() && self.need_input == 0 {
+                        self.handle_event(&ev, 0, &mut out)?;
+                    }
+                    while self.handle_event(&ev, MF_EVENT_FLAG_NO_WAIT.0, &mut out)? {}
+                }
+            }
+            Ok(out)
+        }
+    }
+
+    /// Returns false when no event was waiting (only with NO_WAIT).
+    fn handle_event(&mut self, ev: &IMFMediaEventGenerator, flags: u32, out: &mut Vec<(Vec<u8>, bool)>) -> WinResult<bool> {
+        unsafe {
+            let e = match ev.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(flags)) {
+                Ok(e) => e,
+                Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => return Ok(false),
+                Err(e) => return Err(e),
+            };
+            let ty = e.GetType()?;
+            if ty == METransformNeedInput.0 as u32 {
+                self.need_input += 1;
+            } else if ty == METransformHaveOutput.0 as u32 {
+                if let Some(o) = self.pull()? {
+                    out.push(o);
+                }
+            }
+            Ok(true)
+        }
+    }
+
+    fn pull(&mut self) -> WinResult<Option<(Vec<u8>, bool)>> {
+        unsafe {
+            let sample = if self.provides_samples {
+                None
+            } else {
+                let s = MFCreateSample()?;
+                s.AddBuffer(&MFCreateMemoryBuffer(self.out_size)?)?;
+                Some(s)
+            };
+            let mut db = [MFT_OUTPUT_DATA_BUFFER {
+                dwStreamID: 0,
+                pSample: ManuallyDrop::new(sample),
+                dwStatus: 0,
+                pEvents: ManuallyDrop::new(None),
+            }];
+            let mut status = 0u32;
+            let r = self.mft.ProcessOutput(0, &mut db, &mut status);
+            let sample = ManuallyDrop::into_inner(std::ptr::read(&db[0].pSample));
+            drop(ManuallyDrop::into_inner(std::ptr::read(&db[0].pEvents)));
+            match r {
+                Ok(()) => {}
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+                Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
+                    let t = self.mft.GetOutputAvailableType(0, 0)?;
+                    self.mft.SetOutputType(0, &t, 0)?;
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
+            }
+            let Some(sample) = sample else { return Ok(None) };
+            let key = sample.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
+            let buf = sample.ConvertToContiguousBuffer()?;
+            let mut p = std::ptr::null_mut();
+            let mut len = 0u32;
+            buf.Lock(&mut p, None, Some(&mut len))?;
+            let data = std::slice::from_raw_parts(p, len as usize).to_vec();
+            buf.Unlock()?;
+            Ok(Some((data, key)))
+        }
+    }
+}
+
+fn enum_encoders(flags: MFT_ENUM_FLAG) -> WinResult<Vec<IMFActivate>> {
+    unsafe {
+        let out_type = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+        let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
+        let mut n = 0u32;
+        MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(&out_type), &mut arr, &mut n)?;
+        let mut v = Vec::new();
+        if !arr.is_null() {
+            for i in 0..n as usize {
+                if let Some(a) = std::ptr::read(arr.add(i)) {
+                    v.push(a);
+                }
+            }
+            CoTaskMemFree(Some(arr as _));
+        }
+        Ok(v)
+    }
+}
+
+/// Self-test used by `cargo test`: encodes a few frames of the real screen to a file.
+#[cfg(test)]
+pub fn record_test(path: &str, frames: usize, half: bool) -> std::io::Result<(u32, u32, usize)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
+    }
+    let err = |e: windows::core::Error| std::io::Error::other(e.message());
+    let mut cap = Capture::new(half).map_err(err)?;
+    let (w, h) = (cap.out_w, cap.out_h);
+    let mut enc = Encoder::new(w, h, 30, 6_000_000).map_err(err)?;
+    let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
+    let mut file = std::fs::File::create(path)?;
+    let mut keys = 0;
+    let mut got_any = false;
+    for i in 0..frames {
+        let got = cap.next(&mut nv12, 100).map_err(err)?;
+        got_any |= got;
+        if !got_any {
+            continue;
+        }
+        for (data, key) in enc.encode(&nv12, (i as i64 + 1) * 333_333, i == 0).map_err(err)? {
+            keys += key as usize;
+            file.write_all(&data)?;
+        }
+    }
+    Ok((w, h, keys))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn encodes_screen() {
+        let t = std::time::Instant::now();
+        let (w, h, keys) = super::record_test(r"C:\Users\judey\AppData\Local\Temp\claude\cc7f8aaea42625a6\08a9815b-1521-4258-8a23-18596e12eca7\scratchpad\screen_full.h264", 30, false).unwrap();
+        println!("full: {w}x{h} keyframes={keys} in {:?}", t.elapsed());
+        let (w, h, keys) = super::record_test(r"C:\Users\judey\AppData\Local\Temp\claude\cc7f8aaea42625a6\08a9815b-1521-4258-8a23-18596e12eca7\scratchpad\screen_half.h264", 30, true).unwrap();
+        println!("half: {w}x{h} keyframes={keys}");
+        assert!(keys >= 1);
+    }
+    #[test]
+    fn media_info_works() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED); }
+        let i = crate::media::info();
+        println!("volume={} muted={} playing={} title={:?} artist={:?}", i.volume, i.muted, i.playing, i.title, i.artist);
+    }
+}
