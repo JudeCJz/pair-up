@@ -182,7 +182,10 @@ class Connection(private val context: Context) {
   val state: StateFlow<LinkState> = _state.asStateFlow()
 
   private val _caps = MutableStateFlow(0)
-  /** Capability bits from the PC (Proto.CAP_*). */
+  /**
+   * Capability bits from the latest PONG (Proto.CAP_*), e.g. v1.4 CAP_CAMERA, CAP_TASKS, CAP_UNLOCK.
+   * Keeps the last known value while offline; check [state] is Online before trusting it.
+   */
   val caps: StateFlow<Int> = _caps.asStateFlow()
 
   private val _player = MutableStateFlow(0)
@@ -202,9 +205,8 @@ class Connection(private val context: Context) {
   @Volatile private var sealer: Sealer? = null
   @Volatile private var lastPong = 0L
   @Volatile private var startedAt = 0L
-  // Seeded from the clock so that after an app restart the PC still sees seqs as newer
-  // than the previous run's (it ignores "older" key events to prevent stuck keys).
-  private val seq = AtomicInteger(System.currentTimeMillis().toInt())
+  // v1.4 A: seqs come from the process-wide [Seq] (shared with OneShot), still clock-seeded so
+  // the PC sees them as newer than the previous run's (it ignores "older" key events).
   private val pending = ConcurrentHashMap<Int, ByteArray>()
   private var pingTask: ScheduledFuture<*>? = null
 
@@ -288,6 +290,8 @@ class Connection(private val context: Context) {
         val rtt = (now.toInt() - bb.getInt(0)).coerceIn(0, 9999)
         _caps.value = p[4].toInt() and 0xFF
         _player.value = if (p.size >= 6) p[5].toInt() and 0xFF else 0
+        // v1.4 A: trailing 6-byte LAN MAC, kept with the paired PC for Wake-on-LAN.
+        if (p.size >= 12) Wol.learn(p.copyOfRange(6, 12))
         lastPong = now
         _state.value = LinkState.Online(rtt)
       }
@@ -310,7 +314,7 @@ class Connection(private val context: Context) {
 
   private inline fun packet(type: Int, size: Int, fill: ByteBuffer.() -> Unit): ByteArray {
     val payload = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply(fill).array()
-    return Proto.seal(sealer!!, token, type, seq.getAndIncrement(), payload)
+    return Proto.seal(sealer!!, token, type, Seq.next(), payload)
   }
 
   private fun rawSend(data: ByteArray) {
@@ -335,7 +339,7 @@ class Connection(private val context: Context) {
   private fun sendReliable(type: Int, size: Int = 0, persistent: Boolean = false, fill: ByteBuffer.() -> Unit = {}) {
     io.execute {
       if (socket == null || sealer == null) return@execute
-      val id = seq.getAndIncrement()
+      val id = Seq.next()
       val payload = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply(fill).array()
       val data = Proto.seal(sealer!!, token, type, id, payload)
       pending[id] = data
@@ -445,7 +449,9 @@ object OneShot {
         Discovery.bindToLocal(context, s)
         s.soTimeout = 500
         val addr = InetSocketAddress(InetAddress.getByName(pc.host), Proto.PORT)
-        val seq = System.currentTimeMillis().toInt()
+        // v1.4 A: shared counter, so this can't collide with (or be "older" than) the live link's
+        // seqs; every resend below reuses it, so the PC acts on the request only once.
+        val seq = Seq.next()
         val data = Proto.seal(sealer, pc.token, type, seq, payload)
         val buf = ByteArray(2048)
         val deadline = SystemClock.elapsedRealtime() + timeoutMs

@@ -11,10 +11,23 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- v1.4 A permissions -->
+    <!-- App lock and "Unlock PC": fingerprint / screen-lock prompt (BiometricPrompt, API 28+). -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- /v1.4 A permissions -->
     <!-- v1.4 B permissions -->
+    <!-- Show on PC: phone camera and phone screen in a window on the PC (foreground service with Stop). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- The camera is optional: phones (and tablets) without one can still install the app. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
     <!-- /v1.4 B permissions -->
     <!-- v1.4 W permissions -->
+    <!-- Widget actions run in a short foreground service; Android 10-13 use the dataSync type
+         (Android 14+ use shortService, which needs no permission of its own). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- /v1.4 W permissions -->
 
     <application
@@ -107,10 +120,49 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <!-- v1.4 A components -->
+        <!-- "Unlock PC": see-through, asks for the fingerprint, types the PC's PIN, closes. -->
+        <activity
+            android:name=".actions.UnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.PCRemote.Dialog" />
+        <!-- Asks before sign out (widgets / actions). -->
+        <activity
+            android:name=".actions.ConfirmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.PCRemote.Dialog" />
         <!-- /v1.4 A components -->
         <!-- v1.4 B components -->
+        <!-- Show on PC: phone screen (MediaProjection) or phone camera, with a Stop notification. -->
+        <service
+            android:name=".projector.ProjectorService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection|camera" />
         <!-- /v1.4 B components -->
         <!-- v1.4 W components -->
+        <!-- Actions: 1 to 8 buttons, any PC action or macro. -->
+        <receiver android:name=".widget.ActionsWidget" android:exported="false" android:label="PC actions">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_actions_info" />
+        </receiver>
+        <!-- One action: a 1x1 tile, PC screenshot by default. -->
+        <receiver android:name=".widget.OneActionWidget" android:exported="false" android:label="PC screenshot">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_one_info" />
+        </receiver>
+        <!-- Now playing: song, play / skip and PC volume. -->
+        <receiver android:name=".widget.NowPlayingWidget" android:exported="false" android:label="Now playing on PC">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_now_info" />
+        </receiver>
+        <!-- Runs a widget tap that can take a while (screenshot, camera photo, macro) to the end. -->
+        <service
+            android:name=".widget.ActionService"
+            android:exported="false"
+            android:foregroundServiceType="shortService|dataSync" />
         <!-- /v1.4 W components -->
     </application>
 

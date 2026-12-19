@@ -97,6 +97,8 @@ class SpeakerService : Service() {
       var track: AudioTrack? = null
       var rate = 48000
       var written = 0L
+      // v1.4 A: loudness boost on this track's session, re-read every frame so the slider acts live.
+      var boost: Boost? = null
       try {
         while (running) {
           val f = s.recv() // one sealed frame: [type][payload]
@@ -105,12 +107,16 @@ class SpeakerService : Service() {
             1 -> { // FORMAT: rate u32, channels u8
               rate = (f[1].toInt() and 0xFF) or ((f[2].toInt() and 0xFF) shl 8) or
                 ((f[3].toInt() and 0xFF) shl 16) or ((f[4].toInt() and 0xFF) shl 24)
+              boost?.release()
+              boost = null
               track?.release()
               track = newTrack(rate).also { it.play() }
+              boost = Boost(track.audioSessionId)
               written = 0
               _state.value = SpeakerState.Playing(rate)
             }
             2 -> track?.let { t ->
+              boost?.apply(App.instance.prefs.speakerBoostDb.value)
               // Keep delay low: if more than ~200 ms is queued (Wi-Fi hiccup), skip this chunk.
               val queuedFrames = written - (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL)
               if (queuedFrames < rate / 5) {
@@ -121,8 +127,38 @@ class SpeakerService : Service() {
           }
         }
       } finally {
+        boost?.release()
         track?.release()
       }
+    }
+  }
+
+  /**
+   * v1.4 A: android.media.audiofx.LoudnessEnhancer on one AudioTrack session ("Boost" slider,
+   * 0..+12 dB, 0 = off). Some phones have no such effect or refuse it: then it silently does nothing.
+   */
+  private class Boost(session: Int) {
+    private val fx: android.media.audiofx.LoudnessEnhancer? =
+      runCatching { android.media.audiofx.LoudnessEnhancer(session) }.getOrNull()
+    private var appliedDb = -1
+
+    fun apply(db: Int) {
+      val e = fx ?: return
+      if (db == appliedDb) return
+      appliedDb = db
+      runCatching {
+        if (db <= 0) {
+          e.enabled = false
+        } else {
+          e.setTargetGain(db * 100) // millibels
+          e.enabled = true
+        }
+      }
+    }
+
+    fun release() {
+      runCatching { fx?.enabled = false }
+      runCatching { fx?.release() }
     }
   }
 
@@ -163,6 +199,7 @@ class SpeakerService : Service() {
     runCatching { wifiLock?.release() }
     runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
     if (_state.value !is SpeakerState.Error) _state.value = SpeakerState.Off
+    owner = null // v1.4 A
     super.onDestroy()
   }
 
@@ -172,10 +209,38 @@ class SpeakerService : Service() {
     private val _state = MutableStateFlow<SpeakerState>(SpeakerState.Off)
     val state: StateFlow<SpeakerState> = _state.asStateFlow()
 
-    fun start(context: Context) {
+    // v1.4 A: who turned the sound on. The Screen view's sound button only owns playback it
+    // started itself, so leaving the Screen view never stops "Phone as speaker" from More or a widget.
+    const val OWNER_USER = "user"
+    const val OWNER_SCREEN = "screen"
+    @Volatile var owner: String? = null
+      private set
+
+    val isOn get() = _state.value.let { it is SpeakerState.Playing || it is SpeakerState.Connecting }
+
+    /** "Phone as speaker" from More, a widget or an action: keeps playing until stopped. */
+    fun start(context: Context) = start(context, OWNER_USER)
+
+    /** Sound from the Screen view: stopped again by [stopForScreen] when the user leaves it. */
+    fun startForScreen(context: Context) {
+      if (isOn) return // already playing (maybe the user's own "Phone as speaker"): leave its owner
+      start(context, OWNER_SCREEN)
+    }
+
+    /** Stops the sound only if the Screen view started it. */
+    fun stopForScreen(context: Context) {
+      if (owner == OWNER_SCREEN && isOn) stop(context)
+    }
+
+    private fun start(context: Context, who: String) {
+      // The user's explicit start always wins over the Screen view's.
+      if (who == OWNER_USER || owner == null || !isOn) owner = who
+      // Already running: nothing to start (and don't show "Connecting" over a playing stream).
+      if (_state.value is SpeakerState.Playing) return
       _state.value = SpeakerState.Connecting
       androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, SpeakerService::class.java))
     }
+    // /v1.4 A
 
     fun stop(context: Context) {
       context.startService(Intent(context, SpeakerService::class.java).setAction(ACTION_STOP))

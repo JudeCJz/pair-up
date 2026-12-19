@@ -88,6 +88,7 @@ import com.pcremote.app.ui.screens.ScreenViewScreen
 import com.pcremote.app.ui.screens.SettingsScreen
 import com.pcremote.app.ui.screens.TouchpadScreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch // v1.4 A
 
 enum class Tab(val title: String, val icon: ImageVector) {
   TOUCHPAD("Touchpad", Icons.Filled.Mouse),
@@ -143,18 +144,18 @@ fun AppRoot() {
 private fun FollowPcAddress(pc: SavedPc, state: LinkState) {
   val context = LocalContext.current
   val lifecycle = LocalLifecycleOwner.current.lifecycle
-  LaunchedEffect(pc, state == LinkState.Lost) {
-    if (state != LinkState.Lost) return@LaunchedEffect
+  // v1.4 B: also runs while connected, to move onto the USB cable when it is plugged in and back
+  // to Wi-Fi when it is pulled out (Discovery.followPc). An answer over the cable is preferred.
+  val lost = state == LinkState.Lost
+  LaunchedEffect(pc, lost) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-      Discovery.scan(context) { found ->
-        if (found.name.equals(pc.name, ignoreCase = true) && found.host != pc.host) {
-          val moved = pc.copy(host = found.host)
-          app.prefs.savePc(moved)
-          app.conn.start(moved)
-        }
+      Discovery.followPc(context, pc, lost = { lost }) { moved ->
+        app.prefs.savePc(moved)
+        app.conn.start(moved)
       }
     }
   }
+  // /v1.4 B
 }
 
 @Composable
@@ -191,6 +192,10 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
       confirmButton = { Button(onClick = onChangePc) { Text("Pair again") } },
     )
   }
+
+  // v1.4 B: Task manager / Show on PC pages (More tab cards, widget intent "open" = "tasks").
+  if (com.pcremote.app.tasks.ExtraScreens.drawOpen()) return
+  // /v1.4 B
 
   if (showSettings) {
     SettingsScreen(pc = pc, onBack = { showSettings = false }, onChangePc = { showSettings = false; onChangePc() })
@@ -249,12 +254,17 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
           Tab.TOUCHPAD -> TouchpadScreen()
           Tab.KEYBOARD -> KeyboardScreen()
           Tab.CONTROLS -> ControlsScreen()
-          Tab.MORE -> MoreScreen(onGamepad = { showGamepad = true })
+          // v1.4 A: Macros page shows in the More tab's place (opened from its "Macros" card).
+          Tab.MORE -> if (com.pcremote.app.ui.screens.MoreNav.macros) {
+            com.pcremote.app.ui.screens.MacrosScreen(onBack = { com.pcremote.app.ui.screens.MoreNav.macros = false })
+          } else MoreScreen(onGamepad = { showGamepad = true })
           Tab.SCREEN -> {}
         }
       }
     }
   }
+  // v1.4 A: leaving the More tab closes the Macros page, like any other tab switch.
+  LaunchedEffect(tab) { if (tab != Tab.MORE.ordinal) com.pcremote.app.ui.screens.MoreNav.macros = false }
 
   if (showSheet) {
     ConnectionSheet(pc, state, onDismiss = { showSheet = false }, onChangePc = { showSheet = false; onChangePc() })
@@ -369,6 +379,9 @@ private fun ConnectionBanner(pc: SavedPc, state: LinkState, onChangePc: () -> Un
           )
           FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = { app.conn.start(pc) }, colors = buttons) { Text("Retry now") }
+            // v1.4 A: Wake-on-LAN when the PC is asleep or off.
+            val wake = rememberWakePc()
+            TextButton(onClick = wake, colors = buttons) { Text("Wake PC") }
             TextButton(onClick = onChangePc, colors = buttons) { Text("Connect to another PC") }
           }
         }
@@ -425,8 +438,31 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
       Gap(8)
       FlowRow(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { app.conn.start(pc); onDismiss() }) { Text("Reconnect") }
+        // v1.4 A
+        if (!online) {
+          val wake = rememberWakePc()
+          OutlinedButton(onClick = wake) { Text("Wake PC") }
+        }
         Button(onClick = onChangePc) { Text("Connect to another PC") }
       }
+    }
+  }
+}
+
+/**
+ * v1.4 A: "Wake PC" click handler: sends the Wake-on-LAN packet off the main thread and toasts
+ * the result ("Connect once so the app learns this PC's address" until a MAC is known).
+ */
+@Composable
+private fun rememberWakePc(): () -> Unit {
+  val context = LocalContext.current
+  val scope = androidx.compose.runtime.rememberCoroutineScope()
+  return {
+    scope.launch {
+      val msg = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { com.pcremote.app.net.Wol.wake(context) }.getOrElse { "Couldn't send the wake-up signal" }
+      }
+      android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
     }
   }
 }

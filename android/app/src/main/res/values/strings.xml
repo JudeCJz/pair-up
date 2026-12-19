@@ -4,4 +4,9 @@
     <string name="widget_speaker_desc">PC sound on this phone, on or off</string>
     <string name="widget_clipboard_desc">Clipboard to and from the PC</string>
     <string name="widget_stats_desc">CPU, RAM, GPU and battery of the PC</string>
+    <!-- v1.4 W widgets -->
+    <string name="widget_actions_desc">Your own buttons: any PC action or macro, 1 to 8</string>
+    <string name="widget_one_desc">One tap: PC screenshot to the gallery, or any action you pick</string>
+    <string name="widget_now_desc">Song on the PC with play, skip and volume</string>
+    <!-- /v1.4 W widgets -->
 </resources>

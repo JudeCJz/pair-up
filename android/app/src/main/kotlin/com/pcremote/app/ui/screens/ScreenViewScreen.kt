@@ -252,6 +252,8 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   val touchModeNow by rememberUpdatedState(touchMode)
   var toast by remember { mutableStateOf<String?>(null) }
   val speaker by SpeakerService.state.collectAsState()
+  // v1.4 A: the user turned sound on from this screen (so it resumes after a trip to the background).
+  var screenSound by rememberSaveable { mutableStateOf(false) }
   val feed = remember { TouchFeed() }
   var scale by remember { mutableFloatStateOf(1f) }
   var pan by remember { mutableStateOf(Offset.Zero) }
@@ -285,6 +287,17 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   LifecycleStartEffect(surface, half) {
     surface?.let { player.start(it, half) }
     onStopOrDispose { player.stop() }
+  }
+  // v1.4 A: PC sound turned on from this screen stops when the app goes to the background or
+  // the user leaves the Screen view, and comes back with the picture. "Phone as speaker"
+  // started from More or a widget is not ours and keeps playing (see SpeakerService.owner).
+  LifecycleStartEffect(Unit) {
+    if (screenSound && !SpeakerService.isOn) SpeakerService.startForScreen(context)
+    onStopOrDispose {
+      // Resume later only if our sound was still playing (not stopped from its notification).
+      screenSound = screenSound && SpeakerService.isOn && SpeakerService.owner == SpeakerService.OWNER_SCREEN
+      SpeakerService.stopForScreen(context)
+    }
   }
 
   // Where the video sits inside the screen (fitted, centred), before zoom.
@@ -490,7 +503,10 @@ private fun ScreenViewContent(onExit: () -> Unit) {
       },
       onSound = {
         val on = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting
-        if (on) SpeakerService.stop(context) else SpeakerService.start(context)
+        // v1.4 A: started here = owned by the Screen view (stops when leaving it); turning it
+        // off here is an explicit choice, so it stops whoever started it.
+        screenSound = !on
+        if (on) SpeakerService.stop(context) else SpeakerService.startForScreen(context)
         toast = if (on) "Sound off" else "Sound on phone"
       },
     )

@@ -137,4 +137,45 @@ object Streams {
     while (out.size() < size) out.write(s.recv())
     out.toByteArray()
   }
+
+  // v1.4 A streams
+
+  /** Laptop camera photos are turned off in the PC's tray menu. */
+  class CameraOff : IOException("Turned off on the PC")
+  /** The PC answered with its own error text (no camera, blocked by Windows privacy...). */
+  class PcError(message: String) : IOException(message)
+
+  /**
+   * One photo from the laptop's camera as PNG (kind 10, PHOTO). The PC also saves it in its
+   * Pictures\PC Remote. First frame: 8-byte size u64, `[0xFF]` = turned off, `[0x01] + UTF-8 message`.
+   * Blocking (the camera may need a few seconds to start); gives up after 25 s.
+   */
+  fun pcPhoto(context: Context): ByteArray = open(context, Proto.STREAM_PHOTO).use { s ->
+    // SecureSocket has no read timeout: close it from a watchdog if the PC never answers.
+    val watchdog = Thread({
+      try { Thread.sleep(25_000); s.close() } catch (_: InterruptedException) {}
+    }, "pcremote-photo-wd").apply { isDaemon = true; start() }
+    try {
+      val head = s.recv()
+      val size = if (head.size == 8) le(head).long else -1L
+      when {
+        // A real size is never this big; a 7-character "[0x01] message" would decode as one.
+        size in 1..(64L shl 20) -> {}
+        head.size == 1 && head[0] == 0xFF.toByte() -> throw CameraOff()
+        head.isNotEmpty() && head[0].toInt() == 1 ->
+          throw PcError(String(head, 1, head.size - 1, Charsets.UTF_8).trim().ifEmpty { "The PC couldn't take a photo" })
+        else -> throw PcError("The PC couldn't take a photo")
+      }
+      val out = java.io.ByteArrayOutputStream(size.toInt())
+      while (out.size() < size) {
+        val chunk = s.recv()
+        if (chunk.isEmpty()) throw IOException("connection lost")
+        out.write(chunk)
+      }
+      out.toByteArray()
+    } finally {
+      watchdog.interrupt()
+    }
+  }
+  // /v1.4 A streams
 }

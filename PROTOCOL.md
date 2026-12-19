@@ -1,4 +1,4 @@
-# PC Remote wire protocol (v2, app + receiver 1.3.0 and later)
+# PC Remote wire protocol (v2, app + receiver 1.3.0 and later; 1.4.0 additions marked v1.4)
 
 One UDP socket and one TCP listener, port **47800**, little-endian. Version byte is **2**.
 v2 is not compatible with v1 (1.2.1 and older): v1 had no encryption and used version byte 1.
@@ -53,7 +53,7 @@ times; the PC ignores duplicate seqs. Everything else is latest-state-wins.
 | type | R | payload | meaning |
 |---|---|---|---|
 | `0x05` PING | | t u32 | sent every 1 s; PC answers PONG |
-| `0x06` PONG | | t u32, caps u8, player u8 | caps bit0 gamepad ready, bit1 power allowed, bit2 files waiting on PC, bit3 file browsing allowed. player 1-4 = gamepad slot, 0 = none, 5 = all four slots taken |
+| `0x06` PONG | | t u32, caps u8, player u8, mac[6] | caps bit0 gamepad ready, bit1 power allowed, bit2 files waiting on PC, bit3 file browsing allowed, bit4 (16) camera photos allowed (v1.4), bit5 (32) ending tasks allowed (same switch as power, v1.4), bit6 (64) lock screen control installed (v1.4). player 1-4 = gamepad slot, 0 = none, 5 = all four slots taken. mac (v1.4) = the PC's LAN MAC for Wake-on-LAN, all zero if unknown; older phones ignore it |
 | `0x07` ACK | | none | PC to phone; the seq field of the sealed header is the seq being acknowledged |
 | `0x09` BYE | R | none | phone disconnects; PC releases everything held |
 | `0x10` MOVE | | dx i16, dy i16 | relative mouse move |
@@ -67,6 +67,8 @@ times; the PC ignores duplicate seqs. Everything else is latest-state-wins.
 | `0x30` GAMEPAD | | buttons u16 (XInput bits), lt u8, rt u8, lx, ly, rx, ry i16 | full state, older seqs dropped; up to 4 pads |
 | `0x31` GAMEPAD_OFF | R | none | unplug this phone's virtual pad |
 | `0x40` SYSTEM | R | action u8 | 1 lock, 2 sleep, 3 shut down (20 s), 4 restart (20 s), 5 cancel shutdown, 6 sign out, 7 display off |
+| `0x41` UNLOCK | | UTF-8 PIN or password (1-128 bytes) | v1.4. Not ACKed: the phone resends with the SAME seq until it gets `0x42`. PC answers `0x42` UNLOCK_REPLY status u8: 0 typed on the lock screen, 1 PC is not locked (nothing typed), 2 lock screen control not set up on the PC, 3 failed. A resend with an already answered seq gets the same status and is never typed again; a resend while it is still typing gets no answer yet; an older seq is ignored |
+| `0x42` UNLOCK_REPLY | | status u8 | PC to phone, same seq as the UNLOCK it answers |
 | `0x50` MEDIA_INFO | | none | PC answers `0x51`: volume u8, muted u8, playing u8, title (u16 len + UTF-8), artist (same) |
 | `0x52` SET_VOLUME | | percent u8 | master volume, latest wins |
 | `0x53` STATS | | none | PC answers `0x54` STATS_REPLY |
@@ -92,9 +94,48 @@ After that every message in both directions is one frame:
 | 7 | Folder list | phone sends folder path UTF-8 (empty string = start page: user folders + drives). PC replies `[0] count u32` then per entry `dir u8, size u64, modified u64 (unix s), name (u16 len + UTF-8), full path (u16 len + UTF-8)`; `[1]` = cannot open; `[0xFF]` = browsing turned off |
 | 8 | File get | phone sends path UTF-8. PC replies frame `[0] size u64`, then data frames; `[1]` = cannot read; `[0xFF]` = browsing turned off |
 | 9 | Screenshot | PC replies frame: size u64 (PNG), then PNG bytes in frames of up to 256 KB; empty frame if capture failed |
+| 10 | Photo (v1.4) | Laptop camera. Phone sends nothing. PC replies one frame: exactly 8 bytes = PNG size u64, then PNG bytes in frames of up to 256 KB; `[0xFF]` = turned off in the tray; `[0x01]` + UTF-8 message = error (no camera, blocked in Windows privacy settings, in use by another app, no picture within 20 s). An error reply is never 8 bytes long. The PC also saves the PNG as `%USERPROFILE%\Pictures\PC Remote\PC Remote Photo YYYY-MM-DD HH.MM.SS.png` (PC local time) and shows a notification |
+| 11 | Tasks (v1.4) | Task manager, one open stream, one reply per request frame. `[0]` list -> `[0] count u16`, then per process `pid u32, cpu_tenths u16` (share of the whole machine x10, 125 = 12.5 %), `mem_mb u32` (working set), `app u8` (1 = has a visible top-level window), `name` (u16 len + UTF-8, exe name without `.exe`), `title` (u16 len + UTF-8, first window title or empty). Sorted by CPU, then memory. CPU is measured between this list and the previous one (the first list on a stream waits 400 ms for a second reading). Processes the PC can't open are listed with 0 CPU / 0 MB. `[1] pid u32` end task -> `[0]` ok, `[1]` failed or protected, `[0xFF]` power controls off. Any other request -> `[1]` |
+| 12 | Project (v1.4) | Phone to PC pictures. Phone first frame: `mode u8` (1 phone screen, 2 phone camera, 3 one photo) + UTF-8 title. Then `[1]` + JPEG (upright, <= 1920 px long side) per picture, and `[2, 1]` / `[2, 0]` = mirror left-right on / off. PC shows the newest picture in a window titled `PC Remote: <title>` (letterboxed on black, double-click = full screen, Esc leaves full screen, F11 toggles). PC sends `[1]` (credit) for every picture once it is drawn or replaced by a newer one; the phone keeps at most 2 pictures in flight. When the user closes the window the PC sends `[0]` and closes the stream. If the phone ends the stream, a live view (mode 1, 2) closes; a single photo (mode 3) stays on screen until the user closes it. `[0]` right after the hello = can't show pictures now (more than 4 windows open, or no image decoder) |
 
 Kinds 7 and 8 are refused with `[0xFF]` unless "Allow phones to browse and download files" is on
-in the tray menu.
+in the tray menu. Kind 10 is refused with `[0xFF]` unless "Allow phones to take camera photos" is on (default on).
+Ending tasks (kind 11, `[1]`) needs "Allow power controls"; listing always works. Never ended: pid 0 and 4, csrss,
+wininit, winlogon, lsass, smss, services, svchost, fontdrvhost, dwm, MsMpEng, System, Registry, PCRemoteUnlock and
+PC Remote itself.
+
+## Lock screen control (v1.4)
+
+Windows runs the lock screen on the secure Winlogon desktop, where normal programs (even elevated ones)
+can't send input. The tray item "Set up lock screen control..." (needs admin once) installs:
+
+- `C:\Program Files\PCRemote\PCRemoteUnlock.exe` (a copy of PCRemote.exe; only admins can replace it) and the
+  service `PCRemoteUnlock` (LocalSystem, automatic start, `--unlock-service`).
+- While the console session is locked, the service keeps one helper (`--lock-helper`) running as SYSTEM on
+  `winsta0\winlogon` in that session; it is started on lock (session-change events, plus a 2 s poll) and
+  stopped on unlock. Its input arrives on its stdin (an anonymous pipe only the service holds).
+- The tray app talks to the service over `\\.\pipe\PCRemoteLockScreen` (message mode). The pipe allows SYSTEM
+  and interactive users only (no remote clients, users can't add server instances), the service only accepts
+  clients from the console session, and the tray checks that the pipe's server process is the service.
+  Messages: `'I'` + input events, `'U'` + secret (answered with one status byte, as UNLOCK_REPLY).
+
+While the session is locked (WTS session flags say locked AND the tray can no longer open the "Default"
+input desktop) the PC sends MOVE, ABS_MOVE, BUTTON, SCROLL, KEY, TEXT and COMBO to the helper instead of
+injecting them itself (also the automatic release of held keys/buttons). Otherwise nothing changes.
+Touch (0x14) and gamepads are not affected.
+
+Input event encoding (`'I'` messages, `desktop/src/lockinput.rs`), any number per message:
+`1 dx i16 dy i16` move, `2 x u16 y u16` absolute, `3 button u8 down u8`, `4 v i16 h i16` scroll,
+`5 vk u16 down u8` key, `6 vk u16` key tap, `7 len u16 UTF-8` text, `8 n u8 n x vk u16` combo.
+Decoding stops at the first malformed event.
+
+UNLOCK types: Space (lifts the lock curtain), ~700 ms wait, Ctrl+A and Backspace (clears a stray Space),
+the secret as Unicode one character at a time, then Enter only if the PC is still locked.
+
+Safety: before EVERY batch the helper checks that its session is locked and that the input desktop is
+"Winlogon", and switches to it; otherwise the input is dropped. So it can never type into the user's
+desktop, an elevated window or a UAC prompt. The PIN / password is stored only on the phone, travels
+inside the sealed UDP packet, and is wiped from PC memory after typing.
 
 ## Safety rules on the PC
 
@@ -103,4 +144,14 @@ in the tray menu.
 - 5 wrong pairing attempts: pairing locked for 60 s.
 - Pairing hello flood guard: at most 32 pending hellos.
 - Power actions need "Allow power controls" in the tray menu.
-- Windows blocks injected input on the lock screen and in admin windows unless PC Remote runs as administrator.
+- Windows blocks injected input in admin windows unless PC Remote runs as administrator, and on the lock screen
+  unless lock screen control is set up (see above).
+
+## Network notes
+
+- UDP and TCP listen on 0.0.0.0:47800, so DISCOVER is answered on every interface, including a phone's USB
+  tethering link (v1.4 USB cable mode: the phone broadcasts DISCOVER on every up IPv4 interface and prefers a PC
+  that answers on the tether link). Nothing else changes on the wire.
+- Firewall rules (install.ps1 and the tray's "Fix firewall..."): inbound UDP + TCP 47800 for PCRemote.exe, every
+  profile including Public (a USB tether is an "Unidentified network") but only from `LocalSubnet`. Windows-made
+  Block rules for the exe are removed first (Block beats Allow).

@@ -105,6 +105,20 @@ struct Server {
     pin_fails: u32,
     locked_until: Option<Instant>,
     pc_name: String,
+    /// UNLOCK resends are answered from here instead of typing the secret again.
+    unlocks: Arc<Mutex<crate::lockclient::UnlockCache>>,
+}
+
+/// header(id) | seal(type, seq, payload): a sealed UDP reply.
+fn sealed_packet(c: &Cipher, token: u64, ty: u8, seq: u32, payload: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::with_capacity(5 + payload.len());
+    plain.push(ty);
+    plain.extend_from_slice(&seq.to_le_bytes());
+    plain.extend_from_slice(payload);
+    let mut out = proto::sealed_header(token);
+    let sealed = c.seal(&out, &plain);
+    out.extend_from_slice(&sealed);
+    out
 }
 
 pub fn run(shared: Arc<Mutex<Shared>>) {
@@ -138,6 +152,7 @@ pub fn run(shared: Arc<Mutex<Shared>>) {
         pin_fails: 0,
         locked_until: None,
         pc_name,
+        unlocks: Arc::new(Mutex::new(crate::lockclient::UnlockCache::default())),
     };
     let ok = srv.pads.available();
     srv.shared.lock().unwrap().gamepad_ok = ok;
@@ -174,18 +189,21 @@ impl Server {
     /// Sends a sealed reply: header(id) | seal(type, seq, payload).
     fn reply(&mut self, token: u64, addr: SocketAddr, ty: u8, seq: u32, payload: &[u8]) {
         let Some(c) = self.cipher(token) else { return };
-        let mut plain = Vec::with_capacity(5 + payload.len());
-        plain.push(ty);
-        plain.extend_from_slice(&seq.to_le_bytes());
-        plain.extend_from_slice(payload);
-        let mut out = proto::sealed_header(token);
-        let sealed = c.seal(&out, &plain);
-        out.extend_from_slice(&sealed);
+        let out = sealed_packet(&c, token, ty, seq, payload);
         self.send(&out, addr);
     }
 
     fn publish_sessions(&self) {
-        let mut names: Vec<String> = self.sessions.values().map(|s| s.name.clone()).collect();
+        // Phones on a USB cable (tethering) are marked, so the user can see which link is used.
+        let usb = crate::tray::usb_subnets();
+        let mut names: Vec<String> = self
+            .sessions
+            .values()
+            .map(|s| match s.addr.ip() {
+                std::net::IpAddr::V4(ip) if crate::tray::in_subnets(ip, &usb) => format!("{} (USB)", s.name),
+                _ => s.name.clone(),
+            })
+            .collect();
         names.sort();
         let mut sh = self.shared.lock().unwrap();
         if sh.connected != names {
@@ -289,6 +307,34 @@ impl Server {
         }
     }
 
+    /// UNLOCK: types the PIN / password on the lock screen via the service. Runs on its own
+    /// thread (typing takes about a second) and answers UNLOCK_REPLY from there.
+    fn unlock(&mut self, token: u64, seq: u32, secret: &[u8], addr: SocketAddr) {
+        use crate::lockclient::Decision;
+        let decision = self.unlocks.lock().unwrap().begin(token, seq);
+        match decision {
+            Decision::Cached(st) => self.reply(token, addr, proto::UNLOCK_REPLY, seq, &[st]),
+            Decision::Ignore => {}
+            Decision::Start => {
+                let (Some(c), Ok(sock)) = (self.cipher(token), self.sock.try_clone()) else {
+                    self.unlocks.lock().unwrap().finish(token, seq, crate::unlock::ST_FAILED);
+                    return;
+                };
+                let cache = self.unlocks.clone();
+                let mut secret = secret.to_vec();
+                let spawned = std::thread::Builder::new().name("unlock".into()).spawn(move || {
+                    let st = crate::lockclient::unlock(&secret);
+                    crate::unlock::wipe(&mut secret);
+                    cache.lock().unwrap().finish(token, seq, st);
+                    let _ = sock.send_to(&sealed_packet(&c, token, proto::UNLOCK_REPLY, seq, &[st]), addr);
+                });
+                if spawned.is_err() {
+                    self.unlocks.lock().unwrap().finish(token, seq, crate::unlock::ST_FAILED);
+                }
+            }
+        }
+    }
+
     fn pair(&mut self, p: &[u8], addr: SocketAddr) {
         let header = proto::open_header(proto::PAIR_REPLY);
         let plain_reply = |srv: &Server, status: u8| {
@@ -363,10 +409,10 @@ impl Server {
 
     fn authed(&mut self, token: u64, ty: u8, seq: u32, payload: &[u8], addr: SocketAddr) {
         let mut r = Reader::new(payload);
-        let (name, power_allowed, files_waiting, files_allowed) = {
+        let (name, power_allowed, files_waiting, files_allowed, camera_allowed) = {
             let sh = self.shared.lock().unwrap();
             let Some(d) = sh.cfg.device(token) else { return };
-            (d.name.clone(), sh.cfg.power_allowed, !sh.outbox.is_empty(), sh.cfg.files_allowed)
+            (d.name.clone(), sh.cfg.power_allowed, !sh.outbox.is_empty(), sh.cfg.files_allowed, sh.cfg.camera_allowed)
         };
 
         let is_new = !self.sessions.contains_key(&token);
@@ -399,6 +445,16 @@ impl Server {
                 }
                 if files_allowed {
                     caps |= proto::CAP_FILE_BROWSE;
+                }
+                if camera_allowed {
+                    caps |= proto::CAP_CAMERA;
+                }
+                // Ending tasks shares the power-controls switch.
+                if power_allowed {
+                    caps |= proto::CAP_TASKS;
+                }
+                if crate::lockclient::installed() {
+                    caps |= proto::CAP_UNLOCK;
                 }
                 let gp = caps & proto::CAP_GAMEPAD != 0;
                 {
@@ -533,6 +589,7 @@ impl Server {
                 s.pad_last = None;
                 s.pad_seq = None;
             }
+            proto::UNLOCK => self.unlock(token, seq, r.rest(), addr),
             proto::SYSTEM => {
                 if let Some(a) = r.u8() {
                     if input::system(a, power_allowed) {

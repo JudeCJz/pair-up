@@ -90,7 +90,16 @@ object Widgets {
     SpeakerWidget.update(context)
     ClipboardWidget.update(context)
     StatsWidget.update(context)
+    ActionsWidget.update(context)
+    OneActionWidget.update(context)
+    NowPlayingWidget.update(context)
   }
+
+  /** Every widget kind with a look of its own (all but Speaker, which is the fixed reference look). */
+  val LOOK_KINDS: List<Class<out AppWidgetProvider>> = listOf(
+    PowerWidget::class.java, ClipboardWidget::class.java, StatsWidget::class.java,
+    ActionsWidget::class.java, OneActionWidget::class.java, NowPlayingWidget::class.java,
+  )
 }
 
 /**

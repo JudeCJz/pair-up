@@ -24,6 +24,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -51,6 +54,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +91,7 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
   val scope = rememberCoroutineScope()
   val found = remember { mutableStateListOf<FoundPc>() }
   var onWifi by remember { mutableStateOf(true) }
+  var usbUp by remember { mutableStateOf(false) }
   var searchedLong by remember { mutableStateOf(false) }
   var pairTarget by remember { mutableStateOf<FoundPc?>(null) }
   var manual by remember { mutableStateOf(false) }
@@ -99,6 +104,7 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
       launch {
         while (true) {
           onWifi = Discovery.onLocalNetwork(context)
+          usbUp = Discovery.usbLinkUp(context)
           delay(2000)
         }
       }
@@ -108,6 +114,11 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
       }
       Discovery.scan(context) { pc ->
         scope.launch {
+          // One card per PC: a PC on both Wi-Fi and the USB cable is shown once, with its cable address.
+          val same = found.indexOfFirst { it.name.equals(pc.name, ignoreCase = true) && it.host != pc.host }
+          if (same >= 0) {
+            if (pc.usb && !found[same].usb) found.removeAt(same) else if (!pc.usb && found[same].usb) return@launch
+          }
           val i = found.indexOfFirst { it.host == pc.host }
           if (i < 0) found += pc else if (found[i] != pc) found[i] = pc
         }
@@ -184,7 +195,10 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             leadingContent = { Icon(Icons.Filled.Computer, null, tint = MaterialTheme.colorScheme.primary) },
             headlineContent = { Text(pc.name, fontWeight = FontWeight.SemiBold) },
-            supportingContent = { Text(if (paired) "Paired · tap to connect" else "${pc.host} · tap to pair") },
+            supportingContent = {
+              val via = if (pc.usb) "USB cable · " else ""
+              Text(if (paired) "${via}Paired · tap to connect" else "$via${pc.host} · tap to pair")
+            },
             trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
           )
         }
@@ -216,6 +230,8 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
       item {
         OutlinedButton(onClick = { manual = true }, modifier = Modifier.fillMaxWidth()) { Text("Enter PC address manually") }
       }
+
+      item { UsbCableCard(usbUp) }
     }
   }
 
@@ -228,13 +244,75 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
   }
 }
 
+/**
+ * "Connect with a USB cable": Android USB tethering gives the phone and the PC a private network
+ * over the cable (lower latency than Wi-Fi). The app then finds the PC there by itself.
+ */
 @Composable
-private fun Steps() {
-  val steps = listOf(
-    "Run PC Remote on your PC.",
-    "Use the same Wi-Fi on both.",
-    "Tap your PC and enter its PIN (click the tray icon to see it).",
+private fun UsbCableCard(usbUp: Boolean) {
+  val context = LocalContext.current
+  var open by rememberSaveable { mutableStateOf(false) }
+  Card(onClick = { open = !open }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Usb, null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.size(12.dp))
+        Column(Modifier.weight(1f)) {
+          Text("Connect with a USB cable", fontWeight = FontWeight.SemiBold)
+          Text(
+            if (usbUp) "USB link is on. Looking for the PC on it." else "Faster than Wi-Fi, no router needed",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
+        Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null)
+      }
+      if (open) {
+        Gap(12)
+        NumberedSteps(
+          listOf(
+            "Plug the phone into the PC with a USB cable.",
+            "Turn on USB tethering on the phone.",
+            "The app finds the PC by itself. Pair as usual if it is new.",
+          ),
+        )
+        Gap(8)
+        Note("While tethering is on, the PC may use the phone's internet connection.")
+        Gap(8)
+        Button(onClick = { openTetherSettings(context) }, modifier = Modifier.fillMaxWidth()) { Text("Open tethering settings") }
+      }
+    }
+  }
+}
+
+/** Tethering settings: the direct screen on most phones, else the network screens. */
+private fun openTetherSettings(context: android.content.Context) {
+  val tries = listOf(
+    Intent().setComponent(android.content.ComponentName("com.android.settings", "com.android.settings.TetherSettings")),
+    Intent(Settings.ACTION_WIRELESS_SETTINGS),
+    Intent(Settings.ACTION_SETTINGS),
   )
+  for (i in tries) {
+    try {
+      context.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+      return
+    } catch (_: Exception) {
+      // Not exported / missing on this phone (ActivityNotFound, SecurityException): try the next one.
+    }
+  }
+}
+
+@Composable
+private fun Steps() = NumberedSteps(
+  listOf(
+    "Run PC Remote on your PC.",
+    "Use the same Wi-Fi on both, or a USB cable (see below).",
+    "Tap your PC and enter its PIN (click the tray icon to see it).",
+  ),
+)
+
+@Composable
+private fun NumberedSteps(steps: List<String>) {
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     steps.forEachIndexed { i, s ->
       Row(verticalAlignment = Alignment.Top) {

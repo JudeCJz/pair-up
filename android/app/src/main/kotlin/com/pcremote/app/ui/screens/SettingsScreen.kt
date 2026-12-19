@@ -91,6 +91,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
       SwitchSetting("Keep screen on while connected", null, s.keepScreenOn) { v -> set { it.copy(keepScreenOn = v) } }
 
       // v1.4 A settings
+      V14aSettings()
       // /v1.4 A settings
       // v1.4 B settings
       // /v1.4 B settings

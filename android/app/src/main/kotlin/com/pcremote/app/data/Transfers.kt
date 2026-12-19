@@ -160,19 +160,7 @@ object Transfers {
     try {
       _state.value = TransferState.Receiving("Screenshot", 0f)
       val png = Streams.screenshot(context)
-      val name = "PC " + java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.US).format(java.util.Date()) + ".png"
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        val values = ContentValues().apply {
-          put(MediaStore.Images.Media.DISPLAY_NAME, name)
-          put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-          put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PC Remote")
-        }
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw java.io.IOException("can't save")
-        context.contentResolver.openOutputStream(uri)!!.use { it.write(png) }
-      } else {
-        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "PC Remote").apply { mkdirs() }
-        File(dir, name).writeBytes(png)
-      }
+      Gallery.savePng(context, Gallery.pngName("PC"), png)
       _state.value = TransferState.Done("Screenshot saved in Pictures/PC Remote")
       true
     } catch (e: Exception) {
@@ -214,4 +202,29 @@ object Transfers {
   fun clear() {
     _state.value = TransferState.Idle
   }
+
+  // v1.4 A
+
+  /** Result of [pcPhoto]: [png] is null when it failed; [message] is for the card or a toast. */
+  class PhotoResult(val png: ByteArray?, val message: String)
+
+  /**
+   * Takes a photo with the laptop's camera (the PC also keeps a copy in its Pictures\PC Remote)
+   * and saves it in the phone's Pictures/PC Remote. Never throws.
+   */
+  suspend fun pcPhoto(context: Context): PhotoResult = withContext(Dispatchers.IO) { pcPhotoBlocking(context) }
+
+  /** Blocking form of [pcPhoto] for background threads (widgets, ActionRunner). */
+  fun pcPhotoBlocking(context: Context): PhotoResult = try {
+    val png = Streams.pcPhoto(context)
+    Gallery.savePng(context, Gallery.pngName("PC camera"), png)
+    PhotoResult(png, "Photo saved in Pictures/PC Remote")
+  } catch (e: Streams.CameraOff) {
+    PhotoResult(null, "Camera photos are turned off on the PC (tray menu).")
+  } catch (e: Streams.PcError) {
+    PhotoResult(null, e.message ?: "The PC couldn't take a photo")
+  } catch (e: Exception) {
+    PhotoResult(null, failText(e, "the photo"))
+  }
+  // /v1.4 A
 }

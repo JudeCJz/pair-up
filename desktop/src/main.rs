@@ -9,15 +9,20 @@ mod crypto;
 mod files;
 mod gamepad;
 mod input;
+mod lockclient;
+mod lockinput;
 mod media;
+mod projector;
 mod proto;
 mod qr;
 mod screen;
 mod server;
 mod stats;
 mod stream;
+mod tasks;
 mod touch;
 mod tray;
+mod unlock;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -62,6 +67,17 @@ pub fn notify_ui(what: u32) {
 }
 
 fn main() {
+    // Lock screen control modes (see unlock.rs). These never touch the tray, the config or
+    // the network, and must be checked before anything else.
+    if let Some(mode) = std::env::args().nth(1) {
+        match mode.as_str() {
+            unlock::ARG_SERVICE => return unlock::run_service(),
+            unlock::ARG_HELPER => std::process::exit(unlock::run_helper() as i32),
+            unlock::ARG_INSTALL => std::process::exit(unlock::install() as i32),
+            unlock::ARG_REMOVE => std::process::exit(unlock::remove() as i32),
+            _ => {}
+        }
+    }
     if !tray::single_instance() {
         return;
     }

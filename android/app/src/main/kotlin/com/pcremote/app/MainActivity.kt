@@ -22,18 +22,40 @@ object VolumeKeys {
 }
 
 class MainActivity : ComponentActivity() {
+  // v1.4 A: "Lock the app" (fingerprint / screen lock); see ui/AppLock.kt.
+  private lateinit var appLock: com.pcremote.app.ui.AppLockController
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    appLock = com.pcremote.app.ui.AppLockController(this, savedInstanceState) // v1.4 A
     // Portrait for the remote screens; the gamepad switches to landscape itself.
     // (In landscape the top and bottom bars would leave almost no room for the keys.)
     requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
     enableEdgeToEdge()
     setContent {
       val s by App.instance.prefs.settings.collectAsState()
-      PcRemoteTheme(s.theme) { AppRoot() }
+      // v1.4 A: while locked the app isn't composed at all (no dialogs or streams behind the
+      // lock); the state holder brings its screens and tabs back after unlocking.
+      val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+      PcRemoteTheme(s.theme) {
+        if (appLock.locked) com.pcremote.app.ui.AppLockScreen(onUnlock = appLock::unlock)
+        else holder.SaveableStateProvider("app") { AppRoot() }
+      }
     }
     handleQr(intent)
   }
+
+  // v1.4 A
+  override fun onResume() {
+    super.onResume()
+    appLock.onResume()
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    appLock.onSaveInstanceState(outState)
+  }
+  // /v1.4 A
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
@@ -42,6 +64,7 @@ class MainActivity : ComponentActivity() {
 
   /** Opened by scanning the PC's QR code with the camera: pair right away, no PIN. */
   private fun handleQr(intent: Intent?) {
+    com.pcremote.app.tasks.ExtraScreens.handleIntent(intent) // v1.4 B: extra "open" = "tasks" opens the task manager
     val link = QrLink.parse(intent?.data) ?: return
     intent?.data = null // don't pair again on rotation / recreation
     lifecycleScope.launch { QrPairing.pair(this@MainActivity, link) }
@@ -50,11 +73,13 @@ class MainActivity : ComponentActivity() {
   // Connect only while the app is on screen: nothing runs in the background, so no battery drain.
   override fun onStart() {
     super.onStart()
+    appLock.onStart() // v1.4 A
     App.instance.prefs.pc.value?.let { App.instance.conn.start(it) }
   }
 
   override fun onStop() {
     super.onStop()
+    appLock.onStop() // v1.4 A
     App.instance.conn.stop()
   }
 

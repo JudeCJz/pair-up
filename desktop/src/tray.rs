@@ -29,11 +29,16 @@ const ID_SEND_FILE: usize = 11;
 const ID_OPEN_RECEIVED: usize = 12;
 const ID_QR: usize = 13;
 const ID_FILES_ALLOWED: usize = 14;
+const ID_CAMERA: usize = 15;
+const ID_LOCKSCREEN: usize = 16;
+const ID_LOCKSCREEN_REMOVE: usize = 17;
 
 /// Same wording is quoted by the phone app; keep them in sync.
 const POWER_LABEL: &str = "Allow power controls (sleep, sign out, restart, shut down)";
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+/// Where Task Manager's Startup tab records "Disabled" for Run entries.
+const APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const RUN_VALUE: &str = "PCRemote";
 const VIGEM_URL: &str = "https://github.com/nefarius/ViGEmBus/releases/latest";
 
@@ -105,9 +110,34 @@ pub fn single_instance() -> bool {
 
 // ---------- start with Windows ----------
 
+/// Task Manager > Startup apps stores 12 bytes per entry; an odd first byte (1 or 3) means the
+/// user disabled it there, and Windows then skips the Run entry.
+pub fn approved_bytes_say_disabled(b: &[u8]) -> bool {
+    b.first().is_some_and(|x| x & 1 == 1)
+}
+
+fn disabled_in_task_manager() -> bool {
+    let mut buf = [0u8; 16];
+    let mut size = buf.len() as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w(APPROVED_KEY).as_ptr(),
+            w(RUN_VALUE).as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut size,
+        )
+    };
+    rc == ERROR_SUCCESS && approved_bytes_say_disabled(&buf[..(size as usize).min(buf.len())])
+}
+
+/// True when PC Remote will really start with Windows: the Run entry exists and Task Manager
+/// hasn't disabled it.
 pub fn autostart_enabled() -> bool {
-    unsafe {
-        let mut size = 0u32;
+    let mut size = 0u32;
+    let present = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
             w(RUN_KEY).as_ptr(),
@@ -117,14 +147,22 @@ pub fn autostart_enabled() -> bool {
             std::ptr::null_mut(),
             &mut size,
         ) == ERROR_SUCCESS
-    }
+    };
+    present && !disabled_in_task_manager()
+}
+
+/// Run-key command for this exe: always quoted (most install paths have spaces).
+pub fn run_command(exe: &std::path::Path) -> String {
+    format!("\"{}\"", exe.display())
 }
 
 pub fn set_autostart(on: bool) {
     unsafe {
         if on {
             let Ok(exe) = std::env::current_exe() else { return };
-            let cmd = w(&format!("\"{}\"", exe.display()));
+            let cmd = w(&run_command(&exe));
+            // Clear a "Disabled" mark from Task Manager, or turning it on here would do nothing.
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, w(APPROVED_KEY).as_ptr(), w(RUN_VALUE).as_ptr());
             RegSetKeyValueW(
                 HKEY_CURRENT_USER,
                 w(RUN_KEY).as_ptr(),
@@ -140,6 +178,11 @@ pub fn set_autostart(on: bool) {
 }
 
 // ---------- icon drawn in code (no resource files) ----------
+
+/// The app icon (blue badge), for other windows such as the picture viewer.
+pub fn app_icon(size: i32) -> HICON {
+    make_icon(size, (0x25, 0x63, 0xEB))
+}
 
 /// Rounded-square badge with a white phone outline, anti-aliased with signed distances.
 fn make_icon(size: i32, bg: (u8, u8, u8)) -> HICON {
@@ -191,16 +234,39 @@ fn make_icon(size: i32, bg: (u8, u8, u8)) -> HICON {
     }
 }
 
-/// Private IPv4 addresses of every connected adapter, e.g. "192.168.1.20 (Wi-Fi)".
-/// Works without internet and with VPNs, unlike asking the OS for its default route.
-fn local_ips() -> Vec<String> {
+/// One network adapter that is up, with its IPv4 addresses (address, prefix length).
+struct Adapter {
+    name: String,
+    desc: String,
+    if_type: u32,
+    mac: Option<[u8; 6]>,
+    gateway: bool,
+    ips: Vec<(std::net::Ipv4Addr, u8)>,
+}
+
+fn wide(p: *const u16) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    unsafe {
+        let mut n = 0;
+        while *p.add(n) != 0 {
+            n += 1;
+        }
+        String::from_utf16_lossy(std::slice::from_raw_parts(p, n))
+    }
+}
+
+/// Every adapter that is up. Works without internet and with VPNs, unlike asking the OS for
+/// its default route.
+fn adapters() -> Vec<Adapter> {
     use windows_sys::Win32::NetworkManagement::IpHelper::*;
     use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
     let mut out = Vec::new();
     unsafe {
         let mut size: u32 = 16 * 1024;
         let mut buf: Vec<u64> = vec![0; (size as usize) / 8];
-        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
         let mut rc = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut _, &mut size);
         if rc == ERROR_BUFFER_OVERFLOW {
             buf = vec![0; (size as usize) / 8 + 1];
@@ -214,25 +280,29 @@ fn local_ips() -> Vec<String> {
             let ad = &*a;
             // 1 = IfOperStatusUp
             if ad.OperStatus == 1 {
-                let mut name = String::new();
-                if !ad.FriendlyName.is_null() {
-                    let mut n = 0;
-                    while *ad.FriendlyName.add(n) != 0 {
-                        n += 1;
-                    }
-                    name = String::from_utf16_lossy(std::slice::from_raw_parts(ad.FriendlyName, n));
-                }
+                let mut ips = Vec::new();
                 let mut u = ad.FirstUnicastAddress;
                 while !u.is_null() {
                     let sa = (*u).Address.lpSockaddr as *const SOCKADDR_IN;
                     if !sa.is_null() {
                         let ip = std::net::Ipv4Addr::from(u32::from_be((*sa).sin_addr.S_un.S_addr));
-                        if ip.is_private() {
-                            out.push(format!("{ip} ({name})"));
-                        }
+                        ips.push((ip, (*u).OnLinkPrefixLength));
                     }
                     u = (*u).Next;
                 }
+                let mac = (ad.PhysicalAddressLength == 6).then(|| {
+                    let mut m = [0u8; 6];
+                    m.copy_from_slice(&ad.PhysicalAddress[..6]);
+                    m
+                });
+                out.push(Adapter {
+                    name: wide(ad.FriendlyName),
+                    desc: wide(ad.Description),
+                    if_type: ad.IfType,
+                    mac,
+                    gateway: !ad.FirstGatewayAddress.is_null(),
+                    ips,
+                });
             }
             a = ad.Next;
         }
@@ -240,66 +310,72 @@ fn local_ips() -> Vec<String> {
     out
 }
 
+/// Android USB tethering shows up as an RNDIS or NCM network adapter on Windows.
+pub fn is_usb_tether(desc: &str) -> bool {
+    let d = desc.to_ascii_lowercase();
+    d.contains("remote ndis") || d.contains("rndis") || d.contains("ncm")
+}
+
+/// Private IPv4 addresses of every connected adapter, e.g. "192.168.1.20 (Wi-Fi)" or
+/// "192.168.42.10 (Ethernet 3, USB cable)". The first word must stay the bare address
+/// (the QR code takes it from there).
+fn local_ips() -> Vec<String> {
+    let mut out = Vec::new();
+    for ad in adapters() {
+        let usb = if is_usb_tether(&ad.desc) { ", USB cable" } else { "" };
+        for (ip, _) in &ad.ips {
+            if ip.is_private() {
+                out.push(format!("{ip} ({}{usb})", ad.name));
+            }
+        }
+    }
+    out
+}
+
+/// Subnets of the phone USB tethering adapters, to label phones connected by cable.
+pub fn usb_subnets() -> Vec<(std::net::Ipv4Addr, u8)> {
+    adapters().into_iter().filter(|a| is_usb_tether(&a.desc)).flat_map(|a| a.ips).collect()
+}
+
+pub fn in_subnets(ip: std::net::Ipv4Addr, nets: &[(std::net::Ipv4Addr, u8)]) -> bool {
+    nets.iter().any(|&(net, len)| {
+        let len = len.min(32) as u32;
+        let mask = if len == 0 { 0 } else { u32::MAX << (32 - len) };
+        u32::from(ip) & mask == u32::from(net) & mask
+    })
+}
+
 /// LAN MAC address of the best connected physical adapter (for Wake-on-LAN).
 /// Prefers adapters with a private IPv4 address, a default gateway, Ethernet/Wi-Fi type and
-/// a globally unique (non-virtual) MAC.
+/// a globally unique (non-virtual) MAC. None if there is no usable adapter.
 pub fn primary_mac() -> Option<[u8; 6]> {
-    use windows_sys::Win32::NetworkManagement::IpHelper::*;
-    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
-    unsafe {
-        let mut size: u32 = 16 * 1024;
-        let mut buf: Vec<u64> = vec![0; (size as usize) / 8];
-        let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-        let mut rc = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut _, &mut size);
-        if rc == ERROR_BUFFER_OVERFLOW {
-            buf = vec![0; (size as usize) / 8 + 1];
-            rc = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut _, &mut size);
+    let mut best: Option<([u8; 6], i32)> = None;
+    for ad in adapters() {
+        let Some(mac) = ad.mac else { continue };
+        // Skip empty and multicast MACs, and the phone's tether link (it can't carry WOL).
+        if mac == [0; 6] || mac[0] & 1 != 0 || is_usb_tether(&ad.desc) {
+            continue;
         }
-        if rc != 0 {
-            return None;
+        let mut score = 0i32;
+        // 6 = Ethernet, 71 = IEEE 802.11
+        if ad.if_type == 6 || ad.if_type == 71 {
+            score += 2;
         }
-        let mut best: Option<([u8; 6], i32)> = None;
-        let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
-        while !a.is_null() {
-            let ad = &*a;
-            if ad.OperStatus == 1 && ad.PhysicalAddressLength == 6 {
-                let mut mac = [0u8; 6];
-                mac.copy_from_slice(&ad.PhysicalAddress[..6]);
-                // Skip empty and multicast MACs.
-                if mac != [0; 6] && mac[0] & 1 == 0 {
-                    let mut score = 0i32;
-                    // 6 = Ethernet, 71 = IEEE 802.11
-                    if ad.IfType == 6 || ad.IfType == 71 {
-                        score += 2;
-                    }
-                    if !ad.FirstGatewayAddress.is_null() {
-                        score += 2;
-                    }
-                    let mut u = ad.FirstUnicastAddress;
-                    while !u.is_null() {
-                        let sa = (*u).Address.lpSockaddr as *const SOCKADDR_IN;
-                        if !sa.is_null() {
-                            let ip = std::net::Ipv4Addr::from(u32::from_be((*sa).sin_addr.S_un.S_addr));
-                            if ip.is_private() {
-                                score += 2;
-                                break;
-                            }
-                        }
-                        u = (*u).Next;
-                    }
-                    // Bit 1 of the first octet is set on locally administered (virtual) MACs.
-                    if mac[0] & 2 == 0 {
-                        score += 1;
-                    }
-                    if best.map_or(true, |(_, s)| score > s) {
-                        best = Some((mac, score));
-                    }
-                }
-            }
-            a = ad.Next;
+        if ad.gateway {
+            score += 2;
         }
-        best.map(|(m, _)| m)
+        if ad.ips.iter().any(|(ip, _)| ip.is_private()) {
+            score += 2;
+        }
+        // Bit 1 of the first octet is set on locally administered (virtual) MACs.
+        if mac[0] & 2 == 0 {
+            score += 1;
+        }
+        if best.is_none_or(|(_, s)| score > s) {
+            best = Some((mac, score));
+        }
     }
+    best.map(|(m, _)| m)
 }
 
 pub fn mac_text(mac: [u8; 6]) -> String {
@@ -355,13 +431,19 @@ fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
-/// Adds the firewall rule (asks for admin once). Same rule as install.ps1.
+/// Adds the firewall rules (asks for admin once). Same rules as install.ps1: every profile,
+/// including Public (a phone's USB tether is an "Unidentified network"), but only from the
+/// local subnet. Also removes Windows-made rules for this exe: pressing Cancel on the Windows
+/// firewall prompt leaves a Block rule behind, and Block beats Allow.
 fn fix_firewall(hwnd: HWND) {
     let Ok(exe) = std::env::current_exe() else { return };
     let script = format!(
-        "Get-NetFirewallRule -DisplayName 'PC Remote*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+        "$exe = '{0}'; \
+         Get-NetFirewallRule -DisplayName 'PC Remote*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -eq $exe }} | Get-NetFirewallRule | \
+         Where-Object {{ $_.Direction -eq 'Inbound' }} | Remove-NetFirewallRule; \
          foreach ($p in 'UDP','TCP') {{ New-NetFirewallRule -DisplayName \"PC Remote ($p)\" -Direction Inbound \
-         -Program '{0}' -Protocol $p -LocalPort 47800 -RemoteAddress LocalSubnet -Profile Any -Action Allow | Out-Null }}",
+         -Program $exe -Protocol $p -LocalPort 47800 -RemoteAddress LocalSubnet -Profile Any -Action Allow | Out-Null }}",
         exe.display().to_string().replace('\'', "''")
     );
     let utf16: Vec<u8> = script.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
@@ -410,6 +492,76 @@ fn restart_as_admin(hwnd: HWND) {
         unsafe {
             DestroyWindow(hwnd);
         }
+    }
+}
+
+/// Runs this exe elevated with `arg` and waits for it. Some(exit code), or None if the user
+/// said No to Windows' permission prompt.
+fn run_elevated(hwnd: HWND, arg: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+    let exe = std::env::current_exe().ok()?;
+    let file = w(&exe.display().to_string());
+    let verb = w("runas");
+    let params = w(arg);
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        info.hwnd = hwnd;
+        info.lpVerb = verb.as_ptr();
+        info.lpFile = file.as_ptr();
+        info.lpParameters = params.as_ptr();
+        info.nShow = SW_HIDE;
+        if ShellExecuteExW(&mut info) == 0 || info.hProcess.is_null() {
+            return None;
+        }
+        WaitForSingleObject(info.hProcess, 60_000);
+        let mut code = 1u32;
+        GetExitCodeProcess(info.hProcess, &mut code);
+        CloseHandle(info.hProcess);
+        Some(code)
+    }
+}
+
+fn setup_lockscreen(hwnd: HWND) {
+    let text = "Lock screen control lets your paired phones use the touchpad, mouse buttons and keyboard \
+                on the Windows lock screen, and type your PIN or password with one tap (\"Unlock PC\" on the phone).\n\n\
+                How it works: a small Windows service (PCRemoteUnlock) is installed in Program Files. It does \
+                nothing while the PC is unlocked, and it only ever sends input to the lock screen itself, never \
+                to your desktop, admin windows or permission prompts.\n\n\
+                Your PIN or password is stored only on the phone and is sent encrypted, only when you tap Unlock.\n\n\
+                Set it up now? Windows will ask for permission.";
+    if message(hwnd, "PC Remote: lock screen control", text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    let Some(code) = run_elevated(hwnd, crate::unlock::ARG_INSTALL) else { return };
+    let (msg, icon) = match code {
+        crate::unlock::EXIT_OK => (
+            "Lock screen control is ready. Lock the PC (Windows key + L) and use the phone's touchpad or keyboard, \
+             or tap Unlock PC on the phone."
+                .to_string(),
+            MB_ICONINFORMATION,
+        ),
+        crate::unlock::EXIT_COPY => ("Couldn't copy PC Remote into Program Files. Try again.".to_string(), MB_ICONWARNING),
+        crate::unlock::EXIT_NO_ADMIN => ("Setting this up needs administrator rights.".to_string(), MB_ICONWARNING),
+        c => (format!("Couldn't set up the lock screen service (code {c})."), MB_ICONWARNING),
+    };
+    message(hwnd, "PC Remote", &msg, icon);
+}
+
+fn remove_lockscreen(hwnd: HWND) {
+    let text = "Remove lock screen control?\n\nPhones will no longer work on the lock screen. Windows will ask for permission.";
+    if message(hwnd, "PC Remote", text, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
+        return;
+    }
+    match run_elevated(hwnd, crate::unlock::ARG_REMOVE) {
+        Some(crate::unlock::EXIT_OK) => {
+            message(hwnd, "PC Remote", "Lock screen control was removed.", MB_ICONINFORMATION);
+        }
+        Some(c) => {
+            message(hwnd, "PC Remote", &format!("Couldn't remove the lock screen service (code {c})."), MB_ICONWARNING);
+        }
+        None => {}
     }
 }
 
@@ -506,6 +658,8 @@ fn show_pairing(hwnd: HWND) {
          2.  Open PC Remote on the phone and tap \"{pc}\".\n\
          3.  Enter the PIN above. You only need to do this once.\n\n\
          {manual}\n\n\
+         No Wi-Fi? Connect the phone with a USB cable and turn on USB tethering on the phone \
+         (Settings > Network > Hotspot & tethering). It shows up above as \"USB cable\".\n\n\
          Wake-on-LAN MAC:   {mac}\n\
          (The phone can wake this PC only if Wake-on-LAN is enabled in Windows and the BIOS.)\n\n\
          Still not working? Right-click this tray icon and choose \"Fix firewall…\". If your Wi-Fi is set to \
@@ -516,7 +670,7 @@ fn show_pairing(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND) {
-    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed) = {
+    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, camera) = {
         let sh = shared();
         let sh = sh.lock().unwrap();
         (
@@ -527,9 +681,13 @@ fn show_menu(hwnd: HWND) {
             !sh.cfg.devices.is_empty(),
             sh.error.is_some(),
             sh.cfg.files_allowed,
+            sh.cfg.camera_allowed,
         )
     };
     let autostart = autostart_enabled();
+    let lock_installed = crate::unlock::service_installed();
+    // An older copy keeps working, but offer to bring it up to this version.
+    let lock_outdated = lock_installed && !crate::unlock::copy_is_current();
     unsafe {
         let m = CreatePopupMenu();
         let add = |flags: u32, id: usize, text: &str| {
@@ -565,10 +723,19 @@ fn show_menu(hwnd: HWND) {
         } else {
             add(MF_STRING, ID_ADMIN, "Restart as administrator (to control admin windows)");
         }
+        if !lock_installed {
+            add(MF_STRING, ID_LOCKSCREEN, "Set up lock screen control…");
+        } else {
+            if lock_outdated {
+                add(MF_STRING, ID_LOCKSCREEN, "Update lock screen control…");
+            }
+            add(MF_STRING, ID_LOCKSCREEN_REMOVE, "Remove lock screen control…");
+        }
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
         add(MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, POWER_LABEL);
         add(MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow phones to browse and download files");
+        add(MF_STRING | if camera { MF_CHECKED } else { 0 }, ID_CAMERA, "Allow phones to take camera photos");
         add(MF_STRING, ID_NEW_PIN, "Change PIN");
         add(MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget all paired phones…");
         add(MF_SEPARATOR, 0, "");
@@ -607,6 +774,13 @@ fn on_command(hwnd: HWND, cmd: usize) {
             s.cfg.files_allowed = !s.cfg.files_allowed;
             s.cfg.save();
         }
+        ID_CAMERA => {
+            let mut s = sh.lock().unwrap();
+            s.cfg.camera_allowed = !s.cfg.camera_allowed;
+            s.cfg.save();
+        }
+        ID_LOCKSCREEN => setup_lockscreen(hwnd),
+        ID_LOCKSCREEN_REMOVE => remove_lockscreen(hwnd),
         ID_OPEN_RECEIVED => open_received(),
         ID_SEND_FILE => {
             let picked = pick_files(hwnd);
@@ -778,11 +952,15 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
 
 #[cfg(test)]
 mod tests {
+    // Machines without any network adapter must pass too: only the format is checked.
     #[test]
     fn lists_private_ips() {
         let ips = super::local_ips();
         println!("{ips:?}");
-        assert!(!ips.is_empty());
+        for s in &ips {
+            let ip: std::net::Ipv4Addr = s.split_whitespace().next().unwrap().parse().unwrap();
+            assert!(ip.is_private(), "{s}");
+        }
     }
     #[test]
     fn base64_matches() {
@@ -790,8 +968,28 @@ mod tests {
     }
     #[test]
     fn mac_format_and_find() {
-        let mac = super::primary_mac();
-        println!("mac={mac:?}");
         assert_eq!(super::mac_text([0xAA, 0xBB, 0xCC, 0x01, 0x02, 0x03]), "AA:BB:CC:01:02:03");
+        // None is fine (no NIC); if one is found it must be a usable unicast MAC.
+        if let Some(mac) = super::primary_mac() {
+            println!("mac={}", super::mac_text(mac));
+            assert!(mac != [0; 6] && mac[0] & 1 == 0);
+        }
+    }
+    #[test]
+    fn usb_tether_detection() {
+        assert!(super::is_usb_tether("Remote NDIS based Internet Sharing Device"));
+        assert!(super::is_usb_tether("UsbNcm Host Device"));
+        assert!(!super::is_usb_tether("Intel(R) Wi-Fi 6 AX201 160MHz"));
+        let nets = [(std::net::Ipv4Addr::new(192, 168, 42, 1), 24)];
+        assert!(super::in_subnets(std::net::Ipv4Addr::new(192, 168, 42, 129), &nets));
+        assert!(!super::in_subnets(std::net::Ipv4Addr::new(192, 168, 43, 1), &nets));
+        assert!(super::in_subnets(std::net::Ipv4Addr::new(8, 8, 8, 8), &[(std::net::Ipv4Addr::new(1, 2, 3, 4), 0)]));
+    }
+    #[test]
+    fn autostart_helpers() {
+        assert_eq!(super::run_command(std::path::Path::new(r"C:\Program Files\PC Remote\PCRemote.exe")), r#""C:\Program Files\PC Remote\PCRemote.exe""#);
+        assert!(super::approved_bytes_say_disabled(&[3, 0, 0, 0]));
+        assert!(!super::approved_bytes_say_disabled(&[2, 0, 0, 0]));
+        assert!(!super::approved_bytes_say_disabled(&[]));
     }
 }

@@ -34,6 +34,15 @@ class App : Application() {
         }
       }
     }
+    // v1.4 W: the Now playing widget follows the media info the app's connection receives.
+    scope.launch {
+      conn.media.collect { m ->
+        if (m != null) {
+          com.pcremote.app.widget.NowPlayingWidget.save(this@App, m)
+          com.pcremote.app.widget.NowPlayingWidget.update(this@App)
+        }
+      }
+    }
   }
 
   companion object {

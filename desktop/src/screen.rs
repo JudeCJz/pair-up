@@ -629,9 +629,11 @@ mod tests {
     #[test]
     fn encodes_screen() {
         let t = std::time::Instant::now();
-        let (w, h, keys) = super::record_test(r"C:\Users\judey\AppData\Local\Temp\claude\cc7f8aaea42625a6\08a9815b-1521-4258-8a23-18596e12eca7\scratchpad\screen_full.h264", 30, false).unwrap();
+        // Temp folder, not a hard-coded path: the test must run on any machine.
+        let dir = std::env::temp_dir();
+        let (w, h, keys) = super::record_test(&dir.join("pcremote_screen_full.h264").to_string_lossy(), 30, false).unwrap();
         println!("full: {w}x{h} keyframes={keys} in {:?}", t.elapsed());
-        let (w, h, keys) = super::record_test(r"C:\Users\judey\AppData\Local\Temp\claude\cc7f8aaea42625a6\08a9815b-1521-4258-8a23-18596e12eca7\scratchpad\screen_half.h264", 30, true).unwrap();
+        let (w, h, keys) = super::record_test(&dir.join("pcremote_screen_half.h264").to_string_lossy(), 30, true).unwrap();
         println!("half: {w}x{h} keyframes={keys}");
         assert!(keys >= 1);
     }

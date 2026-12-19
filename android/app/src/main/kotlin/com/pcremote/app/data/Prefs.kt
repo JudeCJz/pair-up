@@ -77,6 +77,12 @@ class Prefs(context: Context) {
   }
 
   fun savePc(pc: SavedPc?) {
+    // v1.4 A: the MAC and the unlock secret belong to the PC that was paired: a new pairing
+    // (new token) relearns the MAC from its first PONG; forgetting the PC drops the secret.
+    val old = _pc.value
+    if (pc == null || old == null || pc.token != old.token) savePcMac(null)
+    if (pc == null) sp.edit().remove("unlockSecret").remove("unlockFor").apply()
+    // /v1.4 A
     _pc.value = pc
     sp.edit().apply {
       if (pc == null) remove("pcHost").remove("pcName").remove("pcToken").remove("pcKey")
@@ -84,4 +90,49 @@ class Prefs(context: Context) {
         .putString("pcKey", pc.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) })
     }.apply()
   }
+
+  // v1.4 A prefs: Wake-on-LAN MAC, app lock, PC unlock, speaker boost.
+  // Separate from [Settings] so other agents' Settings fields never conflict with these.
+
+  private val _pcMac = MutableStateFlow(sp.getString("pcMac", null))
+  /** The paired PC's LAN MAC as "AA:BB:CC:DD:EE:FF", learned from PONG; null until connected once. */
+  val pcMac: StateFlow<String?> = _pcMac.asStateFlow()
+
+  fun savePcMac(mac: String?) {
+    if (_pcMac.value == mac) return
+    _pcMac.value = mac
+    sp.edit().apply { if (mac == null) remove("pcMac") else putString("pcMac", mac) }.apply()
+  }
+
+  private val _appLock = MutableStateFlow(sp.getBoolean("appLock", false))
+  /** "Lock the app": fingerprint or screen lock on cold start and after 30 s in the background. */
+  val appLock: StateFlow<Boolean> = _appLock.asStateFlow()
+  fun setAppLock(on: Boolean) { _appLock.value = on; sp.edit().putBoolean("appLock", on).apply() }
+
+  private val _unlockAskAuth = MutableStateFlow(sp.getBoolean("unlockAskAuth", true))
+  /** Unlock PC: ask for fingerprint / screen lock before sending the PC's password. Default on. */
+  val unlockAskAuth: StateFlow<Boolean> = _unlockAskAuth.asStateFlow()
+  fun setUnlockAskAuth(on: Boolean) { _unlockAskAuth.value = on; sp.edit().putBoolean("unlockAskAuth", on).apply() }
+
+  private val _speakerBoostDb = MutableStateFlow(sp.getInt("speakerBoostDb", 0).coerceIn(0, 12))
+  /** Phone-speaker loudness boost in dB, 0 (off) to 12. Read live by SpeakerService. */
+  val speakerBoostDb: StateFlow<Int> = _speakerBoostDb.asStateFlow()
+  fun setSpeakerBoostDb(db: Int) {
+    val v = db.coerceIn(0, 12)
+    if (_speakerBoostDb.value == v) return
+    _speakerBoostDb.value = v
+    sp.edit().putInt("speakerBoostDb", v).apply()
+  }
+
+  /** Encrypted unlock secret blob (see SecretStore) and the PC name it was saved for. */
+  internal fun unlockBlob(): Pair<String, String>? {
+    val blob = sp.getString("unlockSecret", null) ?: return null
+    return blob to (sp.getString("unlockFor", null) ?: "")
+  }
+  internal fun saveUnlockBlob(blob: String?, pcName: String?) {
+    sp.edit().apply {
+      if (blob == null) remove("unlockSecret").remove("unlockFor") else putString("unlockSecret", blob).putString("unlockFor", pcName ?: "")
+    }.apply()
+  }
+  // /v1.4 A prefs
 }

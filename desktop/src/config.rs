@@ -19,6 +19,8 @@ pub struct Config {
     pub power_allowed: bool,
     /// Phones may list and download files from this PC.
     pub files_allowed: bool,
+    /// Phones may take a photo with this PC's camera (v1.4).
+    pub camera_allowed: bool,
     pub devices: Vec<Device>,
     /// True only the very first time the app runs (used for the welcome message).
     pub first_run: bool,
@@ -64,6 +66,7 @@ impl Config {
             pin: String::new(),
             power_allowed: true,
             files_allowed: true,
+            camera_allowed: true,
             devices: Vec::new(),
             first_run: false,
         };
@@ -75,6 +78,7 @@ impl Config {
                         "pin" if v.len() == 4 && v.bytes().all(|c| c.is_ascii_digit()) => cfg.pin = v.to_string(),
                         "power" => cfg.power_allowed = v.trim() == "1",
                         "files" => cfg.files_allowed = v.trim() == "1",
+                        "camera" => cfg.camera_allowed = v.trim() == "1",
                         // device=<id hex>|<key hex>|<name>. Lines from v1 (no key) are dropped:
                         // those phones simply pair again.
                         "device" => {
@@ -99,10 +103,11 @@ impl Config {
 
     pub fn save(&self) {
         let mut out = format!(
-            "pin={}\npower={}\nfiles={}\n",
+            "pin={}\npower={}\nfiles={}\ncamera={}\n",
             self.pin,
             self.power_allowed as u8,
-            self.files_allowed as u8
+            self.files_allowed as u8,
+            self.camera_allowed as u8
         );
         for d in &self.devices {
             let name: String = d.name.chars().filter(|c| !c.is_control() && *c != '|').collect();

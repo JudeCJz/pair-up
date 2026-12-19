@@ -1,5 +1,6 @@
 //! TCP side channel (same port 47800) for bulk data: screen video, audio, files, clipboard,
-//! file browsing and screenshots. Everything is AES-256-GCM sealed.
+//! file browsing, screenshots, camera photos, the task list and pictures shown from the phone.
+//! Everything is AES-256-GCM sealed.
 //!
 //! Hello: "PR" 2 kind id u64 | seal(aad = those 12 bytes, "hello"). Unknown id → closed.
 //! Then every message, both ways, is one frame: len u32 | seal(aad = [direction, kind], data)
@@ -45,6 +46,20 @@ impl Secure {
     pub fn try_clone(&self) -> std::io::Result<Secure> {
         Ok(Secure { s: self.s.try_clone()?, c: self.c.clone(), kind: self.kind })
     }
+
+    /// Closes the connection both ways, which also wakes a thread blocked in `recv` on a clone.
+    pub fn shutdown(&self) {
+        let _ = self.s.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+/// Sends a PNG as `size u64` then chunks of up to 256 KB (screenshot and camera photo).
+fn send_png(sec: &mut Secure, png: &[u8]) -> std::io::Result<()> {
+    sec.send(&(png.len() as u64).to_le_bytes())?;
+    for chunk in png.chunks(256 * 1024) {
+        sec.send(chunk)?;
+    }
+    Ok(())
 }
 
 pub fn run(shared: Arc<Mutex<Shared>>) {
@@ -67,10 +82,10 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
     }
     let kind = hello[3];
     let token = u64::from_le_bytes(hello[4..12].try_into().unwrap());
-    let (name, key, files_allowed) = {
+    let (name, key, files_allowed, camera_allowed) = {
         let sh = shared.lock().unwrap();
         match sh.cfg.device(token) {
-            Some(d) => (d.name.clone(), d.key, sh.cfg.files_allowed),
+            Some(d) => (d.name.clone(), d.key, sh.cfg.files_allowed, sh.cfg.camera_allowed),
             None => return Ok(()),
         }
     };
@@ -96,25 +111,31 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
         }
         proto::STREAM_LIST | proto::STREAM_GET => sec.send(&[0xFF]), // browsing turned off on the PC
         proto::STREAM_SCREENSHOT => match crate::screen::screenshot_png() {
-            Ok(png) => {
-                sec.send(&(png.len() as u64).to_le_bytes())?;
-                for chunk in png.chunks(256 * 1024) {
-                    sec.send(chunk)?;
-                }
-                Ok(())
-            }
+            Ok(png) => send_png(&mut sec, &png),
             Err(_) => sec.send(&[]),
         },
-        proto::STREAM_PHOTO => match crate::camera::capture_png() {
+        // Reply is [0xFF] (turned off), [0x01] + message (error), or size u64 + PNG chunks.
+        // A real PNG size frame is 8 bytes, so it can't be mistaken for the 1-byte-led replies
+        // unless the message is exactly 7 bytes long, which none of ours are.
+        proto::STREAM_PHOTO if !camera_allowed => sec.send(&[0xFF]),
+        proto::STREAM_PHOTO => match crate::camera::capture_png_timeout(Duration::from_secs(20)) {
             Ok(png) => {
-                sec.send(&(png.len() as u64).to_le_bytes())?;
-                for chunk in png.chunks(256 * 1024) {
-                    sec.send(chunk)?;
-                }
-                Ok(())
+                // The camera light is easy to miss: say who took the photo and where it is.
+                shared.lock().unwrap().balloons.push((
+                    format!("{name} took a camera photo"),
+                    "A copy is in Pictures\\PC Remote on this PC.".into(),
+                ));
+                crate::notify_ui(crate::NOTIFY_REFRESH);
+                send_png(&mut sec, &png)
             }
-            Err(_) => sec.send(&[]),
+            Err(msg) => {
+                let mut out = vec![0x01];
+                out.extend_from_slice(photo_error_text(&msg).as_bytes());
+                sec.send(&out)
+            }
         },
+        proto::STREAM_TASKS => crate::tasks::serve(sec, &shared),
+        proto::STREAM_PROJECT => crate::projector::serve(sec),
         proto::STREAM_CLIP_GET => {
             let text = crate::clip::get().unwrap_or_default();
             sec.send(text.as_bytes())
@@ -125,5 +146,28 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
             sec.send(&[0])
         }
         _ => Ok(()),
+    }
+}
+
+/// Error text for the PHOTO reply. Never exactly 7 bytes: [0x01] + 7 bytes would look like a
+/// PNG size frame (8 bytes) to the phone.
+fn photo_error_text(msg: &str) -> String {
+    let mut m: String = msg.chars().take(300).collect();
+    if m.trim().is_empty() {
+        m = "The PC couldn't take a photo.".into();
+    }
+    if m.len() == 7 {
+        m.push('.');
+    }
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn photo_error_never_looks_like_a_size() {
+        assert_eq!(super::photo_error_text("Blocked").len(), 8);
+        assert_eq!(super::photo_error_text(""), "The PC couldn't take a photo.");
+        assert_eq!(super::photo_error_text("No camera found on the PC."), "No camera found on the PC.");
     }
 }

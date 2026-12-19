@@ -1,7 +1,9 @@
 # Installs the PC Remote desktop companion for the current user.
 #   - copies PCRemote.exe to %LOCALAPPDATA%\Programs\PCRemote
 #   - adds a Start menu shortcut
-#   - adds one firewall rule (asks for admin once): UDP 47800, local subnet only
+#   - adds firewall rules (asks for admin once): UDP + TCP 47800, every network profile (also
+#     Public, which is what a phone's USB tethering link is) but only from the local subnet;
+#     removes Windows-made Block rules for the exe (left behind by Cancel on the firewall prompt)
 #   - starts it (it also starts with Windows; toggle that in its tray menu)
 param([string]$Exe = (Join-Path $PSScriptRoot 'target\release\PCRemote.exe'))
 
@@ -26,7 +28,7 @@ $s.Save()
 
 $fw = @"
 Get-NetFirewallRule -DisplayName 'PC Remote*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-Get-NetFirewallApplicationFilter | Where-Object { `$_.Program -like '*pcremote\desktop\target*' } | Get-NetFirewallRule | Remove-NetFirewallRule
+Get-NetFirewallApplicationFilter | Where-Object { `$_.Program -like '*pcremote\desktop\target*' -or `$_.Program -eq '$dest' } | Get-NetFirewallRule | Where-Object { `$_.Direction -eq 'Inbound' } | Remove-NetFirewallRule
 foreach (`$p in 'UDP','TCP') {
   New-NetFirewallRule -DisplayName "PC Remote (`$p)" -Description 'Lets the PC Remote phone app reach this PC (port 47800, local network only).' ``
     -Direction Inbound -Program '$dest' -Protocol `$p -LocalPort 47800 -RemoteAddress LocalSubnet ``

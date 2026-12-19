@@ -121,8 +121,15 @@ fun MoreScreen(onGamepad: () -> Unit) {
     ClipboardCard()
     OpenCard(Icons.Filled.GridView, "My layouts", "Your button pads") { showLayouts = true }
     // v1.4 A entries
+    V14aMoreEntries()
     // /v1.4 A entries
     // v1.4 B entries
+    OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "See and end PC tasks") {
+      com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TASKS)
+    }
+    OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Show on PC", "Phone screen, camera or a photo") {
+      com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.PROJECTOR)
+    }
     // /v1.4 B entries
   }
 }
@@ -168,6 +175,10 @@ private fun WidgetsCard() {
           "PC sound" to com.pcremote.app.widget.SpeakerWidget::class.java,
           "Clipboard" to com.pcremote.app.widget.ClipboardWidget::class.java,
           "PC status" to com.pcremote.app.widget.StatsWidget::class.java,
+          // v1.4 W
+          "Actions" to com.pcremote.app.widget.ActionsWidget::class.java,
+          "Screenshot" to com.pcremote.app.widget.OneActionWidget::class.java,
+          "Now playing" to com.pcremote.app.widget.NowPlayingWidget::class.java,
         )
         for (row in choices.chunked(2)) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -181,8 +192,16 @@ private fun WidgetsCard() {
                 modifier = Modifier.weight(1f),
               ) { Text(name, maxLines = 1) }
             }
+            // An odd last button keeps half width, in line with the grid above.
+            if (row.size == 1) Spacer(Modifier.weight(1f))
           }
         }
+        Text(
+          "Actions and Screenshot: long-press the widget, Reconfigure, to pick its buttons.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.padding(top = 10.dp),
+        )
       }
     }
   }
@@ -230,6 +249,9 @@ private fun SpeakerCard() {
     }
     if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall,
       color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+    // v1.4 A boost
+    SpeakerBoost()
+    // /v1.4 A boost
   }
 }
 
