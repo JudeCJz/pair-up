@@ -240,6 +240,72 @@ fn local_ips() -> Vec<String> {
     out
 }
 
+/// LAN MAC address of the best connected physical adapter (for Wake-on-LAN).
+/// Prefers adapters with a private IPv4 address, a default gateway, Ethernet/Wi-Fi type and
+/// a globally unique (non-virtual) MAC.
+pub fn primary_mac() -> Option<[u8; 6]> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    unsafe {
+        let mut size: u32 = 16 * 1024;
+        let mut buf: Vec<u64> = vec![0; (size as usize) / 8];
+        let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut rc = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut _, &mut size);
+        if rc == ERROR_BUFFER_OVERFLOW {
+            buf = vec![0; (size as usize) / 8 + 1];
+            rc = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut _, &mut size);
+        }
+        if rc != 0 {
+            return None;
+        }
+        let mut best: Option<([u8; 6], i32)> = None;
+        let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !a.is_null() {
+            let ad = &*a;
+            if ad.OperStatus == 1 && ad.PhysicalAddressLength == 6 {
+                let mut mac = [0u8; 6];
+                mac.copy_from_slice(&ad.PhysicalAddress[..6]);
+                // Skip empty and multicast MACs.
+                if mac != [0; 6] && mac[0] & 1 == 0 {
+                    let mut score = 0i32;
+                    // 6 = Ethernet, 71 = IEEE 802.11
+                    if ad.IfType == 6 || ad.IfType == 71 {
+                        score += 2;
+                    }
+                    if !ad.FirstGatewayAddress.is_null() {
+                        score += 2;
+                    }
+                    let mut u = ad.FirstUnicastAddress;
+                    while !u.is_null() {
+                        let sa = (*u).Address.lpSockaddr as *const SOCKADDR_IN;
+                        if !sa.is_null() {
+                            let ip = std::net::Ipv4Addr::from(u32::from_be((*sa).sin_addr.S_un.S_addr));
+                            if ip.is_private() {
+                                score += 2;
+                                break;
+                            }
+                        }
+                        u = (*u).Next;
+                    }
+                    // Bit 1 of the first octet is set on locally administered (virtual) MACs.
+                    if mac[0] & 2 == 0 {
+                        score += 1;
+                    }
+                    if best.map_or(true, |(_, s)| score > s) {
+                        best = Some((mac, score));
+                    }
+                }
+            }
+            a = ad.Next;
+        }
+        best.map(|(m, _)| m)
+    }
+}
+
+pub fn mac_text(mac: [u8; 6]) -> String {
+    mac.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
+}
+
 fn open_received() {
     let dir = crate::files::download_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -427,6 +493,7 @@ fn show_pairing(hwnd: HWND) {
         format!("Connected: {}", connected.join(", "))
     };
     let ips = local_ips();
+    let mac = primary_mac().map(mac_text).unwrap_or_else(|| "not found".to_string());
     let manual = match ips.len() {
         0 => "This PC isn't connected to a network right now.".to_string(),
         1 => format!("Phone can't find this PC? Tap \"Enter PC address manually\" and type: {}", ips[0]),
@@ -439,6 +506,8 @@ fn show_pairing(hwnd: HWND) {
          2.  Open PC Remote on the phone and tap \"{pc}\".\n\
          3.  Enter the PIN above. You only need to do this once.\n\n\
          {manual}\n\n\
+         Wake-on-LAN MAC:   {mac}\n\
+         (The phone can wake this PC only if Wake-on-LAN is enabled in Windows and the BIOS.)\n\n\
          Still not working? Right-click this tray icon and choose \"Fix firewall…\". If your Wi-Fi is set to \
          Public, you can also change it to Private: Settings > Network & internet > Wi-Fi > your network.\n\n\
          {status}"
@@ -718,5 +787,11 @@ mod tests {
     #[test]
     fn base64_matches() {
         assert_eq!(super::base64(b"hello"), "aGVsbG8=");
+    }
+    #[test]
+    fn mac_format_and_find() {
+        let mac = super::primary_mac();
+        println!("mac={mac:?}");
+        assert_eq!(super::mac_text([0xAA, 0xBB, 0xCC, 0x01, 0x02, 0x03]), "AA:BB:CC:01:02:03");
     }
 }

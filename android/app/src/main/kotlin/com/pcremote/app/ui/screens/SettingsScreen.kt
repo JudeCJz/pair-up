@@ -90,6 +90,11 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
       SwitchSetting("Vibrate on press", null, s.haptics) { v -> set { it.copy(haptics = v) } }
       SwitchSetting("Keep screen on while connected", null, s.keepScreenOn) { v -> set { it.copy(keepScreenOn = v) } }
 
+      // v1.4 A settings
+      // /v1.4 A settings
+      // v1.4 B settings
+      // /v1.4 B settings
+
       SectionTitle("How to use", inset)
       Help()
 

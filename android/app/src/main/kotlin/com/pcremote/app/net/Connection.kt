@@ -51,11 +51,17 @@ object Proto {
   const val SET_VOLUME = 0x52
   const val STATS = 0x53
   const val STATS_REPLY = 0x54
+  /** v1.4: type the lock-screen PIN/password (payload UTF-8); PC answers UNLOCK_REPLY status u8. */
+  const val UNLOCK = 0x41
+  const val UNLOCK_REPLY = 0x42
 
   const val CAP_GAMEPAD = 1
   const val CAP_POWER = 2
   const val CAP_FILES_WAITING = 4
   const val CAP_FILE_BROWSE = 8
+  const val CAP_CAMERA = 16
+  const val CAP_TASKS = 32
+  const val CAP_UNLOCK = 64
 
   // TCP stream kinds (see desktop/src/stream.rs)
   const val STREAM_SCREEN = 1
@@ -67,6 +73,9 @@ object Proto {
   const val STREAM_LIST = 7
   const val STREAM_GET = 8
   const val STREAM_SCREENSHOT = 9
+  const val STREAM_PHOTO = 10
+  const val STREAM_TASKS = 11
+  const val STREAM_PROJECT = 12
 
   fun open(type: Int, extra: Int = 0): ByteBuffer =
     ByteBuffer.allocate(4 + extra).order(ByteOrder.LITTLE_ENDIAN).apply {

@@ -2,6 +2,7 @@
 //! PC Remote desktop companion: a tiny tray app that receives input from the phone.
 
 mod audio;
+mod camera;
 mod clip;
 mod config;
 mod crypto;

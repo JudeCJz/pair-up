@@ -10,6 +10,12 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- v1.4 A permissions -->
+    <!-- /v1.4 A permissions -->
+    <!-- v1.4 B permissions -->
+    <!-- /v1.4 B permissions -->
+    <!-- v1.4 W permissions -->
+    <!-- /v1.4 W permissions -->
 
     <application
         android:name=".App"
@@ -100,6 +106,12 @@
             android:name=".SpeakerService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- v1.4 A components -->
+        <!-- /v1.4 A components -->
+        <!-- v1.4 B components -->
+        <!-- /v1.4 B components -->
+        <!-- v1.4 W components -->
+        <!-- /v1.4 W components -->
     </application>
 
 </manifest>

@@ -101,6 +101,7 @@ struct Server {
     pads: Pads,
     touch: crate::touch::Touch,
     stats: crate::stats::Stats,
+    mac: Option<[u8; 6]>,
     pin_fails: u32,
     locked_until: Option<Instant>,
     pc_name: String,
@@ -133,6 +134,7 @@ pub fn run(shared: Arc<Mutex<Shared>>) {
         pads: Pads::new(),
         touch: crate::touch::Touch::new(),
         stats: crate::stats::Stats::new(),
+        mac: crate::tray::primary_mac(),
         pin_fails: 0,
         locked_until: None,
         pc_name,
@@ -411,6 +413,9 @@ impl Server {
                 out.push(caps);
                 // Player number of this phone's controller (1-4), 0 = none, 5 = all 4 slots taken.
                 out.push(self.pads.player(token));
+                // Trailing 6-byte LAN MAC so the phone can send Wake-on-LAN packets while the
+                // PC is off. Older phones ignore bytes past the player number.
+                out.extend_from_slice(&self.mac.unwrap_or([0; 6]));
                 self.reply(token, addr, proto::PONG, seq, &out);
             }
             proto::BYE => {

@@ -105,6 +105,16 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
             }
             Err(_) => sec.send(&[]),
         },
+        proto::STREAM_PHOTO => match crate::camera::capture_png() {
+            Ok(png) => {
+                sec.send(&(png.len() as u64).to_le_bytes())?;
+                for chunk in png.chunks(256 * 1024) {
+                    sec.send(chunk)?;
+                }
+                Ok(())
+            }
+            Err(_) => sec.send(&[]),
+        },
         proto::STREAM_CLIP_GET => {
             let text = crate::clip::get().unwrap_or_default();
             sec.send(text.as_bytes())

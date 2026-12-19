@@ -120,6 +120,10 @@ fun MoreScreen(onGamepad: () -> Unit) {
     FilesCard()
     ClipboardCard()
     OpenCard(Icons.Filled.GridView, "My layouts", "Your button pads") { showLayouts = true }
+    // v1.4 A entries
+    // /v1.4 A entries
+    // v1.4 B entries
+    // /v1.4 B entries
   }
 }
 
