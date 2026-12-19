@@ -1,3 +1,5 @@
+<img src="docs/icon.png" width="128" alt="PC Remote icon" align="right">
+
 # PC Remote
 
 Control a Windows PC from an Android phone over Wi-Fi: touchpad, keyboard, Xbox gamepad,
