@@ -93,7 +93,17 @@ import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.PadButton
 import com.pcremote.app.net.PadState
 import com.pcremote.app.net.Proto
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import com.pcremote.app.ui.HoldButton
+import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.PcRemoteTheme
 import com.pcremote.app.ui.StatusDot
 import com.pcremote.app.ui.app
@@ -185,43 +195,73 @@ private fun GamepadContent(onExit: () -> Unit) {
 
   TiltSensor(enabled = s.tiltSteering) { pad.tilt = it }
 
-  Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+  var editing by rememberSaveable { mutableStateOf(false) }
+  var layout by remember { mutableStateOf(PadLayoutStore.load()) }
+  var selected by remember { mutableStateOf<String?>(null) }
+  var area by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+  val player by conn.player.collectAsState()
+
+  Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).onSizeChanged { area = it }) {
     Row(
       Modifier.fillMaxSize()
         .windowInsetsPadding(WindowInsets.displayCutout)
         .padding(horizontal = 16.dp, vertical = 10.dp),
     ) {
+      // Every control group can be moved and resized in edit mode; positions are saved.
+      @Composable
+      fun Group(id: String, modifier: Modifier, content: @Composable () -> Unit) = Editable(
+        item = layout[id] ?: PadItem(), editing = editing, selected = selected == id, area = area, modifier = modifier,
+        onSelect = { selected = id },
+        onMove = { dx, dy ->
+          val it = layout[id] ?: PadItem()
+          layout = layout + (id to it.copy(dx = (it.dx + dx).coerceIn(-0.6f, 0.6f), dy = (it.dy + dy).coerceIn(-0.6f, 0.6f)))
+        },
+        content = content,
+      )
+
       // Left side: LT/LB, left stick (outer, top), D-pad (inner, bottom)
       Column(Modifier.weight(1f).fillMaxHeight()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Shoulder("LT", trigger = true, Modifier.weight(1f), onDown = { pad.lt = 255 }, onUp = { pad.lt = 0 })
-          Shoulder("LB", trigger = false, Modifier.weight(1f), onDown = { pad.set(PadButton.LB, true) }, onUp = { pad.set(PadButton.LB, false) })
+        Group("lsh", Modifier.fillMaxWidth()) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Shoulder("LT", trigger = true, Modifier.weight(1f), onDown = { pad.lt = 255 }, onUp = { pad.lt = 0 })
+            Shoulder("LB", trigger = false, Modifier.weight(1f), onDown = { pad.set(PadButton.LB, true) }, onUp = { pad.set(PadButton.LB, false) })
+          }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
-          Stick(
-            "Left stick", min(maxHeight * 0.5f, maxWidth * 0.6f), Modifier.align(Alignment.TopStart),
-            onMove = { x, y -> pad.lx = x; pad.ly = y },
-            onPress = { pad.set(PadButton.L3, it) },
-          )
-          DPad(max(min(maxHeight * 0.6f, maxWidth * 0.72f), MinTouch * 3), Modifier.align(Alignment.BottomEnd), pad)
+          val stick = min(maxHeight * 0.5f, maxWidth * 0.6f)
+          val dpad = max(min(maxHeight * 0.6f, maxWidth * 0.72f), MinTouch * 3)
+          Group("ls", Modifier.align(Alignment.TopStart)) {
+            Stick("Left stick", stick, Modifier, onMove = { x, y -> pad.lx = x; pad.ly = y }, onPress = { pad.set(PadButton.L3, it) })
+          }
+          Group("dp", Modifier.align(Alignment.BottomEnd)) { DPad(dpad, Modifier, pad) }
         }
       }
 
-      Center(Modifier.width(176.dp).fillMaxHeight(), pad, state, onExit)
+      Center(
+        Modifier.width(176.dp).fillMaxHeight(), pad, state, player, onExit,
+        editing = editing,
+        selectedScale = selected?.let { (layout[it] ?: PadItem()).scale },
+        onEdit = { editing = true; selected = null },
+        onScale = { v -> selected?.let { id -> layout = layout + (id to (layout[id] ?: PadItem()).copy(scale = v)) } },
+        onReset = { layout = emptyMap(); selected = null },
+        onDone = { PadLayoutStore.save(layout); editing = false; selected = null },
+      )
 
       // Right side: RB/RT, face buttons (outer, top), right stick (inner, bottom)
       Column(Modifier.weight(1f).fillMaxHeight()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          Shoulder("RB", trigger = false, Modifier.weight(1f), onDown = { pad.set(PadButton.RB, true) }, onUp = { pad.set(PadButton.RB, false) })
-          Shoulder("RT", trigger = true, Modifier.weight(1f), onDown = { pad.rt = 255 }, onUp = { pad.rt = 0 })
+        Group("rsh", Modifier.fillMaxWidth()) {
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Shoulder("RB", trigger = false, Modifier.weight(1f), onDown = { pad.set(PadButton.RB, true) }, onUp = { pad.set(PadButton.RB, false) })
+            Shoulder("RT", trigger = true, Modifier.weight(1f), onDown = { pad.rt = 255 }, onUp = { pad.rt = 0 })
+          }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
-          FaceButtons(max(min(maxHeight * 0.6f, maxWidth * 0.72f), MinTouch * 3), Modifier.align(Alignment.TopEnd), pad)
-          Stick(
-            "Right stick", min(maxHeight * 0.5f, maxWidth * 0.6f), Modifier.align(Alignment.BottomStart),
-            onMove = { x, y -> pad.rx = x; pad.ry = y },
-            onPress = { pad.set(PadButton.R3, it) },
-          )
+          val face = max(min(maxHeight * 0.6f, maxWidth * 0.72f), MinTouch * 3)
+          val stick = min(maxHeight * 0.5f, maxWidth * 0.6f)
+          Group("face", Modifier.align(Alignment.TopEnd)) { FaceButtons(face, Modifier, pad) }
+          Group("rs", Modifier.align(Alignment.BottomStart)) {
+            Stick("Right stick", stick, Modifier, onMove = { x, y -> pad.rx = x; pad.ry = y }, onPress = { pad.set(PadButton.R3, it) })
+          }
         }
       }
     }
@@ -246,18 +286,108 @@ private fun GamepadContent(onExit: () -> Unit) {
   }
 }
 
+/** Saved position / size of one control group, as fractions of the screen. */
+private data class PadItem(val dx: Float = 0f, val dy: Float = 0f, val scale: Float = 1f)
+
+/** Custom gamepad layout, kept on the phone: "id:dx,dy,scale;…". */
+private object PadLayoutStore {
+  private fun sp() = app.getSharedPreferences("gamepad_layout", android.content.Context.MODE_PRIVATE)
+  fun load(): Map<String, PadItem> = sp().getString("layout", "").orEmpty().split(';').mapNotNull { e ->
+    val (id, v) = e.split(':').takeIf { it.size == 2 } ?: return@mapNotNull null
+    val n = v.split(',').mapNotNull { it.toFloatOrNull() }.takeIf { it.size == 3 } ?: return@mapNotNull null
+    id to PadItem(n[0], n[1], n[2])
+  }.toMap()
+  fun save(m: Map<String, PadItem>) =
+    sp().edit().putString("layout", m.entries.joinToString(";") { "${it.key}:${it.value.dx},${it.value.dy},${it.value.scale}" }).apply()
+}
+
+/** A control group that can be dragged and resized in edit mode (and plays normally otherwise). */
 @Composable
-private fun Center(modifier: Modifier, pad: Pad, state: LinkState, onExit: () -> Unit) {
+private fun Editable(
+  item: PadItem,
+  editing: Boolean,
+  selected: Boolean,
+  area: androidx.compose.ui.unit.IntSize,
+  modifier: Modifier,
+  onSelect: () -> Unit,
+  onMove: (Float, Float) -> Unit,
+  content: @Composable () -> Unit,
+) {
+  val move by rememberUpdatedState(onMove)
+  val select by rememberUpdatedState(onSelect)
+  val scale by rememberUpdatedState(item.scale)
+  Box(
+    modifier
+      .offset { androidx.compose.ui.unit.IntOffset((item.dx * area.width).toInt(), (item.dy * area.height).toInt()) }
+      .graphicsLayer { scaleX = item.scale; scaleY = item.scale },
+  ) {
+    content()
+    if (editing) {
+      Box(
+        Modifier.matchParentSize()
+          .background(Color.Black.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+          .border(2.dp, if (selected) Jn.Red else Jn.Muted, RoundedCornerShape(12.dp))
+          .pointerInput(Unit) {
+            // Deltas arrive in the scaled layer's own units: scale them back to screen pixels.
+            detectDragGestures(onDragStart = { select() }) { c, d ->
+              c.consume()
+              if (area.width > 0) move(d.x * scale / area.width, d.y * scale / area.height)
+            }
+          }
+          .pointerInput(Unit) { detectTapGestures { select() } },
+      )
+    }
+  }
+}
+
+@Composable
+private fun Center(
+  modifier: Modifier,
+  pad: Pad,
+  state: LinkState,
+  player: Int,
+  onExit: () -> Unit,
+  editing: Boolean,
+  selectedScale: Float?,
+  onEdit: () -> Unit,
+  onScale: (Float) -> Unit,
+  onReset: () -> Unit,
+  onDone: () -> Unit,
+) {
   Column(modifier.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-    Surface(onClick = onExit, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-      Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.Close, "Exit gamepad", Modifier.size(20.dp))
+    if (editing) {
+      // Edit panel: pick a group (tap / drag it), size it here.
+      Spacer(Modifier.height(8.dp))
+      Text("EDIT LAYOUT", style = MaterialTheme.typography.titleSmall, color = Jn.White)
+      Spacer(Modifier.height(12.dp))
+      if (selectedScale != null) {
+        Text("SIZE", style = MaterialTheme.typography.labelSmall, color = Jn.Muted)
+        Slider(value = selectedScale, onValueChange = onScale, valueRange = 0.6f..1.6f)
+      } else {
+        Text("Drag a control to move it. Tap one to resize it.", style = MaterialTheme.typography.bodySmall, color = Jn.Muted, textAlign = TextAlign.Center)
+      }
+      Spacer(Modifier.weight(1f))
+      TextButton(onClick = onReset) { Text("Reset") }
+      Button(onClick = onDone) { Text("Done") }
+      Spacer(Modifier.height(8.dp))
+      return@Column
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Surface(onClick = onExit, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.size(44.dp)) {
+        Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Close, "Exit gamepad", Modifier.size(20.dp)) }
+      }
+      Surface(onClick = onEdit, shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.size(44.dp)) {
+        Box(contentAlignment = Alignment.Center) { Icon(Icons.Filled.Edit, "Edit layout", Modifier.size(20.dp)) }
       }
     }
     Spacer(Modifier.height(8.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
       StatusDot(state, 8.dp)
-
+      // Player number from the PC (up to 4 phones play at once).
+      when (player) {
+        in 1..4 -> Text("  P$player", fontFamily = com.pcremote.app.ui.dotFamily(), fontSize = 20.sp, color = Jn.White)
+        5 -> Text("  4 CONTROLLERS IN USE", style = MaterialTheme.typography.labelSmall, color = Jn.Red)
+      }
     }
     Spacer(Modifier.weight(1f))
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {

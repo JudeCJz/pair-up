@@ -27,6 +27,8 @@ const ID_FIREWALL: usize = 9;
 const ID_ADMIN: usize = 10;
 const ID_SEND_FILE: usize = 11;
 const ID_OPEN_RECEIVED: usize = 12;
+const ID_QR: usize = 13;
+const ID_FILES_ALLOWED: usize = 14;
 
 /// Same wording is quoted by the phone app; keep them in sync.
 const POWER_LABEL: &str = "Allow power controls (sleep, sign out, restart, shut down)";
@@ -445,7 +447,7 @@ fn show_pairing(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND) {
-    let (connected, pin, gamepad_ok, power, has_devices, error) = {
+    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed) = {
         let sh = shared();
         let sh = sh.lock().unwrap();
         (
@@ -455,6 +457,7 @@ fn show_menu(hwnd: HWND) {
             sh.cfg.power_allowed,
             !sh.cfg.devices.is_empty(),
             sh.error.is_some(),
+            sh.cfg.files_allowed,
         )
     };
     let autostart = autostart_enabled();
@@ -475,7 +478,8 @@ fn show_menu(hwnd: HWND) {
         if error {
             add(MF_STRING, ID_PAIR, "Show problem details…");
         } else {
-            add(MF_STRING, ID_PAIR, &format!("Pair a phone…   (PIN {pin})"));
+            add(MF_STRING, ID_QR, "Pair with QR code…");
+            add(MF_STRING, ID_PAIR, &format!("Pair with PIN…   ({pin})"));
         }
         if gamepad_ok {
             add(MF_STRING | MF_GRAYED, ID_GAMEPAD, "Gamepad: ready");
@@ -495,11 +499,12 @@ fn show_menu(hwnd: HWND) {
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
         add(MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, POWER_LABEL);
+        add(MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow phones to browse and download files");
         add(MF_STRING, ID_NEW_PIN, "Change PIN");
         add(MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget all paired phones…");
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING, ID_QUIT, "Quit PC Remote");
-        SetMenuDefaultItem(m, ID_PAIR as u32, 0);
+        SetMenuDefaultItem(m, ID_QR as u32, 0);
 
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -527,6 +532,12 @@ fn on_command(hwnd: HWND, cmd: usize) {
             }
         }
         ID_FIREWALL => fix_firewall(hwnd),
+        ID_QR => crate::qr::show(hwnd, sh.clone(), local_ips()),
+        ID_FILES_ALLOWED => {
+            let mut s = sh.lock().unwrap();
+            s.cfg.files_allowed = !s.cfg.files_allowed;
+            s.cfg.save();
+        }
         ID_OPEN_RECEIVED => open_received(),
         ID_SEND_FILE => {
             let picked = pick_files(hwnd);

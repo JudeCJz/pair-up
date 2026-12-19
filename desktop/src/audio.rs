@@ -1,17 +1,16 @@
 //! "Phone as speaker": captures what the PC is playing (WASAPI loopback) and streams it as
 //! 16-bit stereo PCM. About 1.5 Mbit/s at 48 kHz, which is nothing on Wi-Fi, and needs no codec.
 //!
-//! Stream: messages [type u8][len u32][payload]
+//! Stream: one sealed frame per message: [type u8][payload]
 //!   1 FORMAT  rate u32, channels u8 (always 2)   (sent again if the output device changes)
 //!   2 PCM     interleaved s16le
 
-use std::io::Write;
-use std::net::TcpStream;
+use crate::stream::Secure;
 use std::time::Duration;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::*;
 
-pub fn serve(mut s: TcpStream) -> std::io::Result<()> {
+pub fn serve(mut s: Secure) -> std::io::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
@@ -36,15 +35,14 @@ impl From<windows::core::Error> for Fail {
     }
 }
 
-fn send(s: &mut TcpStream, ty: u8, payload: &[u8]) -> Result<(), Fail> {
-    let mut buf = Vec::with_capacity(5 + payload.len());
+fn send(s: &mut Secure, ty: u8, payload: &[u8]) -> Result<(), Fail> {
+    let mut buf = Vec::with_capacity(1 + payload.len());
     buf.push(ty);
-    buf.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     buf.extend_from_slice(payload);
-    s.write_all(&buf).map_err(Fail::Socket)
+    s.send(&buf).map_err(Fail::Socket)
 }
 
-fn capture(s: &mut TcpStream) -> Result<(), Fail> {
+fn capture(s: &mut Secure) -> Result<(), Fail> {
     unsafe {
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;

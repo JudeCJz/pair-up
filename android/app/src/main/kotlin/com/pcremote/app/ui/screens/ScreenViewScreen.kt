@@ -94,8 +94,6 @@ import com.pcremote.app.data.Vk
 import com.pcremote.app.net.Mouse
 import com.pcremote.app.net.Proto
 import com.pcremote.app.net.Streams
-import com.pcremote.app.net.Streams.u16le
-import com.pcremote.app.net.Streams.u32le
 import com.pcremote.app.ui.PcRemoteTheme
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.rememberHaptic
@@ -116,7 +114,7 @@ private class ScreenPlayer(
   private val onStatus: (String?) -> Unit,
 ) {
   @Volatile private var running = false
-  @Volatile private var socket: Socket? = null
+  @Volatile private var socket: com.pcremote.app.net.SecureSocket? = null
   private var thread: Thread? = null
 
   fun start(surface: Surface, half: Boolean) {
@@ -133,7 +131,7 @@ private class ScreenPlayer(
   }
 
   private fun requestKeyframe() {
-    runCatching { socket?.getOutputStream()?.write(1) }
+    runCatching { socket?.send(byteArrayOf(1)) }
   }
 
   private fun loop(surface: Surface, half: Boolean) {
@@ -144,18 +142,18 @@ private class ScreenPlayer(
       try {
         val s = Streams.open(context, Proto.STREAM_SCREEN)
         socket = s
-        s.getOutputStream().write(byteArrayOf(if (half) 1 else 0, 30))
-        val din = DataInputStream(s.getInputStream().buffered(256 * 1024))
+        s.send(byteArrayOf(if (half) 1 else 0, 30))
         var w = 0
         var h = 0
         var pts = 0L
-        var buf = ByteArray(512 * 1024)
         val info = MediaCodec.BufferInfo()
         while (running) {
-          val type = din.readUnsignedByte()
-          val len = din.u32le().toInt()
-          if (len > buf.size) buf = ByteArray(len + 64 * 1024)
-          din.readFully(buf, 0, len)
+          // One sealed frame per message: [type][payload]. `buf` = payload view, `len` = its size.
+          val f = s.recv()
+          if (f.isEmpty()) continue
+          val type = f[0].toInt()
+          val buf = f.copyOfRange(1, f.size)
+          val len = buf.size
           when (type) {
             1 -> { // CONFIG
               w = (buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)

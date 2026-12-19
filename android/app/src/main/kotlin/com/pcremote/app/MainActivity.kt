@@ -1,6 +1,11 @@
 package com.pcremote.app
 
+import android.content.Intent
 import android.os.Bundle
+import androidx.lifecycle.lifecycleScope
+import com.pcremote.app.net.QrLink
+import com.pcremote.app.net.QrPairing
+import kotlinx.coroutines.launch
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -27,12 +32,25 @@ class MainActivity : ComponentActivity() {
       val s by App.instance.prefs.settings.collectAsState()
       PcRemoteTheme(s.theme) { AppRoot() }
     }
+    handleQr(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    handleQr(intent)
+  }
+
+  /** Opened by scanning the PC's QR code with the camera: pair right away, no PIN. */
+  private fun handleQr(intent: Intent?) {
+    val link = QrLink.parse(intent?.data) ?: return
+    intent?.data = null // don't pair again on rotation / recreation
+    lifecycleScope.launch { QrPairing.pair(this@MainActivity, link) }
   }
 
   // Connect only while the app is on screen: nothing runs in the background, so no battery drain.
   override fun onStart() {
     super.onStart()
-    App.instance.prefs.pc.value?.let { App.instance.conn.start(it.host, it.token) }
+    App.instance.prefs.pc.value?.let { App.instance.conn.start(it) }
   }
 
   override fun onStop() {

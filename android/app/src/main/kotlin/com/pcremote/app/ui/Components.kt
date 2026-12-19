@@ -1,6 +1,7 @@
 package com.pcremote.app.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -112,6 +113,8 @@ fun HoldButton(
     modifier
       .clip(shape)
       .background(if (pressed) pressedColor else color)
+      // JNToolz hairline: every card and key has a 1dp #222222 edge on the black background.
+      .border(1.dp, if (pressed) Color.Transparent else MaterialTheme.colorScheme.outlineVariant, shape)
       .clearAndSetSemantics {
         role = Role.Button
         contentDescription = description

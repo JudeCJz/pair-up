@@ -1,5 +1,6 @@
 package com.pcremote.app.net
 
+import android.content.Context
 import android.os.SystemClock
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -17,10 +18,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Wire constants. Must match desktop/src/proto.rs and PROTOCOL.md. */
+/** Wire constants. Must match desktop/src/proto.rs and PROTOCOL.md (v2: encrypted). */
 object Proto {
   const val PORT = 47800
-  const val VERSION: Byte = 1
+  const val VERSION: Byte = 2
+  const val SEALED = 0xE0
 
   const val DISCOVER = 0x01
   const val DISCOVER_REPLY = 0x02
@@ -31,25 +33,29 @@ object Proto {
   const val ACK = 0x07
   const val UNAUTHORIZED = 0x08
   const val BYE = 0x09
+  const val PAIR_HELLO = 0x0B
+  const val PAIR_HELLO_REPLY = 0x0C
   const val MOVE = 0x10
   const val BUTTON = 0x11
   const val SCROLL = 0x12
+  const val ABS_MOVE = 0x13
+  const val TOUCH = 0x14
   const val KEY = 0x20
   const val TEXT = 0x21
   const val COMBO = 0x22
   const val GAMEPAD = 0x30
   const val GAMEPAD_OFF = 0x31
   const val SYSTEM = 0x40
-
-  const val ABS_MOVE = 0x13
-  const val TOUCH = 0x14
   const val MEDIA_INFO = 0x50
   const val MEDIA_INFO_REPLY = 0x51
   const val SET_VOLUME = 0x52
+  const val STATS = 0x53
+  const val STATS_REPLY = 0x54
 
   const val CAP_GAMEPAD = 1
   const val CAP_POWER = 2
   const val CAP_FILES_WAITING = 4
+  const val CAP_FILE_BROWSE = 8
 
   // TCP stream kinds (see desktop/src/stream.rs)
   const val STREAM_SCREEN = 1
@@ -58,6 +64,9 @@ object Proto {
   const val STREAM_DOWNLOAD = 4
   const val STREAM_CLIP_GET = 5
   const val STREAM_CLIP_SET = 6
+  const val STREAM_LIST = 7
+  const val STREAM_GET = 8
+  const val STREAM_SCREENSHOT = 9
 
   fun open(type: Int, extra: Int = 0): ByteBuffer =
     ByteBuffer.allocate(4 + extra).order(ByteOrder.LITTLE_ENDIAN).apply {
@@ -66,6 +75,29 @@ object Proto {
 
   fun isValid(b: ByteArray, len: Int) =
     len >= 4 && b[0] == 'P'.code.toByte() && b[1] == 'R'.code.toByte() && b[2] == VERSION
+
+  /** "PR" 2 0xE0 id — also the AES-GCM associated data of the packet. */
+  fun sealedHeader(id: Long): ByteArray =
+    ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+      put('P'.code.toByte()); put('R'.code.toByte()); put(VERSION); put(SEALED.toByte()); putLong(id)
+    }.array()
+
+  /** Builds a sealed packet: header | seal(type, seq, payload). */
+  fun seal(sealer: Sealer, id: Long, type: Int, seq: Int, payload: ByteArray): ByteArray {
+    val plain = ByteBuffer.allocate(5 + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+      .put(type.toByte()).putInt(seq).put(payload).array()
+    val hdr = sealedHeader(id)
+    return hdr + sealer.seal(hdr, plain)
+  }
+
+  /** Opens a sealed packet → (type, seq, payload), or null. */
+  fun unseal(sealer: Sealer, b: ByteArray, len: Int): Triple<Int, Int, ByteArray>? {
+    if (len < 12 + 28 || (b[3].toInt() and 0xFF) != SEALED) return null
+    val plain = sealer.open(b.copyOfRange(0, 12), b, 12, len - 12) ?: return null
+    if (plain.size < 5) return null
+    val seq = ByteBuffer.wrap(plain, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+    return Triple(plain[0].toInt() and 0xFF, seq, plain.copyOfRange(5, plain.size))
+  }
 }
 
 /** Mouse buttons as the PC expects them. */
@@ -99,11 +131,44 @@ sealed interface LinkState {
   data object Unauthorized : LinkState
 }
 
+data class MediaInfo(val volume: Int, val muted: Boolean, val playing: Boolean, val title: String, val artist: String)
+
+/** PC status. Unknown values are null (no battery, no NVIDIA GPU). */
+data class PcStats(
+  val cpu: Int,
+  val ramUsedMb: Int,
+  val ramTotalMb: Int,
+  val battery: Int?,
+  val charging: Boolean,
+  val gpu: Int?,
+  val gpuTemp: Int?,
+  val uptimeMin: Int,
+) {
+  val ramPercent get() = if (ramTotalMb > 0) ramUsedMb * 100 / ramTotalMb else 0
+
+  companion object {
+    fun parse(p: ByteArray): PcStats? {
+      if (p.size < 17) return null
+      val bb = ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN)
+      val cpu = bb.get().toInt() and 0xFF
+      val used = bb.int
+      val total = bb.int
+      val bat = bb.get().toInt() and 0xFF
+      val chg = bb.get().toInt() != 0
+      val gpu = bb.get().toInt() and 0xFF
+      val temp = bb.get().toInt() and 0xFF
+      val up = bb.int
+      return PcStats(cpu, used, total, bat.takeIf { it != 255 }, chg, gpu.takeIf { it != 255 }, temp.takeIf { it != 255 }, up)
+    }
+  }
+}
+
 /**
  * One UDP socket to the paired PC. All network I/O runs on one background thread
  * (sends) plus one receive thread; the UI just calls the methods below.
+ * Every packet is AES-256-GCM sealed with the key agreed at pairing.
  */
-class Connection(private val context: android.content.Context) {
+class Connection(private val context: Context) {
   private val _state = MutableStateFlow<LinkState>(LinkState.Idle)
   val state: StateFlow<LinkState> = _state.asStateFlow()
 
@@ -111,16 +176,21 @@ class Connection(private val context: android.content.Context) {
   /** Capability bits from the PC (Proto.CAP_*). */
   val caps: StateFlow<Int> = _caps.asStateFlow()
 
+  private val _player = MutableStateFlow(0)
+  /** This phone's controller number (1-4), 0 = none, 5 = all 4 controller slots are in use. */
+  val player: StateFlow<Int> = _player.asStateFlow()
+
   private val _media = MutableStateFlow<MediaInfo?>(null)
-  /** Latest answer to [requestMediaInfo]; null until the PC has answered once. */
   val media: StateFlow<MediaInfo?> = _media.asStateFlow()
 
-  private val io = Executors.newSingleThreadScheduledExecutor { r ->
-    Thread(r, "pcremote-io").apply { isDaemon = true }
-  }
+  private val _stats = MutableStateFlow<PcStats?>(null)
+  val stats: StateFlow<PcStats?> = _stats.asStateFlow()
+
+  private val io = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pcremote-io").apply { isDaemon = true } }
   @Volatile private var socket: DatagramSocket? = null
   @Volatile private var target: InetSocketAddress? = null
   @Volatile private var token = 0L
+  @Volatile private var sealer: Sealer? = null
   @Volatile private var lastPong = 0L
   @Volatile private var startedAt = 0L
   // Seeded from the clock so that after an app restart the PC still sees seqs as newer
@@ -129,7 +199,7 @@ class Connection(private val context: android.content.Context) {
   private val pending = ConcurrentHashMap<Int, ByteArray>()
   private var pingTask: ScheduledFuture<*>? = null
 
-  fun start(host: String, pairedToken: Long) {
+  fun start(host: String, pairedToken: Long, key: ByteArray) {
     io.execute {
       closeNow()
       try {
@@ -138,6 +208,7 @@ class Connection(private val context: android.content.Context) {
         socket = s
         target = InetSocketAddress(InetAddress.getByName(host), Proto.PORT)
         token = pairedToken
+        sealer = Sealer(key)
         lastPong = 0
         startedAt = SystemClock.elapsedRealtime()
         _state.value = LinkState.Connecting
@@ -152,7 +223,6 @@ class Connection(private val context: android.content.Context) {
   /** Disconnects; tells the PC so it releases anything held right away. */
   fun stop() {
     io.execute {
-      // Sent even if the link looked lost: the PC may still be holding keys for us.
       if (socket != null) {
         val bye = packet(Proto.BYE, 0) {}
         repeat(3) { rawSend(bye) }
@@ -179,7 +249,7 @@ class Connection(private val context: android.content.Context) {
   }
 
   private fun receiveLoop(s: DatagramSocket) {
-    val buf = ByteArray(1500)
+    val buf = ByteArray(2048)
     val p = DatagramPacket(buf, buf.size)
     while (!s.isClosed) {
       try {
@@ -194,45 +264,44 @@ class Connection(private val context: android.content.Context) {
   }
 
   private fun handle(b: ByteArray, len: Int) {
-    if (!Proto.isValid(b, len) || len < 16) return
-    val bb = ByteBuffer.wrap(b, 0, len).order(ByteOrder.LITTLE_ENDIAN)
-    when (b[3].toInt()) {
-      Proto.PONG -> if (len >= 21) {
+    if (!Proto.isValid(b, len)) return
+    if ((b[3].toInt() and 0xFF) == Proto.UNAUTHORIZED) {
+      _state.value = LinkState.Unauthorized
+      io.execute { closeNow() }
+      return
+    }
+    val sl = sealer ?: return
+    val (type, s, p) = Proto.unseal(sl, b, len) ?: return
+    val bb = ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN)
+    when (type) {
+      Proto.PONG -> if (p.size >= 5) {
         val now = SystemClock.elapsedRealtime()
-        val rtt = (now.toInt() - bb.getInt(16)).coerceIn(0, 9999)
-        _caps.value = b[20].toInt() and 0xFF
+        val rtt = (now.toInt() - bb.getInt(0)).coerceIn(0, 9999)
+        _caps.value = p[4].toInt() and 0xFF
+        _player.value = if (p.size >= 6) p[5].toInt() and 0xFF else 0
         lastPong = now
         _state.value = LinkState.Online(rtt)
       }
-      Proto.ACK -> pending.remove(bb.getInt(12))
-      Proto.MEDIA_INFO_REPLY -> if (len >= 23) runCatching {
-        bb.position(16)
+      Proto.ACK -> pending.remove(s)
+      Proto.MEDIA_INFO_REPLY -> if (p.size >= 7) runCatching {
         val vol = bb.get().toInt() and 0xFF
         val muted = bb.get().toInt() != 0
         val playing = bb.get().toInt() != 0
         fun str(): String {
           val n = bb.getShort().toInt() and 0xFFFF
-          val s = String(b, bb.position(), n, Charsets.UTF_8)
+          val str = String(p, bb.position(), n, Charsets.UTF_8)
           bb.position(bb.position() + n)
-          return s
+          return str
         }
-        val title = str()
-        val artist = str()
-        _media.value = MediaInfo(vol, muted, playing, title, artist)
+        _media.value = MediaInfo(vol, muted, playing, str(), str())
       }
-      Proto.UNAUTHORIZED -> {
-        _state.value = LinkState.Unauthorized
-        io.execute { closeNow() }
-      }
+      Proto.STATS_REPLY -> PcStats.parse(p)?.let { _stats.value = it }
     }
   }
 
   private inline fun packet(type: Int, size: Int, fill: ByteBuffer.() -> Unit): ByteArray {
-    val bb = Proto.open(type, 12 + size)
-    bb.putLong(token)
-    bb.putInt(seq.getAndIncrement())
-    bb.fill()
-    return bb.array()
+    val payload = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply(fill).array()
+    return Proto.seal(sealer!!, token, type, seq.getAndIncrement(), payload)
   }
 
   private fun rawSend(data: ByteArray) {
@@ -246,7 +315,7 @@ class Connection(private val context: android.content.Context) {
 
   /** Fire-and-forget: used for state that is superseded quickly (moves, scroll, gamepad). */
   private fun send(type: Int, size: Int = 0, fill: ByteBuffer.() -> Unit = {}) {
-    io.execute { if (socket != null) rawSend(packet(type, size, fill)) }
+    io.execute { if (socket != null && sealer != null) rawSend(packet(type, size, fill)) }
   }
 
   /**
@@ -256,9 +325,10 @@ class Connection(private val context: android.content.Context) {
    */
   private fun sendReliable(type: Int, size: Int = 0, persistent: Boolean = false, fill: ByteBuffer.() -> Unit = {}) {
     io.execute {
-      if (socket == null) return@execute
-      val data = packet(type, size, fill)
-      val id = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
+      if (socket == null || sealer == null) return@execute
+      val id = seq.getAndIncrement()
+      val payload = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply(fill).array()
+      val data = Proto.seal(sealer!!, token, type, id, payload)
       pending[id] = data
       rawSend(data)
       val delays = if (persistent) LongArray(25) { 60L + it * 200L } else longArrayOf(60, 150, 350)
@@ -345,13 +415,46 @@ class Connection(private val context: android.content.Context) {
   }
 
   fun requestMediaInfo() = send(Proto.MEDIA_INFO)
+  fun requestStats() = send(Proto.STATS)
 
   fun setVolume(percent: Int) = send(Proto.SET_VOLUME, 1) { put(percent.coerceIn(0, 100).toByte()) }
 
   private fun Int.clampShort(): Short = coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
 }
 
-data class MediaInfo(val volume: Int, val muted: Boolean, val playing: Boolean, val title: String, val artist: String)
+/**
+ * Sends one sealed packet without a running [Connection] and waits for its answer:
+ * used by home-screen widgets (the app may not be open). Blocking: call off the main thread.
+ */
+object OneShot {
+  fun request(context: Context, type: Int, payload: ByteArray = ByteArray(0), answer: Int = Proto.ACK, timeoutMs: Int = 1500): ByteArray? {
+    val pc = com.pcremote.app.App.instance.prefs.pc.value ?: return null
+    val key = pc.key ?: return null
+    val sealer = Sealer(key)
+    return runCatching {
+      DatagramSocket().use { s ->
+        Discovery.bindToLocal(context, s)
+        s.soTimeout = 500
+        val addr = InetSocketAddress(InetAddress.getByName(pc.host), Proto.PORT)
+        val seq = System.currentTimeMillis().toInt()
+        val data = Proto.seal(sealer, pc.token, type, seq, payload)
+        val buf = ByteArray(2048)
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+          s.send(DatagramPacket(data, data.size, addr))
+          try {
+            val p = DatagramPacket(buf, buf.size)
+            s.receive(p)
+            val (t, _, body) = Proto.unseal(sealer, buf, p.length) ?: continue
+            if (t == answer) return@use body
+          } catch (_: SocketTimeoutException) {
+          }
+        }
+        null
+      }
+    }.getOrNull()
+  }
+}
 
 /** Snapshot of the virtual Xbox controller. Sticks are -32768..32767, triggers 0..255. */
 data class PadState(

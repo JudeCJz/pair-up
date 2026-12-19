@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">PC Remote</string>
+    <string name="widget_power_desc">Lock, screen off, sleep, restart, shut down</string>
+    <string name="widget_speaker_desc">PC sound on this phone, on or off</string>
+    <string name="widget_clipboard_desc">Clipboard to and from the PC</string>
+    <string name="widget_stats_desc">CPU, RAM, GPU and battery of the PC</string>
 </resources>

@@ -23,10 +23,18 @@
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|smallestScreenSize"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Scanning the PC's pairing QR code with the camera opens this link. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="pcremote" android:host="pair" />
             </intent-filter>
         </activity>
 
@@ -48,6 +56,36 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <!-- Home-screen widgets (JNToolz style). -->
+        <receiver android:name=".widget.PowerWidget" android:exported="false" android:label="PC power">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_power_info" />
+        </receiver>
+        <receiver android:name=".widget.SpeakerWidget" android:exported="false" android:label="PC sound">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_speaker_info" />
+        </receiver>
+        <receiver android:name=".widget.ClipboardWidget" android:exported="false" android:label="PC clipboard">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_clipboard_info" />
+        </receiver>
+        <receiver android:name=".widget.StatsWidget" android:exported="false" android:label="PC status">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_stats_info" />
+        </receiver>
+        <activity
+            android:name=".widget.PowerConfirmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.PCRemote.Dialog" />
+        <activity
+            android:name=".widget.ClipActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.PCRemote.Dialog" />
 
         <service
             android:name=".SpeakerService"

@@ -19,7 +19,7 @@ import kotlin.coroutines.coroutineContext
 data class FoundPc(val name: String, val host: String)
 
 sealed interface PairResult {
-  data class Ok(val token: Long, val pcName: String) : PairResult
+  class Ok(val token: Long, val pcName: String, val key: ByteArray) : PairResult
   data object WrongPin : PairResult
   data object Locked : PairResult
   data object NoReply : PairResult
@@ -95,46 +95,64 @@ object Discovery {
     }
   }
 
+  const val KIND_PIN = 0
+  const val KIND_QR = 1
+
   /**
-   * Sends the PIN to [host]; tries a few times because UDP can drop a packet.
-   * [oldToken] is this phone's previous token for that PC (0 if none), so the PC replaces it.
+   * Encrypted pairing with [host] (see desktop/src/server.rs):
+   *  1. swap one-time P-256 public keys (PAIR_HELLO) → both derive the same AES key (ECDH);
+   *  2. send the PIN or QR code sealed with that key (PAIR) → get the new id, sealed.
+   * Nothing secret ever crosses the network in the clear. Retries whole attempts because UDP
+   * can drop packets (each attempt uses fresh keys).
+   * [oldToken] is this phone's previous id for that PC (0 if none), so the PC replaces it.
    */
-  suspend fun pair(context: Context, host: String, pin: String, phoneName: String, oldToken: Long): PairResult =
+  suspend fun pair(context: Context, host: String, secret: String, phoneName: String, oldToken: Long, kind: Int = KIND_PIN): PairResult =
     withContext(Dispatchers.IO) {
-    runCatching {
-      DatagramSocket().use { s ->
-        bindToLocal(context, s)
-        s.soTimeout = 700
-        val name = phoneName.toByteArray(Charsets.UTF_8).take(60).toByteArray()
-        val bb = Proto.open(Proto.PAIR, 12 + name.size)
-        bb.put(pin.padEnd(4, '0').take(4).toByteArray(Charsets.US_ASCII))
-        bb.putLong(oldToken)
-        bb.put(name)
-        val data = bb.array()
-        val addr = InetAddress.getByName(host)
-        val buf = ByteArray(512)
-        repeat(4) {
-          s.send(DatagramPacket(data, data.size, addr, Proto.PORT))
-          try {
+      runCatching {
+        DatagramSocket().use { s ->
+          bindToLocal(context, s)
+          s.soTimeout = 800
+          val addr = InetAddress.getByName(host)
+          val buf = ByteArray(1024)
+          fun exchange(data: ByteArray, want: Int): Int? {
+            s.send(DatagramPacket(data, data.size, addr, Proto.PORT))
             val p = DatagramPacket(buf, buf.size)
             s.receive(p)
-            if (Proto.isValid(buf, p.length) && buf[3].toInt() == Proto.PAIR_REPLY && p.length >= 5) {
+            return if (Proto.isValid(buf, p.length) && (buf[3].toInt() and 0xFF) == want) p.length else null
+          }
+          repeat(3) {
+            try {
+              val kp = Crypto.newKeyPair()
+              val pub = Crypto.encode(kp.public)
+              val hello = Proto.open(Proto.PAIR_HELLO, pub.size).put(pub).array()
+              val n1 = exchange(hello, Proto.PAIR_HELLO_REPLY) ?: return@repeat
+              if (n1 < 4 + 65) return@repeat
+              val key = Crypto.deriveKey(kp, buf.copyOfRange(4, 69))
+              val sealer = Sealer(key)
+
+              val sec = secret.toByteArray(Charsets.UTF_8).take(64).toByteArray()
+              val name = phoneName.toByteArray(Charsets.UTF_8).take(60).toByteArray()
+              val body = ByteBuffer.allocate(2 + sec.size + 8 + name.size).order(ByteOrder.LITTLE_ENDIAN)
+                .put(kind.toByte()).put(sec.size.toByte()).put(sec).putLong(oldToken).put(name).array()
+              val hdr = Proto.open(Proto.PAIR).array()
+              val n2 = exchange(hdr + pub + sealer.seal(hdr, body), Proto.PAIR_REPLY) ?: return@repeat
+              if (n2 < 5) return@repeat
               return@runCatching when (buf[4].toInt()) {
                 0 -> {
-                  val r = ByteBuffer.wrap(buf, 0, p.length).order(ByteOrder.LITTLE_ENDIAN)
-                  val token = r.getLong(5)
-                  val pcName = String(buf, 13, (p.length - 13).coerceAtLeast(0), Charsets.UTF_8)
-                  PairResult.Ok(token, pcName.ifBlank { host })
+                  val plain = sealer.open(buf.copyOfRange(0, 5), buf, 5, n2 - 5) ?: return@repeat
+                  val token = ByteBuffer.wrap(plain, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
+                  val pcName = String(plain, 8, plain.size - 8, Charsets.UTF_8)
+                  PairResult.Ok(token, pcName.ifBlank { host }, key)
                 }
                 1 -> PairResult.WrongPin
-                else -> PairResult.Locked
+                2 -> PairResult.Locked
+                else -> return@repeat // expired: start again with fresh keys
               }
+            } catch (_: SocketTimeoutException) {
             }
-          } catch (_: SocketTimeoutException) {
           }
+          PairResult.NoReply
         }
-        PairResult.NoReply
-      }
-    }.getOrElse { PairResult.NoReply }
-  }
+      }.getOrElse { PairResult.NoReply }
+    }
 }

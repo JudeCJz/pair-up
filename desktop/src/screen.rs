@@ -2,16 +2,17 @@
 //! and encodes H.264 with Media Foundation (hardware encoder first, software fallback).
 //! Only changed frames are encoded, so a still desktop costs almost nothing.
 //!
-//! Stream (PC → phone): messages [type u8][len u32][payload]
+//! Stream (PC → phone), one sealed frame per message: [type u8][payload]
 //!   1 CONFIG  w u16, h u16           (encoded size)
 //!   2 FRAME   flags u8 (1 = keyframe), cursor x u16, cursor y u16 (0..65535, 0xFFFF = hidden), H.264 Annex-B
 //!   3 CURSOR  x u16, y u16           (pointer moved, screen unchanged)
-//! Phone → PC: single bytes. 1 = send a keyframe.
-//! Request after hello: quality u8 (0 = full resolution, 1 = half), fps u8.
+//! Phone → PC frames: [1] = send a keyframe.
+//! First phone frame: quality u8 (0 = full resolution, 1 = half), fps u8.
 
-use std::io::{Read, Write};
+use crate::stream::Secure;
+#[cfg(test)]
+use std::io::Write;
 use std::mem::ManuallyDrop;
-use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,11 +30,10 @@ const MSG_CONFIG: u8 = 1;
 const MSG_FRAME: u8 = 2;
 const MSG_CURSOR: u8 = 3;
 
-pub fn serve(mut s: TcpStream) -> std::io::Result<()> {
-    let mut req = [0u8; 2];
-    s.read_exact(&mut req)?;
-    let half = req[0] == 1;
-    let fps = req[1].clamp(10, 60) as u32;
+pub fn serve(mut s: Secure) -> std::io::Result<()> {
+    let req = s.recv()?;
+    let half = req.first() == Some(&1);
+    let fps = req.get(1).copied().unwrap_or(30).clamp(10, 60) as u32;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
@@ -45,18 +45,17 @@ pub fn serve(mut s: TcpStream) -> std::io::Result<()> {
     result
 }
 
-fn send_msg(s: &mut TcpStream, ty: u8, payload: &[&[u8]]) -> std::io::Result<()> {
+fn send_msg(s: &mut Secure, ty: u8, payload: &[&[u8]]) -> std::io::Result<()> {
     let len: usize = payload.iter().map(|p| p.len()).sum();
-    let mut buf = Vec::with_capacity(5 + len);
+    let mut buf = Vec::with_capacity(1 + len);
     buf.push(ty);
-    buf.extend_from_slice(&(len as u32).to_le_bytes());
     for p in payload {
         buf.extend_from_slice(p);
     }
-    s.write_all(&buf)
+    s.send(&buf)
 }
 
-fn run(s: &mut TcpStream, half: bool, fps: u32) -> std::io::Result<()> {
+fn run(s: &mut Secure, half: bool, fps: u32) -> std::io::Result<()> {
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
     let want_key = Arc::new(AtomicBool::new(true));
     {
@@ -64,9 +63,8 @@ fn run(s: &mut TcpStream, half: bool, fps: u32) -> std::io::Result<()> {
         let mut r = s.try_clone()?;
         let flag = want_key.clone();
         std::thread::spawn(move || {
-            let mut b = [0u8; 1];
-            while let Ok(1) = r.read(&mut b) {
-                if b[0] == 1 {
+            while let Ok(f) = r.recv() {
+                if f.first() == Some(&1) {
                     flag.store(true, Ordering::Relaxed);
                 }
             }
@@ -297,6 +295,72 @@ impl Capture {
             self.ctx.Unmap(&self.staging, 0);
             let _ = self.half;
             Ok(true)
+        }
+    }
+}
+
+/// Full-resolution screenshot of the primary monitor as PNG (for "Screenshot to phone").
+pub fn screenshot_png() -> std::io::Result<Vec<u8>> {
+    let err = |e: windows::core::Error| std::io::Error::other(e.message());
+    let mut cap = Capture::new(false).map_err(err)?;
+    let (w, h) = (cap.out_w as usize, cap.out_h as usize);
+    // A fresh duplication hands over the current desktop with its first frame.
+    let mut rgb = None;
+    for _ in 0..20 {
+        if let Some(px) = cap.grab_rgb(200).map_err(err)? {
+            rgb = Some(px);
+            break;
+        }
+    }
+    let rgb = rgb.ok_or_else(|| std::io::Error::other("no frame"))?;
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, h as u32);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut wr = enc.write_header().map_err(std::io::Error::other)?;
+        wr.write_image_data(&rgb).map_err(std::io::Error::other)?;
+    }
+    Ok(out)
+}
+
+impl Capture {
+    /// Like `next`, but returns tightly packed RGB (for PNG) instead of NV12.
+    fn grab_rgb(&mut self, timeout_ms: u32) -> WinResult<Option<Vec<u8>>> {
+        unsafe {
+            if self.dup.is_none() {
+                self.dup = Some(self.output.DuplicateOutput(&self.device)?);
+            }
+            let dup = self.dup.as_ref().unwrap();
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut res = None;
+            match dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
+                Ok(()) => {}
+                Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                Err(e) => return Err(e),
+            }
+            let ok = info.AccumulatedFrames > 0 && res.is_some();
+            if ok {
+                let tex: ID3D11Texture2D = res.unwrap().cast()?;
+                self.ctx.CopyResource(&self.staging, &tex);
+            }
+            let _ = dup.ReleaseFrame();
+            if !ok {
+                return Ok(None);
+            }
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let (w, h, pitch) = (self.out_w as usize, self.out_h as usize, m.RowPitch as usize);
+            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * h);
+            let mut rgb = Vec::with_capacity(w * h * 3);
+            for y in 0..h {
+                for px in src[y * pitch..y * pitch + w * 4].chunks_exact(4) {
+                    rgb.extend_from_slice(&[px[2], px[1], px[0]]);
+                }
+            }
+            self.ctx.Unmap(&self.staging, 0);
+            Ok(Some(rgb))
         }
     }
 }

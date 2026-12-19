@@ -1,6 +1,13 @@
 //! UDP server: discovery, pairing, and turning packets into input.
 //! Runs on its own thread; blocks in recv so it uses no CPU while idle.
+//!
+//! Pairing (two round trips, nothing secret in the clear):
+//!   1. PAIR_HELLO  phone one-time public key  →  PC one-time public key
+//!   2. PAIR        phone key | seal(kind, secret (PIN or QR code), old id, name)
+//!                  → PAIR_REPLY status | seal(new id, PC name)
+//! Both sides derive the same AES key from ECDH; the PC stores it with the new id.
 
+use crate::crypto::{Cipher, Ephemeral};
 use crate::gamepad::{self, Pads};
 use crate::input;
 use crate::proto::{self, Reader};
@@ -14,6 +21,7 @@ const SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 const PAD_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_PIN_FAILS: u32 = 5;
 const LOCKOUT: Duration = Duration::from_secs(60);
+const PUBKEY_LEN: usize = 65;
 
 struct Session {
     name: String,
@@ -43,6 +51,22 @@ fn newer<K: std::hash::Hash + Eq>(map: &mut HashMap<K, u32>, k: K, seq: u32) -> 
 }
 
 impl Session {
+    fn new(name: String, addr: SocketAddr) -> Session {
+        Session {
+            name,
+            addr,
+            last_seen: Instant::now(),
+            held_keys: HashSet::new(),
+            held_buttons: HashSet::new(),
+            recent: VecDeque::new(),
+            pad_seq: None,
+            pad_last: None,
+            key_seq: HashMap::new(),
+            btn_seq: HashMap::new(),
+            touch_seq: None,
+        }
+    }
+
     fn release_all(&mut self) {
         for &vk in &self.held_keys {
             input::key_event(vk, false);
@@ -71,8 +95,12 @@ struct Server {
     sock: UdpSocket,
     shared: Arc<Mutex<Shared>>,
     sessions: HashMap<u64, Session>,
+    ciphers: HashMap<u64, Cipher>,
+    /// Pairing in progress: phone public key → our one-time key.
+    pending: HashMap<Vec<u8>, (Ephemeral, Instant)>,
     pads: Pads,
     touch: crate::touch::Touch,
+    stats: crate::stats::Stats,
     pin_fails: u32,
     locked_until: Option<Instant>,
     pc_name: String,
@@ -100,8 +128,11 @@ pub fn run(shared: Arc<Mutex<Shared>>) {
         sock,
         shared,
         sessions: HashMap::new(),
+        ciphers: HashMap::new(),
+        pending: HashMap::new(),
         pads: Pads::new(),
         touch: crate::touch::Touch::new(),
+        stats: crate::stats::Stats::new(),
         pin_fails: 0,
         locked_until: None,
         pc_name,
@@ -128,6 +159,29 @@ impl Server {
         let _ = self.sock.send_to(data, addr);
     }
 
+    fn cipher(&mut self, token: u64) -> Option<Cipher> {
+        if let Some(c) = self.ciphers.get(&token) {
+            return Some(c.clone());
+        }
+        let key = self.shared.lock().unwrap().cfg.device(token)?.key;
+        let c = Cipher::new(&key);
+        self.ciphers.insert(token, c.clone());
+        Some(c)
+    }
+
+    /// Sends a sealed reply: header(id) | seal(type, seq, payload).
+    fn reply(&mut self, token: u64, addr: SocketAddr, ty: u8, seq: u32, payload: &[u8]) {
+        let Some(c) = self.cipher(token) else { return };
+        let mut plain = Vec::with_capacity(5 + payload.len());
+        plain.push(ty);
+        plain.extend_from_slice(&seq.to_le_bytes());
+        plain.extend_from_slice(payload);
+        let mut out = proto::sealed_header(token);
+        let sealed = c.seal(&out, &plain);
+        out.extend_from_slice(&sealed);
+        self.send(&out, addr);
+    }
+
     fn publish_sessions(&self) {
         let mut names: Vec<String> = self.sessions.values().map(|s| s.name.clone()).collect();
         names.sort();
@@ -148,10 +202,12 @@ impl Server {
 
     fn housekeeping(&mut self) {
         self.touch.watchdog();
+        self.pending.retain(|_, (_, t)| t.elapsed() < Duration::from_secs(60));
         let mut changed = false;
         // Phones that were forgotten from the tray menu lose access right away.
         let revoked = std::mem::take(&mut self.shared.lock().unwrap().revoke_all);
         if revoked {
+            self.ciphers.clear();
             let tokens: Vec<u64> = self.sessions.keys().copied().collect();
             for t in tokens {
                 self.drop_session(t);
@@ -195,97 +251,124 @@ impl Server {
                 out.extend_from_slice(self.pc_name.as_bytes());
                 self.send(&out, addr);
             }
-            proto::PAIR => self.pair(&p[4..], addr),
-            ty if p.len() >= proto::AUTH_HEADER => self.authed(ty, p, addr),
+            proto::PAIR_HELLO => {
+                let Some(phone_pub) = p.get(4..4 + PUBKEY_LEN) else { return };
+                if self.pending.len() > 32 {
+                    self.pending.clear(); // flood guard
+                }
+                let eph = Ephemeral::new();
+                let mut out = proto::open_header(proto::PAIR_HELLO_REPLY);
+                out.extend_from_slice(&eph.public_bytes());
+                self.pending.insert(phone_pub.to_vec(), (eph, Instant::now()));
+                self.send(&out, addr);
+            }
+            proto::PAIR => self.pair(p, addr),
+            proto::SEALED if p.len() >= proto::SEALED_HEADER + 28 => {
+                let token = u64::from_le_bytes(p[4..12].try_into().unwrap());
+                let plain = self.cipher(token).and_then(|c| c.open(&p[..proto::SEALED_HEADER], &p[proto::SEALED_HEADER..]));
+                let Some(plain) = plain else {
+                    // Unknown id (forgotten on the PC) or not sealed with its key: tell the phone.
+                    if self.sessions.contains_key(&token) {
+                        self.drop_session(token);
+                        self.publish_sessions();
+                    }
+                    let mut out = proto::open_header(proto::UNAUTHORIZED);
+                    out.extend_from_slice(&token.to_le_bytes());
+                    self.send(&out, addr);
+                    return;
+                };
+                if plain.len() >= 5 {
+                    let ty = plain[0];
+                    let seq = u32::from_le_bytes(plain[1..5].try_into().unwrap());
+                    self.authed(token, ty, seq, &plain[5..], addr);
+                }
+            }
             _ => {}
         }
     }
 
-    fn pair(&mut self, payload: &[u8], addr: SocketAddr) {
-        let mut out = proto::open_header(proto::PAIR_REPLY);
+    fn pair(&mut self, p: &[u8], addr: SocketAddr) {
+        let header = proto::open_header(proto::PAIR_REPLY);
+        let plain_reply = |srv: &Server, status: u8| {
+            let mut out = header.clone();
+            out.push(status);
+            srv.send(&out, addr);
+        };
         if self.locked_until.is_some_and(|t| Instant::now() < t) {
-            out.push(proto::PAIR_LOCKED);
-            self.send(&out, addr);
-            return;
+            return plain_reply(self, proto::PAIR_LOCKED);
         }
-        let pin = payload.get(0..4).map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default();
-        // Token this phone had before (0 if none): its old entry is replaced on re-pair.
-        let old_token = payload
-            .get(4..12)
-            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
-            .unwrap_or(0);
-        let name: String = String::from_utf8_lossy(payload.get(12..).unwrap_or(&[]))
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(40)
-            .collect();
+        let Some(phone_pub) = p.get(4..4 + PUBKEY_LEN) else { return };
+        let Some((eph, _)) = self.pending.remove(phone_pub) else {
+            return plain_reply(self, proto::PAIR_EXPIRED);
+        };
+        let Some(key) = eph.shared_key(phone_pub) else { return };
+        let cipher = Cipher::new(&key);
+        let Some(plain) = cipher.open(&p[..4], &p[4 + PUBKEY_LEN..]) else { return };
+
+        let mut r = Reader::new(&plain);
+        let kind = r.u8().unwrap_or(0);
+        let len = r.u8().unwrap_or(0) as usize;
+        let secret = r.take(len).map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default();
+        let old_token = r.u64().unwrap_or(0);
+        let name: String = String::from_utf8_lossy(r.rest()).chars().filter(|c| !c.is_control()).take(40).collect();
         let name = if name.trim().is_empty() { "Phone".to_string() } else { name.trim().to_string() };
 
         let mut sh = self.shared.lock().unwrap();
-        if pin != sh.cfg.pin {
+        let ok = match kind {
+            // QR codes are single-use and expire after 10 minutes.
+            1 => match sh.qr.take() {
+                Some((code, made)) if code == secret && made.elapsed() < Duration::from_secs(600) => true,
+                other => {
+                    sh.qr = other;
+                    false
+                }
+            },
+            _ => secret == sh.cfg.pin,
+        };
+        if !ok {
             drop(sh);
             self.pin_fails += 1;
             if self.pin_fails >= MAX_PIN_FAILS {
                 self.pin_fails = 0;
                 self.locked_until = Some(Instant::now() + LOCKOUT);
-                out.push(proto::PAIR_LOCKED);
-            } else {
-                out.push(proto::PAIR_WRONG_PIN);
+                return plain_reply(self, proto::PAIR_LOCKED);
             }
-            self.send(&out, addr);
-            return;
+            return plain_reply(self, proto::PAIR_WRONG_PIN);
         }
         self.pin_fails = 0;
         let token = crate::config::random_u64();
-        // Re-pairing the same phone replaces its old entry (matched by token, not name,
+        // Re-pairing the same phone replaces its old entry (matched by id, not name,
         // so two phones of the same model never unpair each other).
         if old_token != 0 {
             sh.cfg.devices.retain(|d| d.token != old_token);
+            self.ciphers.remove(&old_token);
         }
-        sh.cfg.devices.push(crate::config::Device { token, name: name.clone() });
+        sh.cfg.devices.push(crate::config::Device { token, key, name: name.clone() });
         sh.cfg.save();
-        sh.balloons.push((format!("{name} is paired"), "It will reconnect automatically from now on.".into()));
+        sh.qr_paired = true;
+        sh.balloons.push((format!("{name} is paired"), "Encrypted. It reconnects automatically from now on.".into()));
         drop(sh);
         notify_ui(NOTIFY_REFRESH);
 
+        let mut out = header.clone();
         out.push(proto::PAIR_OK);
-        out.extend_from_slice(&token.to_le_bytes());
-        out.extend_from_slice(self.pc_name.as_bytes());
+        let mut body = token.to_le_bytes().to_vec();
+        body.extend_from_slice(self.pc_name.as_bytes());
+        let sealed = cipher.seal(&out, &body);
+        out.extend_from_slice(&sealed);
         self.send(&out, addr);
     }
 
-    fn authed(&mut self, ty: u8, p: &[u8], addr: SocketAddr) {
-        let mut r = Reader::new(&p[4..]);
-        let token = r.u64().unwrap();
-        let seq = r.u32().unwrap();
-
-        let (known, power_allowed, files_waiting) = {
+    fn authed(&mut self, token: u64, ty: u8, seq: u32, payload: &[u8], addr: SocketAddr) {
+        let mut r = Reader::new(payload);
+        let (name, power_allowed, files_waiting, files_allowed) = {
             let sh = self.shared.lock().unwrap();
-            (sh.cfg.device_name(token).map(str::to_string), sh.cfg.power_allowed, !sh.outbox.is_empty())
-        };
-        let Some(name) = known else {
-            if self.sessions.contains_key(&token) {
-                self.drop_session(token);
-                self.publish_sessions();
-            }
-            self.send(&proto::auth_header(proto::UNAUTHORIZED, token, 0), addr);
-            return;
+            let Some(d) = sh.cfg.device(token) else { return };
+            (d.name.clone(), sh.cfg.power_allowed, !sh.outbox.is_empty(), sh.cfg.files_allowed)
         };
 
         let is_new = !self.sessions.contains_key(&token);
-        let s = self.sessions.entry(token).or_insert_with(|| Session {
-            name,
-            addr,
-            last_seen: Instant::now(),
-            held_keys: HashSet::new(),
-            held_buttons: HashSet::new(),
-            recent: VecDeque::new(),
-            pad_seq: None,
-            pad_last: None,
-            key_seq: HashMap::new(),
-            btn_seq: HashMap::new(),
-            touch_seq: None,
-        });
+        let s = self.sessions.entry(token).or_insert_with(|| Session::new(name, addr));
         s.addr = addr;
         s.last_seen = Instant::now();
         if is_new {
@@ -293,7 +376,7 @@ impl Server {
         }
 
         if proto::is_reliable(ty) {
-            self.send(&proto::auth_header(proto::ACK, token, seq), addr);
+            self.reply(token, addr, proto::ACK, seq, &[]);
             if !self.sessions.get_mut(&token).unwrap().first_time(seq) {
                 return;
             }
@@ -312,6 +395,9 @@ impl Server {
                 if files_waiting {
                     caps |= proto::CAP_FILES_WAITING;
                 }
+                if files_allowed {
+                    caps |= proto::CAP_FILE_BROWSE;
+                }
                 let gp = caps & proto::CAP_GAMEPAD != 0;
                 {
                     let mut sh = self.shared.lock().unwrap();
@@ -321,10 +407,11 @@ impl Server {
                         notify_ui(NOTIFY_REFRESH);
                     }
                 }
-                let mut out = proto::auth_header(proto::PONG, token, seq);
-                out.extend_from_slice(&t.to_le_bytes());
+                let mut out = t.to_le_bytes().to_vec();
                 out.push(caps);
-                self.send(&out, addr);
+                // Player number of this phone's controller (1-4), 0 = none, 5 = all 4 slots taken.
+                out.push(self.pads.player(token));
+                self.reply(token, addr, proto::PONG, seq, &out);
             }
             proto::BYE => {
                 self.drop_session(token);
@@ -343,9 +430,7 @@ impl Server {
                 }
                 s.touch_seq = Some(seq);
                 let n = r.u8().unwrap_or(0).min(10);
-                let pts: Vec<(u8, u16, u16)> = (0..n)
-                    .filter_map(|_| Some((r.u8()?, r.u16()?, r.u16()?)))
-                    .collect();
+                let pts: Vec<(u8, u16, u16)> = (0..n).filter_map(|_| Some((r.u8()?, r.u16()?, r.u16()?))).collect();
                 self.touch.apply(&pts);
             }
             proto::ABS_MOVE => {
@@ -355,17 +440,18 @@ impl Server {
             }
             proto::MEDIA_INFO => {
                 let i = crate::media::info();
-                let mut out = proto::auth_header(proto::MEDIA_INFO_REPLY, token, seq);
-                out.push(i.volume);
-                out.push(i.muted as u8);
-                out.push(i.playing as u8);
+                let mut out = vec![i.volume, i.muted as u8, i.playing as u8];
                 for s in [&i.title, &i.artist] {
                     let b: Vec<u8> = s.as_bytes().iter().copied().take(200).collect();
                     let b = String::from_utf8_lossy(&b).into_owned();
                     out.extend_from_slice(&(b.len() as u16).to_le_bytes());
                     out.extend_from_slice(b.as_bytes());
                 }
-                self.send(&out, addr);
+                self.reply(token, addr, proto::MEDIA_INFO_REPLY, seq, &out);
+            }
+            proto::STATS => {
+                let out = self.stats.sample().encode();
+                self.reply(token, addr, proto::STATS_REPLY, seq, &out);
             }
             proto::SET_VOLUME => {
                 if let Some(v) = r.u8() {
@@ -393,7 +479,6 @@ impl Server {
                             input::mouse_button(b, true);
                         }
                         _ => {
-                            // click: press + release in one packet
                             input::mouse_button(b, true);
                             input::mouse_button(b, false);
                         }
@@ -427,7 +512,6 @@ impl Server {
             }
             proto::GAMEPAD => {
                 let s = self.sessions.get_mut(&token).unwrap();
-                // Drop packets that arrive out of order (wrapping-safe compare).
                 if s.pad_seq.is_some_and(|last| (seq.wrapping_sub(last) as i32) <= 0) {
                     return;
                 }

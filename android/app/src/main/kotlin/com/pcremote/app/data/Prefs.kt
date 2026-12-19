@@ -19,7 +19,15 @@ data class Settings(
   val volumeKeysForSlides: Boolean = true,
 )
 
-data class SavedPc(val host: String, val name: String, val token: Long)
+/**
+ * The paired PC. [token] is this phone's public id on that PC; [key] the AES-256 key agreed at
+ * pairing (null = paired with an older, unencrypted version: pair again).
+ */
+class SavedPc(val host: String, val name: String, val token: Long, val key: ByteArray?) {
+  fun copy(host: String = this.host) = SavedPc(host, name, token, key)
+  override fun equals(other: Any?) = other is SavedPc && other.host == host && other.token == token && other.name == name
+  override fun hashCode() = host.hashCode() * 31 + token.hashCode()
+}
 
 /** Small key-value settings in SharedPreferences, exposed as flows the UI observes. */
 class Prefs(context: Context) {
@@ -63,14 +71,17 @@ class Prefs(context: Context) {
 
   private fun readPc(): SavedPc? {
     val host = sp.getString("pcHost", null) ?: return null
-    return SavedPc(host, sp.getString("pcName", host) ?: host, sp.getLong("pcToken", 0))
+    // Pairings from before encryption have no key: treat as unpaired so the app asks to pair again.
+    val key = sp.getString("pcKey", null)?.let { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) } ?: return null
+    return SavedPc(host, sp.getString("pcName", host) ?: host, sp.getLong("pcToken", 0), key)
   }
 
   fun savePc(pc: SavedPc?) {
     _pc.value = pc
     sp.edit().apply {
-      if (pc == null) remove("pcHost").remove("pcName").remove("pcToken")
+      if (pc == null) remove("pcHost").remove("pcName").remove("pcToken").remove("pcKey")
       else putString("pcHost", pc.host).putString("pcName", pc.name).putLong("pcToken", pc.token)
+        .putString("pcKey", pc.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) })
     }.apply()
   }
 }

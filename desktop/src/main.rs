@@ -4,13 +4,16 @@
 mod audio;
 mod clip;
 mod config;
+mod crypto;
 mod files;
 mod gamepad;
 mod input;
 mod media;
 mod proto;
+mod qr;
 mod screen;
 mod server;
+mod stats;
 mod stream;
 mod touch;
 mod tray;
@@ -34,6 +37,10 @@ pub struct Shared {
     pub outbox: Vec<std::path::PathBuf>,
     /// Last file received from the phone (clicking its notification opens the folder).
     pub last_received: Option<std::path::PathBuf>,
+    /// One-time QR pairing code and when it was made (valid 10 minutes, single use).
+    pub qr: Option<(String, std::time::Instant)>,
+    /// Set when a phone pairs, so the QR window can close itself.
+    pub qr_paired: bool,
 }
 
 pub fn ui_hwnd() -> usize {
@@ -68,6 +75,8 @@ fn main() {
         revoke_all: false,
         outbox: Vec::new(),
         last_received: None,
+        qr: None,
+        qr_paired: false,
     }));
     if first_run {
         tray::set_autostart(true);

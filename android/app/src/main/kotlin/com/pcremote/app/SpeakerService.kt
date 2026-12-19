@@ -19,9 +19,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.pcremote.app.net.Proto
 import com.pcremote.app.net.Streams
-import com.pcremote.app.net.Streams.u32le
-import java.io.DataInputStream
-import java.net.Socket
+import com.pcremote.app.net.SecureSocket
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,7 +37,7 @@ sealed interface SpeakerState {
  */
 class SpeakerService : Service() {
   @Volatile private var running = false
-  @Volatile private var socket: Socket? = null
+  @Volatile private var socket: SecureSocket? = null
   private var thread: Thread? = null
   private var wifiLock: WifiManager.WifiLock? = null
   private var wakeLock: PowerManager.WakeLock? = null
@@ -96,21 +94,17 @@ class SpeakerService : Service() {
     val s = Streams.open(this, Proto.STREAM_AUDIO)
     socket = s
     s.use {
-      val din = DataInputStream(s.getInputStream().buffered(32 * 1024))
       var track: AudioTrack? = null
       var rate = 48000
       var written = 0L
       try {
-        var buf = ByteArray(16 * 1024)
         while (running) {
-          val type = din.readUnsignedByte()
-          val len = din.u32le().toInt()
-          if (len > buf.size) buf = ByteArray(len)
-          din.readFully(buf, 0, len)
-          when (type) {
-            1 -> { // FORMAT
-              rate = (buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8) or
-                ((buf[2].toInt() and 0xFF) shl 16) or ((buf[3].toInt() and 0xFF) shl 24)
+          val f = s.recv() // one sealed frame: [type][payload]
+          if (f.isEmpty()) continue
+          when (f[0].toInt()) {
+            1 -> { // FORMAT: rate u32, channels u8
+              rate = (f[1].toInt() and 0xFF) or ((f[2].toInt() and 0xFF) shl 8) or
+                ((f[3].toInt() and 0xFF) shl 16) or ((f[4].toInt() and 0xFF) shl 24)
               track?.release()
               track = newTrack(rate).also { it.play() }
               written = 0
@@ -120,8 +114,8 @@ class SpeakerService : Service() {
               // Keep delay low: if more than ~200 ms is queued (Wi-Fi hiccup), skip this chunk.
               val queuedFrames = written - (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL)
               if (queuedFrames < rate / 5) {
-                t.write(buf, 0, len)
-                written += len / 4
+                t.write(f, 1, f.size - 1)
+                written += (f.size - 1) / 4
               }
             }
           }

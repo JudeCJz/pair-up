@@ -1,58 +1,76 @@
 //! Wire format shared with the Android app. See PROTOCOL.md.
+//!
+//! v2: everything after pairing is AES-256-GCM sealed (see crypto.rs).
+//!   open packet:   "PR" 2 type payload                       (discovery, pairing, refusals)
+//!   sealed packet: "PR" 2 0xE0 device-id u64 | seal(type u8, seq u32, payload)
+//!                  aad = the 12 plain header bytes
 
 pub const PORT: u16 = 47800;
 pub const MAGIC: &[u8; 2] = b"PR";
-pub const VERSION: u8 = 1;
-pub const AUTH_HEADER: usize = 16;
+pub const VERSION: u8 = 2;
+pub const SEALED: u8 = 0xE0;
+pub const SEALED_HEADER: usize = 12;
 
 pub const DISCOVER: u8 = 0x01;
 pub const DISCOVER_REPLY: u8 = 0x02;
+/// phone: kind u8 (0 PIN, 1 QR code), secret, old id … sealed with the ECDH key (see server.rs)
 pub const PAIR: u8 = 0x03;
 pub const PAIR_REPLY: u8 = 0x04;
 pub const PING: u8 = 0x05;
 pub const PONG: u8 = 0x06;
 pub const ACK: u8 = 0x07;
+/// Plain reply: this device id is unknown (forgotten on the PC) → pair again.
 pub const UNAUTHORIZED: u8 = 0x08;
 pub const BYE: u8 = 0x09;
+/// Pairing step 1: phone's one-time public key → PC's one-time public key.
+pub const PAIR_HELLO: u8 = 0x0B;
+pub const PAIR_HELLO_REPLY: u8 = 0x0C;
 pub const MOVE: u8 = 0x10;
 pub const BUTTON: u8 = 0x11;
 pub const SCROLL: u8 = 0x12;
+/// Absolute pointer position over the streamed screen: x u16, y u16 (0..65535).
+pub const ABS_MOVE: u8 = 0x13;
+/// Fingers down on the streamed screen: n u8, n × (id u8, x u16, y u16). n = 0 lifts all.
+pub const TOUCH: u8 = 0x14;
 pub const KEY: u8 = 0x20;
 pub const TEXT: u8 = 0x21;
 pub const COMBO: u8 = 0x22;
 pub const GAMEPAD: u8 = 0x30;
 pub const GAMEPAD_OFF: u8 = 0x31;
 pub const SYSTEM: u8 = 0x40;
-/// Absolute pointer position over the streamed screen: x u16, y u16 (0..65535).
-pub const ABS_MOVE: u8 = 0x13;
-/// Fingers down on the streamed screen: n u8, n × (id u8, x u16, y u16). n = 0 lifts all.
-pub const TOUCH: u8 = 0x14;
 /// Phone asks for what's playing + volume; PC answers MEDIA_INFO_REPLY.
 pub const MEDIA_INFO: u8 = 0x50;
 pub const MEDIA_INFO_REPLY: u8 = 0x51;
 /// volume u8 0..100 (latest wins).
 pub const SET_VOLUME: u8 = 0x52;
+/// PC status (CPU, RAM, battery, GPU) for the stats card and widget.
+pub const STATS: u8 = 0x53;
+pub const STATS_REPLY: u8 = 0x54;
 
+pub const CAP_GAMEPAD: u8 = 1;
+pub const CAP_POWER: u8 = 2;
 pub const CAP_FILES_WAITING: u8 = 4;
+pub const CAP_FILE_BROWSE: u8 = 8;
 
-// TCP streams (same port). Hello: "PR", version, kind, token u64.
+// TCP streams (same port). Hello: "PR" 2 kind id u64 | seal(aad = those 12 bytes, "hello").
+// Then every message both ways is one frame: len u32 | seal(aad = [direction, kind], data).
 pub const STREAM_SCREEN: u8 = 1;
 pub const STREAM_AUDIO: u8 = 2;
 pub const STREAM_UPLOAD: u8 = 3;
 pub const STREAM_DOWNLOAD: u8 = 4;
 pub const STREAM_CLIP_GET: u8 = 5;
 pub const STREAM_CLIP_SET: u8 = 6;
+pub const STREAM_LIST: u8 = 7;
+pub const STREAM_GET: u8 = 8;
+pub const STREAM_SCREENSHOT: u8 = 9;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;
 pub const PAIR_LOCKED: u8 = 2;
-
-pub const CAP_GAMEPAD: u8 = 1;
-pub const CAP_POWER: u8 = 2;
+pub const PAIR_EXPIRED: u8 = 3;
 
 /// Types the phone resends until ACKed (a lost "key up" would leave a key stuck).
 pub fn is_reliable(ty: u8) -> bool {
-    // TOUCH is resent only when it lifts all fingers; the PC applies it in seq order anyway.
     matches!(ty, BYE | BUTTON | KEY | TEXT | COMBO | GAMEPAD_OFF | SYSTEM)
 }
 
@@ -60,10 +78,9 @@ pub fn open_header(ty: u8) -> Vec<u8> {
     vec![MAGIC[0], MAGIC[1], VERSION, ty]
 }
 
-pub fn auth_header(ty: u8, token: u64, seq: u32) -> Vec<u8> {
-    let mut v = open_header(ty);
-    v.extend_from_slice(&token.to_le_bytes());
-    v.extend_from_slice(&seq.to_le_bytes());
+pub fn sealed_header(id: u64) -> Vec<u8> {
+    let mut v = open_header(SEALED);
+    v.extend_from_slice(&id.to_le_bytes());
     v
 }
 
@@ -77,7 +94,7 @@ impl<'a> Reader<'a> {
     pub fn new(b: &'a [u8]) -> Self {
         Reader { b, p: 0 }
     }
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let s = self.b.get(self.p..self.p + n)?;
         self.p += n;
         Some(s)

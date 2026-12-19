@@ -89,16 +89,6 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
       SectionTitle("General", inset)
       SwitchSetting("Vibrate on press", null, s.haptics) { v -> set { it.copy(haptics = v) } }
       SwitchSetting("Keep screen on while connected", null, s.keepScreenOn) { v -> set { it.copy(keepScreenOn = v) } }
-      ListItem(
-        headlineContent = { Text("Theme") },
-        supportingContent = {
-          SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            listOf("System", "Light", "Dark").forEachIndexed { i, t ->
-              SegmentedButton(selected = s.theme == i, onClick = { set { it.copy(theme = i) } }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(t) }
-            }
-          }
-        },
-      )
 
       SectionTitle("How to use", inset)
       Help()

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- JNToolz widget card: #202121, 24dp corners (WidgetTheme.DEFAULT_CARD, widget_corner_radius). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FF202121" />
+    <corners android:radius="24dp" />
+</shape>

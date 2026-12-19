@@ -63,6 +63,7 @@ import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
 import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -80,10 +81,42 @@ fun MoreScreen(onGamepad: () -> Unit) {
     }
     return
   }
+  var showFiles by rememberSaveable { mutableStateOf(false) }
+  if (showFiles) {
+    FileBrowserScreen(onBack = { showFiles = false })
+    return
+  }
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val stats by com.pcremote.app.ui.app.conn.stats.collectAsState()
+  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+  androidx.compose.runtime.LaunchedEffect(Unit) {
+    lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+      while (true) { com.pcremote.app.ui.app.conn.requestStats(); kotlinx.coroutines.delay(3000) }
+    }
+  }
   Column(
     Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Ui.ScreenPadding),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
+    stats?.let { s ->
+      val line = listOfNotNull(
+        "CPU ${s.cpu}%", "RAM ${s.ramPercent}%",
+        s.gpu?.let { "GPU $it%" }, s.gpuTemp?.let { "$it°C" },
+        s.battery?.let { "BAT $it%" + if (s.charging) "+" else "" },
+      ).joinToString("   ")
+      Text(line, fontFamily = com.pcremote.app.ui.dotFamily(), style = MaterialTheme.typography.titleMedium)
+    }
+    OpenCard(Icons.Filled.Folder, "PC files", "Browse and download") { showFiles = true }
+    OpenCard(Icons.Filled.ContentPaste, "Screenshot", "Saved to Pictures/PC Remote") {
+      scope.launch { Transfers.screenshot(context) }
+    }
+    OpenCard(Icons.Filled.GridView, "Add widgets", "Power · sound · clipboard · PC status") {
+      for (c in listOf(com.pcremote.app.widget.PowerWidget::class.java, com.pcremote.app.widget.SpeakerWidget::class.java,
+          com.pcremote.app.widget.ClipboardWidget::class.java, com.pcremote.app.widget.StatsWidget::class.java)) {
+        if (!com.pcremote.app.widget.Widgets.requestPin(context, c)) break
+      }
+    }
     OpenCard(Icons.Filled.SportsEsports, "Gamepad", "Xbox controller", onGamepad)
     SpeakerCard()
     FilesCard()

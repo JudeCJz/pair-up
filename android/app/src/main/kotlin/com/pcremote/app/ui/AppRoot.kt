@@ -67,11 +67,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.pcremote.app.data.SavedPc
+import com.pcremote.app.start
 import com.pcremote.app.net.Discovery
 import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.Proto
@@ -113,13 +116,14 @@ fun AppRoot() {
   }
 
   Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    QrPairingDialog()
     val current = pc
     if (current == null || choosing) {
       ConnectScreen(
         saved = current,
         onPaired = { saved ->
           app.prefs.savePc(saved)
-          app.conn.start(saved.host, saved.token)
+          app.conn.start(saved)
           choosing = false
         },
         onBack = if (current != null) ({ choosing = false }) else null,
@@ -146,7 +150,7 @@ private fun FollowPcAddress(pc: SavedPc, state: LinkState) {
         if (found.name.equals(pc.name, ignoreCase = true) && found.host != pc.host) {
           val moved = pc.copy(host = found.host)
           app.prefs.savePc(moved)
-          app.conn.start(moved.host, moved.token)
+          app.conn.start(moved)
         }
       }
     }
@@ -208,11 +212,13 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 
   Scaffold(
     topBar = {
-      // Compact bar: no title (the bottom bar already shows where you are).
+      // JNToolz-style bar: pixel logo + "PC REMOTE" wordmark, connection chip, settings.
       TopAppBar(
         expandedHeight = 52.dp,
-        title = { ConnectionChip(pc, state, onClick = { showSheet = true }) },
+        colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
+        title = { Wordmark() },
         actions = {
+          ConnectionChip(pc, state, onClick = { showSheet = true })
           IconButton(onClick = { showSettings = true }) {
             Icon(Icons.Filled.Settings, contentDescription = "Settings")
           }
@@ -252,6 +258,51 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 
   if (showSheet) {
     ConnectionSheet(pc, state, onDismiss = { showSheet = false }, onChangePc = { showSheet = false; onChangePc() })
+  }
+}
+
+@Composable
+private fun Wordmark() {
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))) {
+      androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.pcremote.app.R.drawable.ic_launcher_background), null)
+      androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.pcremote.app.R.drawable.ic_launcher_foreground), null)
+    }
+    Spacer(Modifier.size(10.dp))
+    Text(
+      "PC REMOTE",
+      fontSize = 15.sp,
+      fontWeight = FontWeight.Bold,
+      fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+      letterSpacing = 2.sp,
+      color = Jn.White,
+    )
+  }
+}
+
+/** Shows progress / result of pairing started by scanning the PC's QR code. */
+@Composable
+private fun QrPairingDialog() {
+  val qr by com.pcremote.app.net.QrPairing.state.collectAsState()
+  val context = LocalContext.current
+  when (val s = qr) {
+    is com.pcremote.app.net.QrState.Pairing -> AlertDialog(
+      onDismissRequest = {},
+      title = { Text("Pairing with ${s.pcName}") },
+      text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+      confirmButton = {},
+    )
+    is com.pcremote.app.net.QrState.Done -> LaunchedEffect(s) {
+      android.widget.Toast.makeText(context, "Paired with ${s.pcName} · encrypted", android.widget.Toast.LENGTH_SHORT).show()
+      com.pcremote.app.net.QrPairing.clear()
+    }
+    is com.pcremote.app.net.QrState.Failed -> AlertDialog(
+      onDismissRequest = { com.pcremote.app.net.QrPairing.clear() },
+      title = { Text("Couldn't pair") },
+      text = { Text(s.message) },
+      confirmButton = { TextButton(onClick = { com.pcremote.app.net.QrPairing.clear() }) { Text("OK") } },
+    )
+    com.pcremote.app.net.QrState.Idle -> {}
   }
 }
 
@@ -317,7 +368,7 @@ private fun ConnectionBanner(pc: SavedPc, state: LinkState, onChangePc: () -> Un
             color = ink,
           )
           FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { app.conn.start(pc.host, pc.token) }, colors = buttons) { Text("Retry now") }
+            TextButton(onClick = { app.conn.start(pc) }, colors = buttons) { Text("Retry now") }
             TextButton(onClick = onChangePc, colors = buttons) { Text("Connect to another PC") }
           }
         }
@@ -373,7 +424,7 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
       )
       Gap(8)
       FlowRow(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { app.conn.start(pc.host, pc.token); onDismiss() }) { Text("Reconnect") }
+        OutlinedButton(onClick = { app.conn.start(pc); onDismiss() }) { Text("Reconnect") }
         Button(onClick = onChangePc) { Text("Connect to another PC") }
       }
     }

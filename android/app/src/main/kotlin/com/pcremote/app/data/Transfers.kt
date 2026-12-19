@@ -9,9 +9,6 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import com.pcremote.app.net.Proto
 import com.pcremote.app.net.Streams
-import com.pcremote.app.net.Streams.u16le
-import com.pcremote.app.net.Streams.u64le
-import java.io.DataInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -60,19 +57,20 @@ object Transfers {
           // Size must be sent first; when the provider doesn't know it, count it once.
           val size = if (knownSize >= 0) knownSize else context.contentResolver.openInputStream(uri)!!.use { it.skip(Long.MAX_VALUE) }
           Streams.open(context, Proto.STREAM_UPLOAD).use { s ->
-            val out = s.getOutputStream().buffered(64 * 1024)
+            // Frame 1: name_len u16, name, size u64. Then encrypted data frames.
             val nameBytes = name.toByteArray(Charsets.UTF_8).take(400).toByteArray()
-            out.u16le(nameBytes.size)
-            out.write(nameBytes)
-            out.u64le(size)
+            s.send(
+              java.nio.ByteBuffer.allocate(2 + nameBytes.size + 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .putShort(nameBytes.size.toShort()).put(nameBytes).putLong(size).array(),
+            )
             var sent = 0L
             var lastShown = 0L
             context.contentResolver.openInputStream(uri)!!.use { input ->
-              val buf = ByteArray(64 * 1024)
+              val buf = ByteArray(256 * 1024)
               while (sent < size) {
                 val n = input.read(buf, 0, minOf(buf.size.toLong(), size - sent).toInt())
                 if (n < 0) break
-                out.write(buf, 0, n)
+                s.send(buf, 0, n)
                 sent += n
                 if (sent - lastShown > 256 * 1024 || sent == size) {
                   lastShown = sent
@@ -80,8 +78,7 @@ object Transfers {
                 }
               }
             }
-            out.flush()
-            if (s.getInputStream().read() != 0) throw java.io.IOException("PC didn't confirm")
+            if (s.recv().firstOrNull()?.toInt() != 0) throw java.io.IOException("PC didn't confirm")
           }
           ok++
         } catch (e: Exception) {
@@ -101,25 +98,24 @@ object Transfers {
     lock.withLock {
       try {
         Streams.open(context, Proto.STREAM_DOWNLOAD).use { s ->
-          val din = DataInputStream(s.getInputStream().buffered(64 * 1024))
-          val count = din.u16le()
+          val count = Streams.le(s.recv()).short.toInt() and 0xFFFF
           repeat(count) {
-            val nameBytes = ByteArray(din.u16le())
-            din.readFully(nameBytes)
+            val head = Streams.le(s.recv())
+            val nameLen = head.short.toInt() and 0xFFFF
+            val nameBytes = ByteArray(nameLen).also { head.get(it) }
             val name = String(nameBytes, Charsets.UTF_8).replace('/', '_').replace('\\', '_').ifBlank { "file" }
-            val size = din.u64le()
+            val size = head.long
             saveDownload(context, name) { out ->
-              val buf = ByteArray(64 * 1024)
-              var left = size
+              var got = 0L
               var lastShown = 0L
-              while (left > 0) {
-                val n = din.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
-                if (n < 0) throw java.io.IOException("connection closed")
-                out.write(buf, 0, n)
-                left -= n
-                if (size - left - lastShown > 256 * 1024) {
-                  lastShown = size - left
-                  _state.value = TransferState.Receiving(name, 1f - left.toFloat() / size)
+              while (got < size) {
+                val chunk = s.recv()
+                if (chunk.isEmpty()) throw java.io.IOException("connection closed")
+                out.write(chunk)
+                got += chunk.size
+                if (got - lastShown > 256 * 1024) {
+                  lastShown = got
+                  _state.value = TransferState.Receiving(name, got.toFloat() / size)
                 }
               }
             }
@@ -135,6 +131,53 @@ object Transfers {
         _state.value = TransferState.Failed(failText(e, "files"))
         0
       }
+    }
+  }
+
+  /** Downloads one file picked in the PC file browser into Downloads/PC Remote. */
+  suspend fun downloadPcFile(context: Context, entry: com.pcremote.app.net.RemoteEntry): Boolean = withContext(Dispatchers.IO) {
+    lock.withLock {
+      try {
+        _state.value = TransferState.Receiving(entry.name, 0f)
+        saveDownload(context, entry.name) { out ->
+          Streams.download(context, entry.path, write = { out.write(it) }) { p ->
+            _state.value = TransferState.Receiving(entry.name, p)
+          }
+        }
+        _state.value = TransferState.Done("Saved ${entry.name} in Downloads/PC Remote")
+        true
+      } catch (e: Exception) {
+        _state.value = TransferState.Failed(
+          if (e is Streams.BrowsingOff) "File browsing is turned off on the PC (tray menu)." else failText(e, entry.name),
+        )
+        false
+      }
+    }
+  }
+
+  /** Takes a full-resolution screenshot of the PC and saves it in the phone's Pictures/PC Remote. */
+  suspend fun screenshot(context: Context): Boolean = withContext(Dispatchers.IO) {
+    try {
+      _state.value = TransferState.Receiving("Screenshot", 0f)
+      val png = Streams.screenshot(context)
+      val name = "PC " + java.text.SimpleDateFormat("yyyy-MM-dd HH.mm.ss", java.util.Locale.US).format(java.util.Date()) + ".png"
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+          put(MediaStore.Images.Media.DISPLAY_NAME, name)
+          put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+          put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PC Remote")
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: throw java.io.IOException("can't save")
+        context.contentResolver.openOutputStream(uri)!!.use { it.write(png) }
+      } else {
+        val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "PC Remote").apply { mkdirs() }
+        File(dir, name).writeBytes(png)
+      }
+      _state.value = TransferState.Done("Screenshot saved in Pictures/PC Remote")
+      true
+    } catch (e: Exception) {
+      _state.value = TransferState.Failed(failText(e, "the screenshot"))
+      false
     }
   }
 

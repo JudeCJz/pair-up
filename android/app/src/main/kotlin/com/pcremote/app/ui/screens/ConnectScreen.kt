@@ -176,7 +176,7 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
         val paired = isSaved(pc)
         Card(
           onClick = {
-            if (paired) onPaired(SavedPc(pc.host, saved!!.name, saved.token)) else pairTarget = pc
+            if (paired) onPaired(SavedPc(pc.host, saved!!.name, saved.token, saved.key)) else pairTarget = pc
           },
           colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
         ) {
@@ -270,7 +270,7 @@ private fun PinDialog(pc: FoundPc, oldToken: Long, onDismiss: () -> Unit, onPair
     error = null
     scope.launch {
       when (val r = Discovery.pair(context, pc.host, pin, phoneName(context), oldToken)) {
-        is PairResult.Ok -> onPaired(SavedPc(pc.host, r.pcName, r.token))
+        is PairResult.Ok -> onPaired(SavedPc(pc.host, r.pcName, r.token, r.key))
         PairResult.WrongPin -> error = "That PIN doesn't match. Click the PC Remote tray icon on the PC to see the right one."
         PairResult.Locked -> error = "Too many wrong tries. Wait one minute, then try again."
         PairResult.NoReply -> error = "The PC didn't answer. Make sure PC Remote is running. If it is, right-click its tray " +
