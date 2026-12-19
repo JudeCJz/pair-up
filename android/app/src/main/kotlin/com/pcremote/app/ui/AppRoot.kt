@@ -1,14 +1,16 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 
 package com.pcremote.app.ui
 
+import android.content.Intent
+import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GridView
@@ -27,6 +28,8 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -43,24 +46,32 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.Button
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.pcremote.app.data.SavedPc
+import com.pcremote.app.net.Discovery
 import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.Proto
 import com.pcremote.app.ui.screens.ConnectScreen
@@ -70,6 +81,7 @@ import com.pcremote.app.ui.screens.KeyboardScreen
 import com.pcremote.app.ui.screens.LayoutsScreen
 import com.pcremote.app.ui.screens.SettingsScreen
 import com.pcremote.app.ui.screens.TouchpadScreen
+import kotlinx.coroutines.delay
 
 enum class Tab(val title: String, val icon: ImageVector) {
   TOUCHPAD("Touchpad", Icons.Filled.Mouse),
@@ -79,12 +91,17 @@ enum class Tab(val title: String, val icon: ImageVector) {
   LAYOUTS("Layouts", Icons.Filled.GridView),
 }
 
+/** Wording shared with the PC tray menu (desktop/src/tray.rs POWER_LABEL). */
+const val POWER_LABEL = "Allow power controls (sleep, sign out, restart, shut down)"
+
 @Composable
 fun AppRoot() {
   val pc by app.prefs.pc.collectAsState()
   val state by app.conn.state.collectAsState()
   val s = settings()
   var choosing by rememberSaveable { mutableStateOf(false) }
+  // Kept here (not in MainScreen) so the selected tab survives a visit to the Connect screen.
+  val tab = rememberSaveable { mutableIntStateOf(Tab.TOUCHPAD.ordinal) }
 
   val view = LocalView.current
   DisposableEffect(s.keepScreenOn, state is LinkState.Online) {
@@ -96,6 +113,7 @@ fun AppRoot() {
     val current = pc
     if (current == null || choosing) {
       ConnectScreen(
+        saved = current,
         onPaired = { saved ->
           app.prefs.savePc(saved)
           app.conn.start(saved.host, saved.token)
@@ -104,14 +122,37 @@ fun AppRoot() {
         onBack = if (current != null) ({ choosing = false }) else null,
       )
     } else {
-      MainScreen(current, onChangePc = { choosing = true })
+      FollowPcAddress(current, state)
+      MainScreen(current, tab, onChangePc = { choosing = true })
+    }
+  }
+}
+
+/**
+ * Routers hand out new IP addresses now and then. While the saved PC is unreachable, look for
+ * it by name on the network and reconnect at its new address with the same token (no PIN).
+ */
+@Composable
+private fun FollowPcAddress(pc: SavedPc, state: LinkState) {
+  val context = LocalContext.current
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  LaunchedEffect(pc, state == LinkState.Lost) {
+    if (state != LinkState.Lost) return@LaunchedEffect
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      Discovery.scan(context) { found ->
+        if (found.name.equals(pc.name, ignoreCase = true) && found.host != pc.host) {
+          val moved = pc.copy(host = found.host)
+          app.prefs.savePc(moved)
+          app.conn.start(moved.host, moved.token)
+        }
+      }
     }
   }
 }
 
 @Composable
-private fun MainScreen(pc: SavedPc, onChangePc: () -> Unit) {
-  var tab by rememberSaveable { mutableIntStateOf(Tab.TOUCHPAD.ordinal) }
+private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () -> Unit) {
+  var tab by tabState
   var lastTab by rememberSaveable { mutableIntStateOf(Tab.TOUCHPAD.ordinal) }
   var showSettings by rememberSaveable { mutableStateOf(false) }
   var showSheet by rememberSaveable { mutableStateOf(false) }
@@ -123,8 +164,8 @@ private fun MainScreen(pc: SavedPc, onChangePc: () -> Unit) {
       title = { Text("Pair this phone again") },
       text = {
         Text(
-          "${pc.name} doesn't recognize this phone any more. This happens when paired phones are " +
-            "forgotten on the PC. Pair again with the PIN from the PC's tray icon.",
+          "${pc.name} doesn't recognize this phone any more. This happens after \"Forget all paired " +
+            "phones\" on the PC. Pair again with the PIN from the PC's tray icon.",
         )
       },
       confirmButton = { Button(onClick = onChangePc) { Text("Pair again") } },
@@ -140,6 +181,9 @@ private fun MainScreen(pc: SavedPc, onChangePc: () -> Unit) {
     GamepadScreen(onExit = { tab = lastTab })
     return
   }
+
+  // Back from any tab goes to Touchpad first instead of closing the app.
+  BackHandler(enabled = tab != Tab.TOUCHPAD.ordinal) { tab = Tab.TOUCHPAD.ordinal }
 
   Scaffold(
     topBar = {
@@ -163,7 +207,7 @@ private fun MainScreen(pc: SavedPc, onChangePc: () -> Unit) {
               tab = t.ordinal
             },
             icon = { Icon(t.icon, contentDescription = null) },
-            label = { Text(t.title, maxLines = 1) },
+            label = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
           )
         }
       }
@@ -188,29 +232,16 @@ private fun MainScreen(pc: SavedPc, onChangePc: () -> Unit) {
   }
 }
 
-fun statusColor(state: LinkState): Color = when (state) {
-  is LinkState.Online -> Brand.Green
-  LinkState.Connecting, LinkState.Idle -> Brand.Amber
-  else -> Brand.Red
-}
-
-fun statusText(state: LinkState): String = when (state) {
-  is LinkState.Online -> "Connected · ${state.rttMs} ms"
-  LinkState.Connecting, LinkState.Idle -> "Connecting…"
-  LinkState.Lost -> "Not reachable"
-  LinkState.Unauthorized -> "Needs pairing"
-}
-
 @Composable
 private fun ConnectionChip(pc: SavedPc, state: LinkState, onClick: () -> Unit) {
   Surface(
     onClick = onClick,
     shape = RoundedCornerShape(50),
     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    modifier = Modifier.padding(end = 4.dp),
+    modifier = Modifier.padding(end = 4.dp).semantics { stateDescription = statusText(state) },
   ) {
     Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-      Box(Modifier.size(10.dp).background(statusColor(state), CircleShape))
+      StatusDot(state)
       Spacer(Modifier.size(8.dp))
       Text(
         pc.name,
@@ -226,33 +257,48 @@ private fun ConnectionChip(pc: SavedPc, state: LinkState, onClick: () -> Unit) {
 /** Explains, in plain words, why controls aren't working right now and what to do. */
 @Composable
 private fun ConnectionBanner(pc: SavedPc, state: LinkState, onChangePc: () -> Unit) {
+  val context = LocalContext.current
+  val onWifi by produceState(true, state) {
+    if (state != LinkState.Lost) return@produceState // only poll while the banner is shown
+    while (true) {
+      value = Discovery.onLocalNetwork(context)
+      delay(2000)
+    }
+  }
   AnimatedVisibility(visible = state == LinkState.Connecting) {
     Column(Modifier.fillMaxWidth()) {
-      LinearProgressIndicator(Modifier.fillMaxWidth())
-      Text(
-        "Connecting to ${pc.name}…",
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-      )
+      LinearProgressIndicator(Modifier.fillMaxWidth(), color = LocalStatusColors.current.busy)
+      Note("Connecting to ${pc.name}…", Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
     }
   }
   AnimatedVisibility(visible = state == LinkState.Lost) {
+    val ink = MaterialTheme.colorScheme.onErrorContainer
+    val buttons = ButtonDefaults.textButtonColors(contentColor = ink)
     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
       Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-        Text(
-          "Can't reach ${pc.name}",
-          style = MaterialTheme.typography.titleSmall,
-          color = MaterialTheme.colorScheme.onErrorContainer,
-        )
-        Text(
-          "Check that the PC is on, PC Remote is running in its tray, and both are on the same Wi-Fi. " +
-            "Retrying automatically.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onErrorContainer,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-          TextButton(onClick = { app.conn.start(pc.host, pc.token) }) { Text("Retry now") }
-          TextButton(onClick = onChangePc) { Text("Choose another PC") }
+        if (!onWifi) {
+          Text("This phone isn't on Wi-Fi", style = MaterialTheme.typography.titleSmall, color = ink)
+          Text(
+            "Connect to the same Wi-Fi as ${pc.name}. If Wi-Fi is on but has no internet, that's fine. " +
+              "PC Remote uses it anyway.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ink,
+          )
+          TextButton(onClick = { context.startActivity(Intent(AndroidSettings.ACTION_WIFI_SETTINGS)) }, colors = buttons) {
+            Text("Wi-Fi settings")
+          }
+        } else {
+          Text("Can't reach ${pc.name}", style = MaterialTheme.typography.titleSmall, color = ink)
+          Text(
+            "Check that the PC is on, PC Remote is running in its tray, and both are on the same Wi-Fi. " +
+              "Looking for it automatically, even if its address changed.",
+            style = MaterialTheme.typography.bodySmall,
+            color = ink,
+          )
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = { app.conn.start(pc.host, pc.token) }, colors = buttons) { Text("Retry now") }
+            TextButton(onClick = onChangePc, colors = buttons) { Text("Connect to another PC") }
+          }
         }
       }
     }
@@ -264,17 +310,22 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
   val caps by app.conn.caps.collectAsState()
   val online = state is LinkState.Online
   ModalBottomSheet(onDismissRequest = onDismiss) {
-    Column(Modifier.padding(horizontal = 24.dp).navigationBarsPadding().padding(bottom = 16.dp)) {
-      Text(pc.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(10.dp).background(statusColor(state), CircleShape))
-        Spacer(Modifier.size(8.dp))
-        Text(statusText(state), style = MaterialTheme.typography.bodyMedium)
+    Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
+      Column(Modifier.padding(horizontal = 24.dp)) {
+        Text(pc.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          StatusDot(state)
+          Spacer(Modifier.size(8.dp))
+          Text(statusText(state), style = MaterialTheme.typography.bodyMedium)
+        }
+        Gap(12)
       }
-      Gap(12)
-      HorizontalDivider()
-      ListItem(headlineContent = { Text("Address") }, supportingContent = { Text(pc.host) })
+      HorizontalDivider(Modifier.padding(horizontal = 24.dp))
+      // ListItem has its own 16dp inset; 8dp more lines it up with the 24dp header.
+      val inset = Modifier.padding(horizontal = 8.dp)
+      ListItem(modifier = inset, headlineContent = { Text("Address") }, supportingContent = { Text(pc.host) })
       ListItem(
+        modifier = inset,
         headlineContent = { Text("Gamepad") },
         supportingContent = {
           Text(
@@ -287,19 +338,20 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
         },
       )
       ListItem(
+        modifier = inset,
         headlineContent = { Text("Power controls") },
         supportingContent = {
           Text(
             when {
               !online -> "Unknown until connected"
               caps and Proto.CAP_POWER != 0 -> "Allowed"
-              else -> "Turned off on the PC (tray menu)"
+              else -> "Turned off on the PC. Tick \"$POWER_LABEL\" in its tray menu."
             },
           )
         },
       )
       Gap(8)
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      FlowRow(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { app.conn.start(pc.host, pc.token); onDismiss() }) { Text("Reconnect") }
         Button(onClick = onChangePc) { Text("Connect to another PC") }
       }
@@ -310,7 +362,3 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
 /** Wraps a screen that has its own back arrow so the system back gesture does the same thing. */
 @Composable
 fun BackTo(onBack: () -> Unit) = BackHandler(onBack = onBack)
-
-@Composable
-fun ClickableRow(onClick: () -> Unit, content: @Composable () -> Unit) =
-  Box(Modifier.fillMaxWidth().clickable(onClick = onClick)) { content() }

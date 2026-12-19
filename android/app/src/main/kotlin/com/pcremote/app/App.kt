@@ -11,11 +11,13 @@ class App : Application() {
     private set
   lateinit var layouts: LayoutStore
     private set
-  val conn = Connection()
+  lateinit var conn: Connection
+    private set
 
   override fun onCreate() {
     super.onCreate()
     instance = this
+    conn = Connection(this)
     prefs = Prefs(this)
     layouts = LayoutStore(this)
   }

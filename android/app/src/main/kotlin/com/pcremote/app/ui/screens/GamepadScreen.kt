@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,11 +29,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FilterNone
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
@@ -39,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -46,38 +57,51 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.PadButton
 import com.pcremote.app.net.PadState
 import com.pcremote.app.net.Proto
 import com.pcremote.app.ui.HoldButton
+import com.pcremote.app.ui.PcRemoteTheme
+import com.pcremote.app.ui.StatusDot
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.rememberHaptic
 import com.pcremote.app.ui.settings
-import com.pcremote.app.ui.statusColor
 import kotlinx.coroutines.delay
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.hypot
 
 /** Live controller state, written by the controls and read by the sender loop. */
@@ -103,21 +127,30 @@ private class Pad {
   }
 }
 
+private val MinTouch = 48.dp
+
 @Composable
 fun GamepadScreen(onExit: () -> Unit) {
+  // Always dark, like a real controller, and so the coloured A/B/X/Y stay readable.
+  PcRemoteTheme(theme = 2) { GamepadContent(onExit) }
+}
+
+@Composable
+private fun GamepadContent(onExit: () -> Unit) {
   val activity = LocalActivity.current
   val view = LocalView.current
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
   val conn = app.conn
   val state by conn.state.collectAsState()
   val caps by conn.caps.collectAsState()
   val pad = remember { Pad() }
   val s = settings()
   pad.tiltOn = s.tiltSteering
-  var dismissedWarning by remember { mutableStateOf(false) }
+  var hideWarning by remember { mutableStateOf(false) }
 
   BackHandler(onBack = onExit)
 
-  // Full screen, landscape, like a real controller. Restored when leaving.
+  // Full screen, landscape. Restored when leaving.
   DisposableEffect(Unit) {
     val old = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -132,55 +165,60 @@ fun GamepadScreen(onExit: () -> Unit) {
   }
 
   // Sends state at most 60 times a second when it changes, and every 200 ms anyway as a
-  // heartbeat (the PC re-centres the pad if it hears nothing for 1 s).
+  // heartbeat (the PC re-centres the pad if it hears nothing for 1 s). Stops in the background.
   LaunchedEffect(Unit) {
-    var last: PadState? = null
-    var lastAt = 0L
-    while (true) {
-      val now = SystemClock.uptimeMillis()
-      val st = pad.snapshot()
-      if (st != last || now - lastAt > 200) {
-        conn.gamepad(st)
-        last = st
-        lastAt = now
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      var last: PadState? = null
+      var lastAt = 0L
+      while (true) {
+        val now = SystemClock.uptimeMillis()
+        val st = pad.snapshot()
+        if (st != last || now - lastAt > 200) {
+          conn.gamepad(st)
+          last = st
+          lastAt = now
+        }
+        delay(16)
       }
-      delay(16)
     }
   }
 
   TiltSensor(enabled = s.tiltSteering) { pad.tilt = it }
 
-  Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
-    Row(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 12.dp)) {
-      // Left side: LT/LB, left stick, D-pad
+  Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Row(
+      Modifier.fillMaxSize()
+        .windowInsetsPadding(WindowInsets.displayCutout)
+        .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+      // Left side: LT/LB, left stick (outer, top), D-pad (inner, bottom)
       Column(Modifier.weight(1f).fillMaxHeight()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Shoulder("LT", Modifier.weight(1f), onDown = { pad.lt = 255 }, onUp = { pad.lt = 0 })
-          Shoulder("LB", Modifier.weight(1f), onDown = { pad.set(PadButton.LB, true) }, onUp = { pad.set(PadButton.LB, false) })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Shoulder("LT", trigger = true, Modifier.weight(1f), onDown = { pad.lt = 255 }, onUp = { pad.lt = 0 })
+          Shoulder("LB", trigger = false, Modifier.weight(1f), onDown = { pad.set(PadButton.LB, true) }, onUp = { pad.set(PadButton.LB, false) })
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)) {
-          val stick = min(maxHeight * 0.66f, maxWidth * 0.55f)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
           Stick(
-            "Left stick", stick, Modifier.align(Alignment.TopStart),
+            "Left stick", min(maxHeight * 0.5f, maxWidth * 0.6f), Modifier.align(Alignment.TopStart),
             onMove = { x, y -> pad.lx = x; pad.ly = y },
             onPress = { pad.set(PadButton.L3, it) },
           )
-          DPad(min(maxHeight * 0.55f, maxWidth * 0.42f), Modifier.align(Alignment.BottomEnd), pad)
+          DPad(max(min(maxHeight * 0.6f, maxWidth * 0.72f), MinTouch * 3), Modifier.align(Alignment.BottomEnd), pad)
         }
       }
 
-      Center(Modifier.width(170.dp).fillMaxHeight(), pad, state, onExit)
+      Center(Modifier.width(176.dp).fillMaxHeight(), pad, state, onExit)
 
-      // Right side: RB/RT, face buttons, right stick
+      // Right side: RB/RT, face buttons (outer, top), right stick (inner, bottom)
       Column(Modifier.weight(1f).fillMaxHeight()) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          Shoulder("RB", Modifier.weight(1f), onDown = { pad.set(PadButton.RB, true) }, onUp = { pad.set(PadButton.RB, false) })
-          Shoulder("RT", Modifier.weight(1f), onDown = { pad.rt = 255 }, onUp = { pad.rt = 0 })
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          Shoulder("RB", trigger = false, Modifier.weight(1f), onDown = { pad.set(PadButton.RB, true) }, onUp = { pad.set(PadButton.RB, false) })
+          Shoulder("RT", trigger = true, Modifier.weight(1f), onDown = { pad.rt = 255 }, onUp = { pad.rt = 0 })
         }
-        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)) {
-          FaceButtons(min(maxHeight * 0.66f, maxWidth * 0.55f), Modifier.align(Alignment.TopEnd), pad)
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
+          FaceButtons(max(min(maxHeight * 0.6f, maxWidth * 0.72f), MinTouch * 3), Modifier.align(Alignment.TopEnd), pad)
           Stick(
-            "Right stick", min(maxHeight * 0.55f, maxWidth * 0.42f), Modifier.align(Alignment.BottomStart),
+            "Right stick", min(maxHeight * 0.5f, maxWidth * 0.6f), Modifier.align(Alignment.BottomStart),
             onMove = { x, y -> pad.rx = x; pad.ry = y },
             onPress = { pad.set(PadButton.R3, it) },
           )
@@ -188,7 +226,7 @@ fun GamepadScreen(onExit: () -> Unit) {
       }
     }
 
-    if (state is LinkState.Online && caps and Proto.CAP_GAMEPAD == 0 && !dismissedWarning) {
+    if (state is LinkState.Online && caps and Proto.CAP_GAMEPAD == 0 && !hideWarning) {
       Card(Modifier.align(Alignment.Center).widthIn(max = 420.dp).padding(16.dp)) {
         Column(Modifier.padding(20.dp)) {
           Text("The PC needs a gamepad driver", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
@@ -201,7 +239,7 @@ fun GamepadScreen(onExit: () -> Unit) {
           Spacer(Modifier.height(16.dp))
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onExit) { Text("Close gamepad") }
-            androidx.compose.material3.TextButton(onClick = { dismissedWarning = true }) { Text("Show anyway") }
+            TextButton(onClick = { hideWarning = true }) { Text("Hide this message") }
           }
         }
       }
@@ -211,17 +249,17 @@ fun GamepadScreen(onExit: () -> Unit) {
 
 @Composable
 private fun Center(modifier: Modifier, pad: Pad, state: LinkState, onExit: () -> Unit) {
-  Column(modifier.padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+  Column(modifier.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
     Surface(onClick = onExit, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-      Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+      Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.Close, null, Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text("Exit", style = MaterialTheme.typography.labelLarge)
+        Text("Exit gamepad", style = MaterialTheme.typography.labelLarge)
       }
     }
     Spacer(Modifier.height(8.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
-      Box(Modifier.size(8.dp).background(statusColor(state), CircleShape))
+      StatusDot(state, 8.dp)
       Spacer(Modifier.width(6.dp))
       Text(
         if (state is LinkState.Online) "Controller connected" else "PC not connected",
@@ -230,10 +268,10 @@ private fun Center(modifier: Modifier, pad: Pad, state: LinkState, onExit: () ->
       )
     }
     Spacer(Modifier.weight(1f))
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-      SmallPadButton("View", PadButton.BACK, pad)
-      SmallPadButton("Xbox", PadButton.GUIDE, pad, size = 52.dp)
-      SmallPadButton("Menu", PadButton.START, pad)
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+      SmallPadButton("View", Icons.Filled.FilterNone, PadButton.BACK, pad, 48.dp)
+      SmallPadButton("Xbox", Icons.Filled.SportsEsports, PadButton.GUIDE, pad, 56.dp)
+      SmallPadButton("Menu", Icons.Filled.Menu, PadButton.START, pad, 48.dp)
     }
     Spacer(Modifier.weight(1f))
     FilterChip(
@@ -246,22 +284,32 @@ private fun Center(modifier: Modifier, pad: Pad, state: LinkState, onExit: () ->
       "Double-tap and hold a stick to click it",
       style = MaterialTheme.typography.labelSmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
-      fontSize = 10.sp,
+      textAlign = TextAlign.Center,
     )
   }
 }
 
 @Composable
-private fun Shoulder(label: String, modifier: Modifier, onDown: () -> Unit, onUp: () -> Unit) {
-  HoldButton(onDown, onUp, modifier.height(48.dp), description = "$label button", shape = RoundedCornerShape(12.dp)) {
-    Text(label, fontWeight = FontWeight.Bold)
+private fun Shoulder(label: String, trigger: Boolean, modifier: Modifier, onDown: () -> Unit, onUp: () -> Unit) {
+  val cs = MaterialTheme.colorScheme
+  HoldButton(
+    onDown, { onUp() }, modifier.height(MinTouch),
+    description = if (trigger) "$label trigger" else "$label bumper",
+    releaseOnExit = false,
+    shape = if (trigger) RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 8.dp, bottomEnd = 8.dp) else RoundedCornerShape(10.dp),
+    color = if (trigger) cs.primaryContainer else cs.surfaceContainerHigh,
+  ) { pressed ->
+    Text(label, fontWeight = FontWeight.Bold, color = if (pressed) cs.onPrimary else if (trigger) cs.onPrimaryContainer else cs.onSurface)
   }
 }
 
 @Composable
-private fun SmallPadButton(label: String, bit: Int, pad: Pad, size: Dp = 44.dp) {
+private fun SmallPadButton(label: String, icon: ImageVector, bit: Int, pad: Pad, size: Dp) {
   Column(horizontalAlignment = Alignment.CenterHorizontally) {
-    HoldButton({ pad.set(bit, true) }, { pad.set(bit, false) }, Modifier.size(size), description = "$label button", shape = CircleShape) {}
+    HoldButton(
+      { pad.set(bit, true) }, { pad.set(bit, false) }, Modifier.size(size),
+      description = "$label button", releaseOnExit = false, shape = CircleShape,
+    ) { Icon(icon, null, Modifier.size(20.dp)) }
     Text(label, style = MaterialTheme.typography.labelSmall)
   }
 }
@@ -270,42 +318,100 @@ private fun SmallPadButton(label: String, bit: Int, pad: Pad, size: Dp = 44.dp) 
 private fun FaceButtons(size: Dp, modifier: Modifier, pad: Pad) {
   val b = size / 3
   Box(modifier.size(size)) {
-    FaceButton("Y", Color(0xFFEAB308), PadButton.Y, pad, Modifier.size(b).align(Alignment.TopCenter))
-    FaceButton("X", Color(0xFF3B82F6), PadButton.X, pad, Modifier.size(b).align(Alignment.CenterStart))
-    FaceButton("B", Color(0xFFEF4444), PadButton.B, pad, Modifier.size(b).align(Alignment.CenterEnd))
-    FaceButton("A", Color(0xFF22C55E), PadButton.A, pad, Modifier.size(b).align(Alignment.BottomCenter))
+    FaceButton("Y", Color(0xFFEAB308), Color(0xFF0B1120), PadButton.Y, pad, Modifier.size(b).align(Alignment.TopCenter))
+    FaceButton("X", Color(0xFF2563EB), Color.White, PadButton.X, pad, Modifier.size(b).align(Alignment.CenterStart))
+    FaceButton("B", Color(0xFFDC2626), Color.White, PadButton.B, pad, Modifier.size(b).align(Alignment.CenterEnd))
+    FaceButton("A", Color(0xFF16A34A), Color.White, PadButton.A, pad, Modifier.size(b).align(Alignment.BottomCenter))
   }
 }
 
 @Composable
-private fun FaceButton(label: String, color: Color, bit: Int, pad: Pad, modifier: Modifier) {
+private fun FaceButton(label: String, color: Color, ink: Color, bit: Int, pad: Pad, modifier: Modifier) {
   HoldButton(
     { pad.set(bit, true) }, { pad.set(bit, false) }, modifier,
     description = "$label button",
+    releaseOnExit = false,
     shape = CircleShape,
-    color = color.copy(alpha = 0.22f),
-    pressedColor = color.copy(alpha = 0.6f),
-  ) {
-    Text(label, color = color, fontWeight = FontWeight.Black, fontSize = 22.sp)
+    color = color.copy(alpha = 0.85f),
+    pressedColor = color,
+  ) { pressed ->
+    Text(label, color = ink, fontWeight = FontWeight.Black, fontSize = if (pressed) 24.sp else 22.sp)
   }
 }
 
+/**
+ * One touch area for the whole D-pad: the direction follows the thumb, so diagonals and
+ * rolling from Up to Right work like a real D-pad.
+ */
 @Composable
 private fun DPad(size: Dp, modifier: Modifier, pad: Pad) {
-  val b = size / 3
-  Box(modifier.size(size)) {
-    listOf(
-      Triple("▲", PadButton.UP, Alignment.TopCenter),
-      Triple("◀", PadButton.LEFT, Alignment.CenterStart),
-      Triple("▶", PadButton.RIGHT, Alignment.CenterEnd),
-      Triple("▼", PadButton.DOWN, Alignment.BottomCenter),
-    ).forEach { (sym, bit, align) ->
-      HoldButton(
-        { pad.set(bit, true) }, { pad.set(bit, false) }, Modifier.size(b).align(align),
-        description = "D-pad " + when (bit) { PadButton.UP -> "up"; PadButton.DOWN -> "down"; PadButton.LEFT -> "left"; else -> "right" },
-        shape = RoundedCornerShape(10.dp),
-      ) { Text(sym, fontSize = 18.sp) }
+  val haptic by rememberUpdatedState(rememberHaptic())
+  var bits by remember { mutableIntStateOf(0) }
+  val all = PadButton.UP or PadButton.DOWN or PadButton.LEFT or PadButton.RIGHT
+  fun apply(new: Int) {
+    if (new != bits) {
+      if (new and bits.inv() != 0) haptic()
+      bits = new
+      pad.buttons = (pad.buttons and all.inv()) or new
     }
+  }
+  val idle = MaterialTheme.colorScheme.surfaceContainerHigh
+  val active = MaterialTheme.colorScheme.primary
+  Box(
+    modifier
+      .size(size)
+      .semantics { contentDescription = "D-pad. Slide your thumb to press directions, including diagonals." }
+      .pointerInput(Unit) {
+        awaitEachGesture {
+          val first = awaitFirstDown(requireUnconsumed = false)
+          fun dir(p: Offset): Int {
+            val c = Offset(this.size.width / 2f, this.size.height / 2f)
+            val d = p - c
+            if (hypot(d.x, d.y) < this.size.width * 0.12f) return 0
+            val deg = Math.toDegrees(atan2(-d.y, d.x).toDouble()).let { if (it < 0) it + 360 else it }
+            val sector = ((deg + 22.5) / 45).toInt() % 8 // 0 = right, counter-clockwise
+            return when (sector) {
+              0 -> PadButton.RIGHT
+              1 -> PadButton.RIGHT or PadButton.UP
+              2 -> PadButton.UP
+              3 -> PadButton.UP or PadButton.LEFT
+              4 -> PadButton.LEFT
+              5 -> PadButton.LEFT or PadButton.DOWN
+              6 -> PadButton.DOWN
+              else -> PadButton.DOWN or PadButton.RIGHT
+            }
+          }
+          try {
+            apply(dir(first.position))
+            while (true) {
+              val e = awaitPointerEvent()
+              val c = e.changes.firstOrNull { it.id == first.id } ?: break
+              if (!c.pressed) break
+              apply(dir(c.position))
+              c.consume()
+            }
+          } finally {
+            apply(0)
+          }
+        }
+      },
+  ) {
+    Canvas(Modifier.fillMaxSize()) {
+      val w = this.size.width
+      val arm = w / 3
+      val r = CornerRadius(10.dp.toPx())
+      fun armColor(bit: Int) = if (bits and bit != 0) active else idle
+      drawRoundRect(armColor(PadButton.UP), Offset(arm, 0f), Size(arm, arm * 1.15f), r)
+      drawRoundRect(armColor(PadButton.DOWN), Offset(arm, w - arm * 1.15f), Size(arm, arm * 1.15f), r)
+      drawRoundRect(armColor(PadButton.LEFT), Offset(0f, arm), Size(arm * 1.15f, arm), r)
+      drawRoundRect(armColor(PadButton.RIGHT), Offset(w - arm * 1.15f, arm), Size(arm * 1.15f, arm), r)
+      drawRect(idle, Offset(arm, arm), Size(arm, arm))
+    }
+    val tint = MaterialTheme.colorScheme.onSurface
+    Icon(Icons.Filled.KeyboardArrowUp, null, Modifier.align(Alignment.TopCenter).padding(top = size / 10), tint = tint)
+    Icon(Icons.Filled.KeyboardArrowDown, null, Modifier.align(Alignment.BottomCenter).padding(bottom = size / 10), tint = tint)
+    Icon(Icons.Filled.KeyboardArrowLeft, null, Modifier.align(Alignment.CenterStart).padding(start = size / 10), tint = tint)
+    Icon(Icons.Filled.KeyboardArrowRight, null, Modifier.align(Alignment.CenterEnd).padding(end = size / 10), tint = tint)
   }
 }
 
@@ -319,48 +425,57 @@ private fun Stick(name: String, size: Dp, modifier: Modifier, onMove: (Float, Fl
   val base = MaterialTheme.colorScheme.surfaceContainerHigh
   val ring = MaterialTheme.colorScheme.outlineVariant
   val knobColor = MaterialTheme.colorScheme.primary
-  var lastUp by remember { mutableStateOf(0L) }
+  var lastTapUp by remember { mutableLongStateOf(0L) }
   var clicked by remember { mutableStateOf(false) }
 
   Canvas(
     modifier
       .size(size)
-      .semantics { contentDescription = "$name. Drag to move." }
+      .semantics { contentDescription = "$name. Drag to move. Double-tap and hold to click it." }
       .pointerInput(Unit) {
-        val radius = this.size.width / 2f
-        val center = Offset(radius, radius)
         awaitEachGesture {
+          val radius = this.size.width / 2f // read per gesture: stays right after a resize
+          val center = Offset(radius, radius)
+          val max = radius * 0.8f
           val down = awaitFirstDown(requireUnconsumed = false)
-          // Double-tap and hold = press the stick (L3/R3).
-          clicked = down.uptimeMillis - lastUp < 280
+          // Double-TAP and hold = press the stick (L3/R3). A thumb that lifts and comes back
+          // after moving the stick doesn't count, so it won't click by accident mid-game.
+          clicked = down.uptimeMillis - lastTapUp < 280
           if (clicked) { press(true); haptic() }
-          var id = down.id
+          var travel = 0f
+          var upAt = down.uptimeMillis
           fun update(pos: Offset) {
             var d = pos - center
             val len = hypot(d.x, d.y)
-            val max = radius * 0.8f
             if (len > max) d = d * (max / len)
             knob = d
             val nx = d.x / max
             val ny = -d.y / max
-            val mag = hypot(nx, ny)
             // Small dead zone so a resting thumb doesn't drift.
-            if (mag < 0.08f) move(0f, 0f) else move(nx, ny)
+            if (hypot(nx, ny) < 0.08f) move(0f, 0f) else move(nx, ny)
           }
-          update(down.position)
-          while (true) {
-            val ev = awaitPointerEvent()
-            val c = ev.changes.firstOrNull { it.id == id } ?: break
-            if (!c.pressed) {
-              lastUp = c.uptimeMillis
-              break
+          try {
+            update(down.position)
+            var lastPos = down.position
+            while (true) {
+              val ev = awaitPointerEvent()
+              val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+              if (!c.pressed) {
+                upAt = c.uptimeMillis
+                break
+              }
+              travel += (c.position - lastPos).getDistance()
+              lastPos = c.position
+              update(c.position)
+              c.consume()
             }
-            update(c.position)
-            c.consume()
+          } finally {
+            knob = Offset.Zero
+            move(0f, 0f)
+            if (clicked) { press(false); clicked = false }
           }
-          knob = Offset.Zero
-          move(0f, 0f)
-          if (clicked) { press(false); clicked = false }
+          val wasTap = upAt - down.uptimeMillis < 200 && travel < 12.dp.toPx()
+          lastTapUp = if (wasTap) upAt else 0L
         }
       },
   ) {
@@ -371,16 +486,16 @@ private fun Stick(name: String, size: Dp, modifier: Modifier, onMove: (Float, Fl
   }
 }
 
-/** Reads the gravity sensor and reports steering from -1 (left) to 1 (right). */
+/** Reads the gravity sensor while the app is visible and reports steering from -1 (left) to 1 (right). */
 @Composable
 private fun TiltSensor(enabled: Boolean, onTilt: (Float) -> Unit) {
   val context = LocalContext.current
   val view = LocalView.current
   val report by rememberUpdatedState(onTilt)
-  DisposableEffect(enabled) {
+  LifecycleStartEffect(enabled) {
     if (!enabled) {
       report(0f)
-      return@DisposableEffect onDispose {}
+      return@LifecycleStartEffect onStopOrDispose {}
     }
     val sm = context.getSystemService(SensorManager::class.java)
     val sensor = sm?.getDefaultSensor(Sensor.TYPE_GRAVITY) ?: sm?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -390,12 +505,12 @@ private fun TiltSensor(enabled: Boolean, onTilt: (Float) -> Unit) {
         val sign = if (view.display?.rotation == ViewSurface.ROTATION_270) -1f else 1f
         val g = (e.values[1] / SensorManager.GRAVITY_EARTH) * sign
         val v = (g * 1.8f).coerceIn(-1f, 1f)
-        report(if (kotlin.math.abs(v) < 0.05f) 0f else v)
+        report(if (abs(v) < 0.05f) 0f else v)
       }
       override fun onAccuracyChanged(s: Sensor?, a: Int) {}
     }
     if (sensor != null) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
-    onDispose {
+    onStopOrDispose {
       sm?.unregisterListener(listener)
       report(0f)
     }

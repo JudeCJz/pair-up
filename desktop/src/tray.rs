@@ -2,7 +2,6 @@
 
 use crate::{config, server, Shared, NOTIFY_DISPLAY_OFF};
 use std::cell::RefCell;
-use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -24,6 +23,11 @@ const ID_POWER: usize = 5;
 const ID_NEW_PIN: usize = 6;
 const ID_FORGET: usize = 7;
 const ID_QUIT: usize = 8;
+const ID_FIREWALL: usize = 9;
+const ID_ADMIN: usize = 10;
+
+/// Same wording is quoted by the phone app; keep them in sync.
+const POWER_LABEL: &str = "Allow power controls (sleep, sign out, restart, shut down)";
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "PCRemote";
@@ -67,21 +71,30 @@ fn message(hwnd: HWND, title: &str, text: &str, flags: u32) -> i32 {
 }
 
 /// Returns false (after telling the user) when another copy is already running.
+/// After "Restart as administrator" the old copy is still closing, so wait for it briefly.
 pub fn single_instance() -> bool {
+    let restarting = std::env::args().any(|a| a == "--after-restart");
     unsafe {
-        CreateMutexW(std::ptr::null(), 1, w("Local\\PCRemoteDesktopCompanion").as_ptr());
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            message(
-                std::ptr::null_mut(),
-                "PC Remote",
-                "PC Remote is already running.\n\nLook for its icon in the system tray, next to the clock. \
-                 You may need to click the ^ arrow to see it.",
-                MB_ICONINFORMATION,
-            );
-            return false;
+        for _ in 0..50 {
+            let h = CreateMutexW(std::ptr::null(), 1, w("Local\\PCRemoteDesktopCompanion").as_ptr());
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                return true;
+            }
+            CloseHandle(h);
+            if !restarting {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        message(
+            std::ptr::null_mut(),
+            "PC Remote",
+            "PC Remote is already running.\n\nLook for its icon in the system tray, next to the clock. \
+             You may need to click the ^ arrow to see it.",
+            MB_ICONINFORMATION,
+        );
     }
-    true
+    false
 }
 
 // ---------- start with Windows ----------
@@ -172,12 +185,115 @@ fn make_icon(size: i32, bg: (u8, u8, u8)) -> HICON {
     }
 }
 
-fn local_ip() -> String {
-    UdpSocket::bind("0.0.0.0:0")
-        .and_then(|s| s.connect("8.8.8.8:80").map(|_| s))
-        .and_then(|s| s.local_addr())
-        .map(|a| a.ip().to_string())
-        .unwrap_or_else(|_| "unknown".into())
+/// Private IPv4 addresses of every connected adapter, e.g. "192.168.1.20 (Wi-Fi)".
+/// Works without internet and with VPNs, unlike asking the OS for its default route.
+fn local_ips() -> Vec<String> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    let mut out = Vec::new();
+    unsafe {
+        let mut size: u32 = 16 * 1024;
+        let mut buf: Vec<u64> = vec![0; (size as usize) / 8];
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+        let mut rc = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut _, &mut size);
+        if rc == ERROR_BUFFER_OVERFLOW {
+            buf = vec![0; (size as usize) / 8 + 1];
+            rc = GetAdaptersAddresses(AF_INET as u32, flags, std::ptr::null(), buf.as_mut_ptr() as *mut _, &mut size);
+        }
+        if rc != 0 {
+            return out;
+        }
+        let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !a.is_null() {
+            let ad = &*a;
+            // 1 = IfOperStatusUp
+            if ad.OperStatus == 1 {
+                let mut name = String::new();
+                if !ad.FriendlyName.is_null() {
+                    let mut n = 0;
+                    while *ad.FriendlyName.add(n) != 0 {
+                        n += 1;
+                    }
+                    name = String::from_utf16_lossy(std::slice::from_raw_parts(ad.FriendlyName, n));
+                }
+                let mut u = ad.FirstUnicastAddress;
+                while !u.is_null() {
+                    let sa = (*u).Address.lpSockaddr as *const SOCKADDR_IN;
+                    if !sa.is_null() {
+                        let ip = std::net::Ipv4Addr::from(u32::from_be((*sa).sin_addr.S_un.S_addr));
+                        if ip.is_private() {
+                            out.push(format!("{ip} ({name})"));
+                        }
+                    }
+                    u = (*u).Next;
+                }
+            }
+            a = ad.Next;
+        }
+    }
+    out
+}
+
+fn is_admin() -> bool {
+    unsafe { IsUserAnAdmin() != 0 }
+}
+
+/// Adds the firewall rule (asks for admin once). Same rule as install.ps1.
+fn fix_firewall(hwnd: HWND) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let script = format!(
+        "Get-NetFirewallRule -DisplayName 'PC Remote' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         New-NetFirewallRule -DisplayName 'PC Remote' -Direction Inbound -Program '{}' -Protocol UDP \
+         -LocalPort 47800 -RemoteAddress LocalSubnet -Profile Any -Action Allow | Out-Null",
+        exe.display().to_string().replace('\'', "''")
+    );
+    let utf16: Vec<u8> = script.encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+    let params = format!("-NoProfile -EncodedCommand {}", base64(&utf16));
+    let ok = unsafe {
+        ShellExecuteW(hwnd, w("runas").as_ptr(), w("powershell.exe").as_ptr(), w(&params).as_ptr(), std::ptr::null(), SW_HIDE)
+            as isize
+    } > 32;
+    if ok {
+        message(
+            hwnd,
+            "PC Remote",
+            "Firewall rule added. The phone can now reach this PC on your local network.",
+            MB_ICONINFORMATION,
+        );
+    }
+}
+
+fn base64(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::with_capacity(data.len() * 4 / 3 + 4);
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        s.push(T[(n >> 18) as usize & 63] as char);
+        s.push(T[(n >> 12) as usize & 63] as char);
+        s.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        s.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    s
+}
+
+/// Relaunches elevated so the phone can also control admin windows (Task Manager, UAC prompts).
+fn restart_as_admin(hwnd: HWND) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let ok = unsafe {
+        ShellExecuteW(
+            hwnd,
+            w("runas").as_ptr(),
+            w(&exe.display().to_string()).as_ptr(),
+            w("--after-restart").as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        ) as isize
+    } > 32;
+    if ok {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
 }
 
 // ---------- tray icon ----------
@@ -258,15 +374,22 @@ fn show_pairing(hwnd: HWND) {
     } else {
         format!("Connected: {}", connected.join(", "))
     };
+    let ips = local_ips();
+    let manual = match ips.len() {
+        0 => "This PC isn't connected to a network right now.".to_string(),
+        1 => format!("Phone can't find this PC? Tap \"Enter PC address manually\" and type: {}", ips[0]),
+        _ => format!("Phone can't find this PC? Tap \"Enter PC address manually\" and type the address of the network the phone is on:\n   {}", ips.join("\n   ")),
+    };
     let text = format!(
         "Pairing PIN:   {spaced}\n\n\
          To connect a phone:\n\
          1.  Connect the phone to the same Wi-Fi as this PC.\n\
          2.  Open PC Remote on the phone and tap \"{pc}\".\n\
          3.  Enter the PIN above. You only need to do this once.\n\n\
-         Phone can't find this PC? Enter this address on the phone: {}\n\n\
-         {status}",
-        local_ip()
+         {manual}\n\n\
+         Still not working? Right-click this tray icon and choose \"Fix firewall…\". If your Wi-Fi is set to \
+         Public, you can also change it to Private: Settings > Network & internet > Wi-Fi > your network.\n\n\
+         {status}"
     );
     message(hwnd, "PC Remote: pair a phone", &text, MB_ICONINFORMATION);
 }
@@ -291,7 +414,7 @@ fn show_menu(hwnd: HWND) {
             AppendMenuW(m, flags, id, w(text).as_ptr());
         };
         let status = if error {
-            "Not working (click \"Pair\" for details)".to_string()
+            "Not working".to_string()
         } else if connected.is_empty() {
             "Waiting for a phone…".to_string()
         } else {
@@ -299,19 +422,25 @@ fn show_menu(hwnd: HWND) {
         };
         add(MF_STRING | MF_GRAYED, ID_STATUS, &status);
         add(MF_SEPARATOR, 0, "");
-        add(MF_STRING, ID_PAIR, &format!("Pair a phone…   (PIN {pin})"));
+        if error {
+            add(MF_STRING, ID_PAIR, "Show problem details…");
+        } else {
+            add(MF_STRING, ID_PAIR, &format!("Pair a phone…   (PIN {pin})"));
+        }
         if gamepad_ok {
             add(MF_STRING | MF_GRAYED, ID_GAMEPAD, "Gamepad: ready");
         } else {
             add(MF_STRING, ID_GAMEPAD, "Gamepad: install driver (ViGEmBus)…");
         }
+        add(MF_STRING, ID_FIREWALL, "Fix firewall…");
+        if is_admin() {
+            add(MF_STRING | MF_GRAYED, ID_ADMIN, "Running as administrator");
+        } else {
+            add(MF_STRING, ID_ADMIN, "Restart as administrator (to control admin windows)");
+        }
         add(MF_SEPARATOR, 0, "");
         add(MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
-        add(
-            MF_STRING | if power { MF_CHECKED } else { 0 },
-            ID_POWER,
-            "Allow phone to sleep / shut down / restart this PC",
-        );
+        add(MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, POWER_LABEL);
         add(MF_STRING, ID_NEW_PIN, "Change PIN");
         add(MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget all paired phones…");
         add(MF_SEPARATOR, 0, "");
@@ -334,12 +463,24 @@ fn on_command(hwnd: HWND, cmd: usize) {
         ID_PAIR => show_pairing(hwnd),
         ID_GAMEPAD => {
             let text = "The gamepad needs the free ViGEmBus driver on this PC.\n\n\
-                        Open the download page now? Install \"ViGEmBus_Setup\", then the gamepad \
-                        works without restarting PC Remote.";
+                        Open the download page now? Under \"Assets\", download the file that starts with \
+                        \"ViGEmBus_\" and ends in \".exe\", then run it. The gamepad starts working \
+                        without restarting PC Remote.";
             if message(hwnd, "PC Remote: gamepad driver", text, MB_YESNO | MB_ICONQUESTION) == IDYES {
                 unsafe {
                     ShellExecuteW(hwnd, w("open").as_ptr(), w(VIGEM_URL).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
                 }
+            }
+        }
+        ID_FIREWALL => fix_firewall(hwnd),
+        ID_ADMIN => {
+            let text = "Windows ignores input from apps that aren't administrators in admin windows: \
+                        Task Manager, \"Do you want to allow changes?\" prompts and some games.\n\n\
+                        Restart PC Remote as administrator now? Windows will ask for permission. \
+                        (It goes back to normal the next time it starts with Windows.)";
+            if message(hwnd, "PC Remote", text, MB_YESNO | MB_ICONQUESTION) == IDYES {
+                restart_as_admin(hwnd);
+                return;
             }
         }
         ID_AUTOSTART => set_autostart(!autostart_enabled()),
@@ -384,7 +525,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TRAY => {
             match lp as u32 {
-                WM_LBUTTONUP => show_pairing(hwnd),
+                // NIN_BALLOONUSERCLICK: clicking the "PC Remote is running" notification.
+                WM_LBUTTONUP | 0x0405 => show_pairing(hwnd),
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 _ => {}
             }
@@ -474,4 +616,18 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
     }
     // Release anything the phone was holding before we exit.
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lists_private_ips() {
+        let ips = super::local_ips();
+        println!("{ips:?}");
+        assert!(!ips.is_empty());
+    }
+    #[test]
+    fn base64_matches() {
+        assert_eq!(super::base64(b"hello"), "aGVsbG8=");
+    }
 }

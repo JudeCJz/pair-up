@@ -2,6 +2,7 @@ package com.pcremote.app.net
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -26,19 +27,34 @@ sealed interface PairResult {
 
 object Discovery {
 
+  /**
+   * The Wi-Fi (or Ethernet) network, even when it isn't Android's default. A router without
+   * internet makes Android route traffic over mobile data, which can never reach the PC.
+   */
+  @Suppress("DEPRECATION")
+  fun localNetwork(context: Context): Network? {
+    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+    fun isLocal(n: Network?) = n != null && cm.getNetworkCapabilities(n)?.let {
+      it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || it.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    } == true
+    val active = cm.activeNetwork
+    if (isLocal(active)) return active
+    return cm.allNetworks.firstOrNull { isLocal(it) }
+  }
+
   /** True when the phone is on Wi-Fi or Ethernet (discovery can't work over mobile data). */
-  fun onLocalNetwork(context: Context): Boolean {
-    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return false
-    val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
-    return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-      caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+  fun onLocalNetwork(context: Context): Boolean = localNetwork(context) != null
+
+  /** Makes [s] use Wi-Fi even if Android would send it over mobile data. */
+  fun bindToLocal(context: Context, s: DatagramSocket) {
+    runCatching { localNetwork(context)?.bindSocket(s) }
   }
 
   /** 255.255.255.255 plus each local subnet's broadcast address (some routers only pass the latter). */
   private fun broadcastTargets(context: Context): List<InetAddress> {
     val out = mutableListOf<InetAddress>(InetAddress.getByName("255.255.255.255"))
     val cm = context.getSystemService(ConnectivityManager::class.java)
-    val props = cm?.getLinkProperties(cm.activeNetwork)
+    val props = cm?.getLinkProperties(localNetwork(context) ?: cm.activeNetwork)
     props?.linkAddresses?.forEach { la ->
       val a = la.address
       if (a is Inet4Address && la.prefixLength in 8..30) {
@@ -54,6 +70,7 @@ object Discovery {
   /** Broadcasts a search and calls [onFound] for every PC that answers, until cancelled. */
   suspend fun scan(context: Context, onFound: (FoundPc) -> Unit) = withContext(Dispatchers.IO) {
     DatagramSocket().use { s ->
+      bindToLocal(context, s)
       s.broadcast = true
       s.soTimeout = 300
       val ask = Proto.open(Proto.DISCOVER).array()
@@ -78,14 +95,20 @@ object Discovery {
     }
   }
 
-  /** Sends the PIN to [host]; tries a few times because UDP can drop a packet. */
-  suspend fun pair(host: String, pin: String, phoneName: String): PairResult = withContext(Dispatchers.IO) {
+  /**
+   * Sends the PIN to [host]; tries a few times because UDP can drop a packet.
+   * [oldToken] is this phone's previous token for that PC (0 if none), so the PC replaces it.
+   */
+  suspend fun pair(context: Context, host: String, pin: String, phoneName: String, oldToken: Long): PairResult =
+    withContext(Dispatchers.IO) {
     runCatching {
       DatagramSocket().use { s ->
+        bindToLocal(context, s)
         s.soTimeout = 700
         val name = phoneName.toByteArray(Charsets.UTF_8).take(60).toByteArray()
-        val bb = Proto.open(Proto.PAIR, 4 + name.size)
+        val bb = Proto.open(Proto.PAIR, 12 + name.size)
         bb.put(pin.padEnd(4, '0').take(4).toByteArray(Charsets.US_ASCII))
+        bb.putLong(oldToken)
         bb.put(name)
         val data = bb.array()
         val addr = InetAddress.getByName(host)

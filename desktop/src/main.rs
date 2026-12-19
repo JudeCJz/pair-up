@@ -56,7 +56,7 @@ fn main() {
         tray::set_autostart(true);
         shared.lock().unwrap().balloons.push((
             "PC Remote is running".into(),
-            "Click this icon to see the pairing PIN. If Windows asks, allow access on private networks.".into(),
+            "Click here to see the pairing PIN. It starts with Windows (change this in its tray menu).".into(),
         ));
     } else if tray::autostart_enabled() {
         tray::set_autostart(true); // keep the path current if the exe moved

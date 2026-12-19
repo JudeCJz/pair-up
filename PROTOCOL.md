@@ -14,7 +14,7 @@ One UDP socket, port **47800**, little-endian. Every packet starts with:
 |---|---|---|
 | `0x01` DISCOVER | phone → broadcast | none |
 | `0x02` DISCOVER_REPLY | PC → phone | PC name (UTF-8) |
-| `0x03` PAIR | phone → PC | 4 ASCII PIN digits, then phone name (UTF-8) |
+| `0x03` PAIR | phone → PC | 4 ASCII PIN digits, previous token u64 (0 if none; that entry is replaced), phone name (UTF-8) |
 | `0x04` PAIR_REPLY | PC → phone | status u8 (0 ok, 1 wrong PIN, 2 locked out 60 s), token u64 (only when ok), PC name |
 
 ## Authenticated packets
@@ -48,4 +48,5 @@ up to 3 times until ACKed; the PC ignores duplicate seqs. Everything else is
 - No packets from a phone for 5 s → every key and mouse button it holds is released and its gamepad is unplugged.
 - No gamepad state for 1 s → the pad returns to neutral (no stuck stick or trigger).
 - 5 wrong PINs → pairing locked for 60 s.
-- Power actions (sleep, shut down, restart, sign out) need "Allow power controls" turned on in the tray menu.
+- Power actions (sleep, sign out, restart, shut down) need "Allow power controls" turned on in the tray menu.
+- Windows blocks injected input on the lock screen and in admin windows unless PC Remote itself runs as administrator (tray menu → "Restart as administrator").

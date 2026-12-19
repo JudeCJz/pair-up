@@ -201,7 +201,12 @@ impl Server {
             return;
         }
         let pin = payload.get(0..4).map(|b| String::from_utf8_lossy(b).to_string()).unwrap_or_default();
-        let name: String = String::from_utf8_lossy(payload.get(4..).unwrap_or(&[]))
+        // Token this phone had before (0 if none): its old entry is replaced on re-pair.
+        let old_token = payload
+            .get(4..12)
+            .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+            .unwrap_or(0);
+        let name: String = String::from_utf8_lossy(payload.get(12..).unwrap_or(&[]))
             .chars()
             .filter(|c| !c.is_control())
             .take(40)
@@ -224,8 +229,11 @@ impl Server {
         }
         self.pin_fails = 0;
         let token = crate::config::random_u64();
-        // Re-pairing the same phone replaces its old entry instead of piling up duplicates.
-        sh.cfg.devices.retain(|d| d.name != name);
+        // Re-pairing the same phone replaces its old entry (matched by token, not name,
+        // so two phones of the same model never unpair each other).
+        if old_token != 0 {
+            sh.cfg.devices.retain(|d| d.token != old_token);
+        }
         sh.cfg.devices.push(crate::config::Device { token, name: name.clone() });
         sh.cfg.save();
         sh.balloons.push((format!("{name} is paired"), "It will reconnect automatically from now on.".into()));

@@ -19,6 +19,9 @@ object VolumeKeys {
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    // Portrait for the remote screens; the gamepad switches to landscape itself.
+    // (In landscape the top and bottom bars would leave almost no room for the keys.)
+    requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
     enableEdgeToEdge()
     setContent {
       val s by App.instance.prefs.settings.collectAsState()

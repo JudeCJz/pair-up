@@ -11,10 +11,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** Short titles are used everywhere this choice appears (editor tabs, list intro). */
 enum class ActionKind(val title: String) {
-  SHORTCUT("Key or shortcut"),
-  TEXT("Type text"),
-  MOUSE("Mouse click"),
+  SHORTCUT("Keys"),
+  TEXT("Text"),
+  MOUSE("Mouse"),
 }
 
 /** One button in a custom layout. */
@@ -33,7 +34,7 @@ data class PadAction(
       if (pressEnter) " + Enter" else ""
     ActionKind.MOUSE -> when (mouseButton) {
       Mouse.RIGHT -> "Right click"; Mouse.MIDDLE -> "Middle click"
-      Mouse.BACK -> "Back button"; Mouse.FORWARD -> "Forward button"; else -> "Left click"
+      Mouse.BACK -> "Mouse back (side button)"; Mouse.FORWARD -> "Mouse forward (side button)"; else -> "Left click"
     }
   }
 
@@ -70,9 +71,19 @@ class LayoutStore(context: Context) {
 
   fun restoreExamples() = commit(_layouts.value + examples())
 
+  private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+  /** Updates the UI at once; the file is written on a background thread (latest wins). */
   private fun commit(list: List<CustomLayout>) {
     _layouts.value = list
-    runCatching { file.writeText(toJson(list)) }
+    val json = toJson(list)
+    writer.execute { runCatching { file.writeText(json) } }
+  }
+
+  /** "My layout N" with the first N not already used. */
+  fun nextName(): String {
+    val used = _layouts.value.map { it.name }.toSet()
+    return generateSequence(1) { it + 1 }.map { "My layout $it" }.first { it !in used }
   }
 
   private fun load(): List<CustomLayout> {
@@ -134,7 +145,7 @@ class LayoutStore(context: Context) {
         buttons = listOf(
           k("Back 5 s", Vk.LEFT), k("Play / Pause", Vk.SPACE), k("Forward 5 s", Vk.RIGHT),
           k("Volume −", Vk.DOWN), k("Mute", Vk.letter('M')), k("Volume +", Vk.UP),
-          k("Fullscreen", Vk.letter('F')), k("Captions", Vk.letter('C')), k("Exit fullscreen", Vk.ESC),
+          k("Fullscreen", Vk.letter('F')), k("Captions", Vk.letter('C')), k("Exit full", Vk.ESC),
         ),
       ),
       CustomLayout(
@@ -143,7 +154,7 @@ class LayoutStore(context: Context) {
         buttons = listOf(
           k("Save", Vk.CTRL, Vk.letter('S')), k("Find file", Vk.CTRL, Vk.letter('P')),
           k("Commands", Vk.CTRL, Vk.SHIFT, Vk.letter('P')),
-          k("Comment line", Vk.CTRL, Vk.SLASH), k("Terminal", Vk.CTRL, Vk.BACKTICK), k("Run / Debug", Vk.f(5)),
+          k("Comment", Vk.CTRL, Vk.SLASH), k("Terminal", Vk.CTRL, Vk.BACKTICK), k("Run / Debug", Vk.f(5)),
           k("Undo", Vk.CTRL, Vk.letter('Z')), k("Redo", Vk.CTRL, Vk.letter('Y')), k("Format", Vk.SHIFT, Vk.ALT, Vk.letter('F')),
         ),
       ),

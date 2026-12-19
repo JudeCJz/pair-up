@@ -1,6 +1,7 @@
 package com.pcremote.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.Icon
@@ -38,6 +40,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.pcremote.app.net.Mouse
 import com.pcremote.app.ui.HoldButton
+import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.rememberHaptic
 import com.pcremote.app.ui.settings
@@ -47,7 +50,7 @@ import kotlin.math.min
 
 @Composable
 fun TouchpadScreen() {
-  Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+  Column(Modifier.fillMaxSize().padding(Ui.ScreenPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
       Pad(Modifier.weight(1f).fillMaxHeight())
       ScrollStrip(Modifier.width(52.dp).fillMaxHeight())
@@ -65,20 +68,21 @@ private fun Pad(modifier: Modifier) {
 
   Box(
     modifier
-      .clip(RoundedCornerShape(20.dp))
+      // Swipes that start near the screen edge move the pointer instead of triggering "Back".
+      .systemGestureExclusion()
+      .clip(RoundedCornerShape(Ui.SurfaceRadius))
       .background(MaterialTheme.colorScheme.surfaceContainerHigh)
       .semantics { contentDescription = "Touchpad. Drag to move the mouse pointer, tap to click." }
       .pointerInput(Unit) {
         val dp = density
+        val slop = viewConfiguration.touchSlop
         awaitEachGesture {
           val first = awaitFirstDown(requireUnconsumed = false)
           val downAt = first.uptimeMillis
-          // Tap, then touch again quickly and hold = drag (like a laptop touchpad).
-          val dragging = s.tapToClick && downAt - lastTapUp < 300
-          if (dragging) {
-            conn.button(Mouse.LEFT, true)
-            haptic()
-          }
+          // Tap, then quickly touch again and move = drag (like a laptop touchpad).
+          // The button goes down only once that second touch really moves with one finger.
+          val wantsDrag = s.tapToClick && downAt - lastTapUp < 300
+          var dragging = false
           var maxFingers = 1
           var travel = 0f
           var remX = 0f
@@ -86,51 +90,63 @@ private fun Pad(modifier: Modifier) {
           var scrollV = 0f
           var scrollH = 0f
           var upAt = downAt
-          while (true) {
-            val ev = awaitPointerEvent()
-            val down = ev.changes.filter { it.pressed }
-            if (down.isEmpty()) {
-              upAt = ev.changes.maxOf { it.uptimeMillis }
-              break
+          var cancelled = false
+          try {
+            while (true) {
+              val ev = awaitPointerEvent()
+              val down = ev.changes.filter { it.pressed }
+              if (down.isEmpty()) {
+                upAt = ev.changes.maxOf { it.uptimeMillis }
+                // A system gesture or palm rejection took the touch: never click for that.
+                cancelled = ev.changes.all { it.isConsumed }
+                break
+              }
+              maxFingers = max(maxFingers, down.size)
+              if (down.size == 1 && maxFingers == 1) {
+                val c = down[0]
+                val d = c.positionChange()
+                travel += d.getDistance()
+                if (wantsDrag && !dragging && travel > slop) {
+                  dragging = true
+                  conn.button(Mouse.LEFT, true)
+                  haptic()
+                }
+                val dt = max(1L, c.uptimeMillis - c.previousUptimeMillis)
+                val speed = d.getDistance() / dp / dt // dp per ms
+                val accel = if (s.acceleration) 0.7f + min(speed, 2.5f) * 0.9f else 1f
+                val gain = 3.5f * s.pointerSpeed * accel / dp
+                remX += d.x * gain
+                remY += d.y * gain
+                val ix = remX.toInt()
+                val iy = remY.toInt()
+                remX -= ix
+                remY -= iy
+                conn.move(ix, iy)
+              } else if (down.size >= 2) {
+                var sum = Offset.Zero
+                down.forEach { sum += it.positionChange() }
+                val avg = sum / down.size.toFloat()
+                travel += avg.getDistance()
+                // Content follows the fingers, like scrolling on the phone itself.
+                val dir = if (s.reverseScroll) -1f else 1f
+                scrollV += avg.y / dp * 4f * s.scrollSpeed * dir
+                scrollH += -avg.x / dp * 4f * s.scrollSpeed * dir
+                val iv = scrollV.toInt()
+                val ih = scrollH.toInt()
+                scrollV -= iv
+                scrollH -= ih
+                if (abs(iv) > 0 || abs(ih) > 0) conn.scroll(iv, ih)
+              }
+              ev.changes.forEach { it.consume() }
             }
-            maxFingers = max(maxFingers, down.size)
-            if (down.size == 1 && maxFingers == 1) {
-              val c = down[0]
-              val d = c.positionChange()
-              travel += d.getDistance()
-              val dt = max(1L, c.uptimeMillis - c.previousUptimeMillis)
-              val speed = d.getDistance() / dp / dt // dp per ms
-              val accel = if (s.acceleration) 0.7f + min(speed, 2.5f) * 0.9f else 1f
-              val gain = 1.6f * s.pointerSpeed * accel / dp * 2.2f
-              remX += d.x * gain
-              remY += d.y * gain
-              val ix = remX.toInt()
-              val iy = remY.toInt()
-              remX -= ix
-              remY -= iy
-              conn.move(ix, iy)
-            } else if (down.size >= 2) {
-              var sum = Offset.Zero
-              down.forEach { sum += it.positionChange() }
-              val avg = sum / down.size.toFloat()
-              travel += avg.getDistance()
-              // Content follows the fingers, like scrolling on the phone itself.
-              val dir = if (s.reverseScroll) -1f else 1f
-              scrollV += avg.y / dp * 4f * s.scrollSpeed * dir
-              scrollH += -avg.x / dp * 4f * s.scrollSpeed * dir
-              val iv = scrollV.toInt()
-              val ih = scrollH.toInt()
-              scrollV -= iv
-              scrollH -= ih
-              if (abs(iv) > 0 || abs(ih) > 0) conn.scroll(iv, ih)
-            }
-            ev.changes.forEach { it.consume() }
+          } finally {
+            // Also runs if the tab changes mid-drag, so the button can't stay held on the PC.
+            if (dragging) conn.button(Mouse.LEFT, false)
           }
           val quick = upAt - downAt < 220 && travel < 14 * dp
           if (dragging) {
-            conn.button(Mouse.LEFT, false)
             lastTapUp = 0
-          } else if (s.tapToClick && quick) {
+          } else if (s.tapToClick && quick && !cancelled) {
             when (maxFingers) {
               1 -> { conn.click(Mouse.LEFT); lastTapUp = upAt }
               2 -> conn.click(Mouse.RIGHT)
@@ -144,12 +160,13 @@ private fun Pad(modifier: Modifier) {
   ) {
     Text(
       if (settings().tapToClick) {
-        "Move: 1 finger  ·  Click: tap  ·  Right-click: 2-finger tap\nScroll: 2 fingers  ·  Drag: tap, then touch and hold"
+        "Tap: click  ·  2-finger tap: right-click  ·  3-finger tap: middle\n" +
+          "2 fingers: scroll  ·  Drag: tap, then quickly touch again and move"
       } else {
         "Move: 1 finger  ·  Scroll: 2 fingers\nTap-to-click is off. Use the buttons below."
       },
       style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
       textAlign = TextAlign.Center,
       modifier = Modifier.padding(14.dp),
     )
@@ -161,10 +178,13 @@ private fun Pad(modifier: Modifier) {
 private fun ScrollStrip(modifier: Modifier) {
   val s by rememberUpdatedState(settings())
   val conn = app.conn
+  val shape = RoundedCornerShape(Ui.SurfaceRadius)
   Box(
     modifier
-      .clip(RoundedCornerShape(20.dp))
+      .systemGestureExclusion()
+      .clip(shape)
       .background(MaterialTheme.colorScheme.surfaceContainer)
+      .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
       .semantics { contentDescription = "Scroll wheel. Drag up or down to scroll." }
       .pointerInput(Unit) {
         var acc = 0f
@@ -190,15 +210,20 @@ private fun ScrollStrip(modifier: Modifier) {
 private fun MouseButtons() {
   val conn = app.conn
   Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-    listOf(Triple("Left", Mouse.LEFT, 3f), Triple("Middle", Mouse.MIDDLE, 1.2f), Triple("Right", Mouse.RIGHT, 3f)).forEach { (name, btn, w) ->
+    listOf(Triple("Left", Mouse.LEFT, 3f), Triple("Middle", Mouse.MIDDLE, 1.4f), Triple("Right", Mouse.RIGHT, 3f)).forEach { (name, btn, w) ->
       HoldButton(
         onDown = { conn.button(btn, true) },
         onUp = { conn.button(btn, false) },
         modifier = Modifier.weight(w).fillMaxHeight(),
         description = "$name mouse button. Hold to drag.",
+        releaseOnExit = false,
         shape = RoundedCornerShape(18.dp),
-      ) {
-        Text(if (btn == Mouse.MIDDLE) "•" else name, style = MaterialTheme.typography.labelLarge)
+      ) { pressed ->
+        Text(
+          name,
+          style = MaterialTheme.typography.labelLarge,
+          color = if (pressed) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        )
       }
     }
   }

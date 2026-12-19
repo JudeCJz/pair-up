@@ -88,7 +88,7 @@ sealed interface LinkState {
  * One UDP socket to the paired PC. All network I/O runs on one background thread
  * (sends) plus one receive thread; the UI just calls the methods below.
  */
-class Connection {
+class Connection(private val context: android.content.Context) {
   private val _state = MutableStateFlow<LinkState>(LinkState.Idle)
   val state: StateFlow<LinkState> = _state.asStateFlow()
 
@@ -115,6 +115,7 @@ class Connection {
       closeNow()
       try {
         val s = DatagramSocket().apply { soTimeout = 1000 }
+        Discovery.bindToLocal(context, s)
         socket = s
         target = InetSocketAddress(InetAddress.getByName(host), Proto.PORT)
         token = pairedToken
@@ -132,9 +133,10 @@ class Connection {
   /** Disconnects; tells the PC so it releases anything held right away. */
   fun stop() {
     io.execute {
-      if (socket != null && _state.value is LinkState.Online) {
+      // Sent even if the link looked lost: the PC may still be holding keys for us.
+      if (socket != null) {
         val bye = packet(Proto.BYE, 0) {}
-        repeat(2) { rawSend(bye) }
+        repeat(3) { rawSend(bye) }
       }
       closeNow()
       _state.value = LinkState.Idle
@@ -213,18 +215,23 @@ class Connection {
     io.execute { if (socket != null) rawSend(packet(type, size, fill)) }
   }
 
-  /** Resent until the PC ACKs it, so a lost "key up" can never leave a key stuck. */
-  private fun sendReliable(type: Int, size: Int = 0, fill: ByteBuffer.() -> Unit = {}) {
+  /**
+   * Resent until the PC ACKs it. Presses give up after ~1 s (a late key press is worse than
+   * none). Releases ([persistent]) keep trying every 200 ms for 5 s, because a lost
+   * "key up" would leave a key stuck; Wi-Fi power-save gaps can last several hundred ms.
+   */
+  private fun sendReliable(type: Int, size: Int = 0, persistent: Boolean = false, fill: ByteBuffer.() -> Unit = {}) {
     io.execute {
       if (socket == null) return@execute
       val data = packet(type, size, fill)
       val id = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN).getInt(12)
       pending[id] = data
       rawSend(data)
-      for (delay in longArrayOf(60, 150, 350)) {
+      val delays = if (persistent) LongArray(25) { 60L + it * 200L } else longArrayOf(60, 150, 350)
+      for (delay in delays) {
         io.schedule({ if (pending.containsKey(id)) rawSend(data) }, delay, TimeUnit.MILLISECONDS)
       }
-      io.schedule({ pending.remove(id) }, 1000, TimeUnit.MILLISECONDS)
+      io.schedule({ pending.remove(id) }, delays.last() + 200, TimeUnit.MILLISECONDS)
     }
   }
 
@@ -241,7 +248,7 @@ class Connection {
   }
 
   fun button(button: Int, down: Boolean) =
-    sendReliable(Proto.BUTTON, 2) { put(button.toByte()); put(if (down) 1 else 0) }
+    sendReliable(Proto.BUTTON, 2, persistent = !down) { put(button.toByte()); put(if (down) 1 else 0) }
 
   /** Press and release in one packet, so the pair can never be split by packet loss. */
   fun click(button: Int) = sendReliable(Proto.BUTTON, 2) { put(button.toByte()); put(2) }
@@ -250,7 +257,7 @@ class Connection {
   fun keyUp(vk: Int) = key(vk, 0)
   fun tap(vk: Int) = key(vk, 2)
   private fun key(vk: Int, action: Int) =
-    sendReliable(Proto.KEY, 3) { putShort(vk.toShort()); put(action.toByte()) }
+    sendReliable(Proto.KEY, 3, persistent = action == 0) { putShort(vk.toShort()); put(action.toByte()) }
 
   /** Presses keys in order and releases them in reverse, e.g. Ctrl+Shift+Esc. */
   fun combo(vks: List<Int>) {
@@ -277,7 +284,7 @@ class Connection {
     putShort(p.lx.toShort()); putShort(p.ly.toShort()); putShort(p.rx.toShort()); putShort(p.ry.toShort())
   }
 
-  fun gamepadOff() = sendReliable(Proto.GAMEPAD_OFF)
+  fun gamepadOff() = sendReliable(Proto.GAMEPAD_OFF, persistent = true)
 
   fun system(action: Int) = sendReliable(Proto.SYSTEM, 1) { put(action.toByte()) }
 

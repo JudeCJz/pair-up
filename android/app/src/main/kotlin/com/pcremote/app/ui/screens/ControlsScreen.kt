@@ -9,9 +9,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -26,7 +25,6 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
@@ -45,7 +43,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -54,16 +54,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.pcremote.app.VolumeKeys
 import com.pcremote.app.data.Vk
@@ -73,10 +76,14 @@ import com.pcremote.app.net.SystemAction
 import com.pcremote.app.ui.Gap
 import com.pcremote.app.ui.KeyButton
 import com.pcremote.app.ui.KeyRow
+import com.pcremote.app.ui.Note
+import com.pcremote.app.ui.POWER_LABEL
 import com.pcremote.app.ui.SectionTitle
+import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.rememberHaptic
 import com.pcremote.app.ui.settings
+import kotlinx.coroutines.delay
 
 @Composable
 fun ControlsScreen() {
@@ -88,8 +95,8 @@ fun ControlsScreen() {
       }
     }
     Column(
-      Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
+      Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(Ui.ScreenPadding),
+      verticalArrangement = Arrangement.spacedBy(Ui.Gap),
     ) {
       when (section) {
         0 -> Media()
@@ -104,19 +111,17 @@ fun ControlsScreen() {
 @Composable
 private fun Media() {
   val conn = app.conn
-  Text(
-    "Controls whatever is playing on the PC: Spotify, YouTube, VLC, Netflix and more.",
-    style = MaterialTheme.typography.bodySmall,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-  )
-  Gap(8)
-  Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+  Note("Controls whatever is playing on the PC: Spotify, YouTube, VLC, Netflix and more.")
+  Gap(4)
+  KeyRow {
     KeyButton("Previous", { conn.tap(Vk.PREV_TRACK) }, Modifier.weight(1f), icon = Icons.Filled.SkipPrevious, height = 84)
-    KeyButton("Play / Pause", { conn.tap(Vk.PLAY_PAUSE) }, Modifier.weight(1.4f), icon = Icons.Filled.PlayArrow, height = 104, emphasized = true)
+    KeyButton("Play / Pause", { conn.tap(Vk.PLAY_PAUSE) }, Modifier.weight(1.4f), icon = Icons.Filled.PlayArrow, height = 84, emphasized = true)
     KeyButton("Next", { conn.tap(Vk.NEXT_TRACK) }, Modifier.weight(1f), icon = Icons.Filled.SkipNext, height = 84)
   }
   KeyRow {
-    KeyButton("Stop", { conn.tap(Vk.STOP) }, Modifier.weight(1f), icon = Icons.Filled.Stop)
+    Spacer(Modifier.weight(1f))
+    KeyButton("Stop", { conn.tap(Vk.STOP) }, Modifier.weight(1.4f), icon = Icons.Filled.Stop)
+    Spacer(Modifier.weight(1f))
   }
   SectionTitle("PC volume")
   KeyRow {
@@ -124,18 +129,14 @@ private fun Media() {
     KeyButton("Mute", { conn.tap(Vk.VOL_MUTE) }, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.VolumeOff, height = 72)
     KeyButton("Louder", { conn.tap(Vk.VOL_UP) }, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.VolumeUp, repeat = true, height = 72)
   }
-  Text(
-    "Hold Quieter or Louder to keep changing the volume.",
-    style = MaterialTheme.typography.bodySmall,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-  )
+  Note("Hold Quieter or Louder to keep changing the volume.")
 }
 
 @Composable
 private fun Slides() {
   val conn = app.conn
   val s = settings()
-  val haptic = rememberHaptic()
+  val haptic by rememberUpdatedState(rememberHaptic())
   // While this tab is open, the phone's volume buttons can change slides.
   DisposableEffect(s.volumeKeysForSlides) {
     VolumeKeys.handler = if (s.volumeKeysForSlides) { dir: Int ->
@@ -144,15 +145,7 @@ private fun Slides() {
     } else null
     onDispose { VolumeKeys.handler = null }
   }
-  Text(
-    "Works with PowerPoint, Google Slides, Keynote in a browser, and PDF viewers.",
-    style = MaterialTheme.typography.bodySmall,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-  )
-  KeyRow {
-    KeyButton("Start", { conn.tap(Vk.f(5)) }, Modifier.weight(1f), icon = Icons.Filled.Slideshow, hint = "from slide 1")
-    KeyButton("Start here", { conn.combo(listOf(Vk.SHIFT, Vk.f(5))) }, Modifier.weight(1f), icon = Icons.Filled.Slideshow, hint = "current slide")
-  }
+  Note("Next and Previous work in PowerPoint, Google Slides, Keynote and PDF viewers.")
   KeyRow {
     KeyButton("Previous", { conn.tap(Vk.LEFT) }, Modifier.weight(1f), icon = Icons.AutoMirrored.Filled.ArrowBack, height = 120)
     KeyButton("Next", { conn.tap(Vk.RIGHT) }, Modifier.weight(1.6f), icon = Icons.AutoMirrored.Filled.ArrowForward, height = 120, emphasized = true)
@@ -161,11 +154,25 @@ private fun Slides() {
     KeyButton("Black screen", { conn.tap(Vk.letter('B')) }, Modifier.weight(1f), icon = Icons.Filled.DarkMode, hint = "press again to return")
     KeyButton("End show", { conn.tap(Vk.ESC) }, Modifier.weight(1f), icon = Icons.Filled.Close)
   }
+  SectionTitle("Start the show")
+  KeyRow {
+    KeyButton("From slide 1", { conn.tap(Vk.f(5)) }, Modifier.weight(1f), icon = Icons.Filled.Slideshow, hint = "PowerPoint · F5")
+    KeyButton("From this slide", { conn.combo(listOf(Vk.SHIFT, Vk.f(5))) }, Modifier.weight(1f), icon = Icons.Filled.Slideshow, hint = "PowerPoint · Shift+F5")
+  }
+  KeyRow {
+    KeyButton("Present", { conn.combo(listOf(Vk.CTRL, Vk.f(5))) }, Modifier.weight(1f), icon = Icons.Filled.Slideshow, hint = "Google Slides · Ctrl+F5")
+  }
   Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
     ListItem(
+      colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+      modifier = Modifier.toggleable(
+        value = s.volumeKeysForSlides,
+        role = Role.Switch,
+        onValueChange = { v -> app.prefs.update { it.copy(volumeKeysForSlides = v) } },
+      ),
       headlineContent = { Text("Use phone volume buttons") },
       supportingContent = { Text("Volume down = next slide, volume up = previous. Only while this tab is open.") },
-      trailingContent = { Switch(checked = s.volumeKeysForSlides, onCheckedChange = { v -> app.prefs.update { it.copy(volumeKeysForSlides = v) } }) },
+      trailingContent = { Switch(checked = s.volumeKeysForSlides, onCheckedChange = null) },
     )
   }
 }
@@ -180,8 +187,8 @@ private fun Browser() {
   }
   KeyRow {
     KeyButton("Home", { conn.tap(Vk.BROWSER_HOME) }, Modifier.weight(1f), icon = Icons.Filled.Home)
-    KeyButton("Address bar", { conn.combo(listOf(Vk.CTRL, Vk.letter('L'))) }, Modifier.weight(1f), icon = Icons.Filled.Search, hint = "Ctrl+L")
-    KeyButton("Full screen", { conn.tap(Vk.f(11)) }, Modifier.weight(1f), icon = Icons.Filled.Fullscreen, hint = "F11")
+    KeyButton("Address bar", { conn.combo(listOf(Vk.CTRL, Vk.letter('L'))) }, Modifier.weight(1f), icon = Icons.Filled.Search)
+    KeyButton("Full screen", { conn.tap(Vk.f(11)) }, Modifier.weight(1f), icon = Icons.Filled.Fullscreen)
   }
   SectionTitle("Tabs")
   KeyRow {
@@ -196,7 +203,7 @@ private fun Browser() {
   SectionTitle("Page")
   KeyRow {
     KeyButton("Zoom out", { conn.combo(listOf(Vk.CTRL, Vk.MINUS)) }, Modifier.weight(1f), icon = Icons.Filled.ZoomOut)
-    KeyButton("Reset zoom", { conn.combo(listOf(Vk.CTRL, '0'.code)) }, Modifier.weight(1f), hint = "Ctrl+0")
+    KeyButton("Zoom 100%", { conn.combo(listOf(Vk.CTRL, '0'.code)) }, Modifier.weight(1f), icon = Icons.Filled.Search)
     KeyButton("Zoom in", { conn.combo(listOf(Vk.CTRL, Vk.PLUS)) }, Modifier.weight(1f), icon = Icons.Filled.ZoomIn)
   }
   KeyRow {
@@ -210,18 +217,25 @@ private data class PowerAction(
   val label: String,
   val icon: ImageVector,
   val action: Int,
-  val needsPermission: Boolean,
+  val hint: String?,
   /** Non-null = ask before doing it. */
   val confirm: String?,
 )
 
-private val powerActions = listOf(
-  PowerAction("Lock", Icons.Filled.Lock, SystemAction.LOCK, false, null),
-  PowerAction("Screen off", Icons.Filled.TvOff, SystemAction.DISPLAY_OFF, false, null),
-  PowerAction("Sleep", Icons.Filled.Bedtime, SystemAction.SLEEP, true, "Put the PC to sleep now?"),
-  PowerAction("Sign out", Icons.AutoMirrored.Filled.Logout, SystemAction.SIGN_OUT, true, "Sign out of Windows now? Unsaved work in open apps may be lost."),
-  PowerAction("Restart", Icons.Filled.RestartAlt, SystemAction.RESTART, true, "Restart the PC? It restarts in 20 seconds, and you can cancel until then."),
-  PowerAction("Shut down", Icons.Filled.PowerSettingsNew, SystemAction.SHUTDOWN, true, "Shut down the PC? It shuts down in 20 seconds, and you can cancel until then."),
+private val quickActions = listOf(
+  PowerAction("Lock", Icons.Filled.Lock, SystemAction.LOCK, "unlock on the PC", null),
+  PowerAction("Screen off", Icons.Filled.TvOff, SystemAction.DISPLAY_OFF, "touchpad wakes it", null),
+)
+
+private val gatedActions = listOf(
+  PowerAction("Sleep", Icons.Filled.Bedtime, SystemAction.SLEEP, null,
+    "Put the PC to sleep now? Wake it with its own keyboard or power button. The phone can't wake it."),
+  PowerAction("Sign out", Icons.AutoMirrored.Filled.Logout, SystemAction.SIGN_OUT, null,
+    "Sign out of Windows now? Unsaved work in open apps may be lost."),
+  PowerAction("Restart", Icons.Filled.RestartAlt, SystemAction.RESTART, "in 20 s",
+    "Restart the PC? It restarts in 20 seconds, and you can cancel until then."),
+  PowerAction("Shut down", Icons.Filled.PowerSettingsNew, SystemAction.SHUTDOWN, "in 20 s",
+    "Shut down the PC? It shuts down in 20 seconds, and you can cancel until then."),
 )
 
 @Composable
@@ -229,63 +243,71 @@ private fun Power() {
   val conn = app.conn
   val caps by conn.caps.collectAsState()
   val state by conn.state.collectAsState()
-  val allowed = caps and Proto.CAP_POWER != 0
+  val online = state is LinkState.Online
+  val allowed = online && caps and Proto.CAP_POWER != 0
   var confirm by remember { mutableStateOf<PowerAction?>(null) }
-  var countdown by remember { mutableStateOf(false) }
+  var secondsLeft by remember { mutableIntStateOf(0) }
 
-  if (state is LinkState.Online && !allowed) {
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
-      Text(
-        "Sleep, sign out, restart and shut down are turned off on this PC. To allow them, right-click the " +
-          "PC Remote tray icon and tick \"Allow phone to sleep / shut down / restart this PC\".",
-        style = MaterialTheme.typography.bodySmall,
-        modifier = Modifier.padding(12.dp),
-      )
+  LaunchedEffect(secondsLeft > 0) {
+    while (secondsLeft > 0) {
+      delay(1000)
+      secondsLeft--
     }
   }
-  powerActions.chunked(2).forEach { row ->
+
+  if (!online) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.medium) {
+      Text("Not connected to the PC.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+    }
+  }
+
+  SectionTitle("Quick")
+  KeyRow {
+    quickActions.forEach { a ->
+      KeyButton(a.label, { conn.system(a.action) }, Modifier.weight(1f), icon = a.icon, hint = a.hint, height = 84, enabled = online)
+    }
+  }
+
+  SectionTitle("Needs permission on the PC")
+  if (online && !allowed) {
+    Note("Turned off on this PC. To allow them, right-click the PC Remote tray icon and tick \"$POWER_LABEL\".")
+  }
+  gatedActions.chunked(2).forEach { row ->
     KeyRow {
       row.forEach { a ->
-        val enabled = !a.needsPermission || allowed
-        KeyButton(
-          a.label,
-          {
-            if (!enabled) return@KeyButton
-            if (a.confirm == null) conn.system(a.action) else confirm = a
-          },
-          Modifier.weight(1f),
-          icon = a.icon,
-          height = 84,
-          enabled = enabled,
-        )
+        KeyButton(a.label, { confirm = a }, Modifier.weight(1f), icon = a.icon, hint = a.hint, height = 84, enabled = allowed)
       }
     }
   }
-  if (countdown) {
-    Gap(8)
-    Button(
-      onClick = { conn.system(SystemAction.CANCEL_SHUTDOWN); countdown = false },
-      colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+
+  Gap(4)
+  if (secondsLeft > 0) {
+    OutlinedButton(
+      onClick = { conn.system(SystemAction.CANCEL_SHUTDOWN); secondsLeft = 0 },
       modifier = Modifier.fillMaxWidth(),
-    ) { Text("Cancel restart / shut down") }
+    ) { Text("Cancel restart / shut down ($secondsLeft s)") }
   } else {
-    TextButton(onClick = { conn.system(SystemAction.CANCEL_SHUTDOWN) }, modifier = Modifier.fillMaxWidth()) {
+    TextButton(onClick = { conn.system(SystemAction.CANCEL_SHUTDOWN) }, enabled = online, modifier = Modifier.fillMaxWidth()) {
       Text("Cancel a pending restart or shut down")
     }
   }
+  Note("The phone can't type on the PC's lock screen or in admin windows unless PC Remote runs as administrator.")
 
   confirm?.let { a ->
     AlertDialog(
       onDismissRequest = { confirm = null },
       icon = { Icon(a.icon, null) },
       title = { Text(a.label) },
-      text = { Text(a.confirm!!) },
+      text = { Text(a.confirm ?: "") },
       confirmButton = {
-        Button(onClick = {
-          conn.system(a.action)
-          countdown = a.action == SystemAction.RESTART || a.action == SystemAction.SHUTDOWN
-          confirm = null
-        }) { Text(a.label) }
+        Button(
+          onClick = {
+            conn.system(a.action)
+            if (a.action == SystemAction.RESTART || a.action == SystemAction.SHUTDOWN) secondsLeft = 20
+            confirm = null
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+        ) { Text(a.label) }
       },
       dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
     )
