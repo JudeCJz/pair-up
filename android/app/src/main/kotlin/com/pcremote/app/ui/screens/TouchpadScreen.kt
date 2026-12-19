@@ -51,7 +51,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.pcremote.app.net.Mouse
+import androidx.compose.material3.Surface
 import com.pcremote.app.ui.HoldButton
+import com.pcremote.app.ui.PowerRow
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
@@ -79,29 +81,32 @@ fun TouchpadScreen() {
   AirMouseSensor(enabled = airMouseOn, state = airMouseState)
 
   Column(Modifier.fillMaxSize().padding(Ui.ScreenPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-      FilterChip(
-        selected = airMouseOn,
-        onClick = { airMouse = !airMouse },
-        enabled = hasGyro,
-        label = { Text(if (hasGyro) "Air mouse" else "Air mouse (no gyroscope)") },
-        leadingIcon = {
-          Icon(
-            Icons.Filled.ScreenRotation,
-            contentDescription = null,
-            modifier = Modifier.size(FilterChipDefaults.IconSize),
-          )
-        },
-      )
-    }
-    if (airMouseOn) {
-      Note("Point the phone like a TV remote. Hold your thumb on the touchpad to move the pointer; lift it to stop.")
-    }
     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
       Pad(Modifier.weight(1f).fillMaxHeight(), airMouseOn = airMouseOn, airMouseState = airMouseState)
-      ScrollStrip(Modifier.width(52.dp).fillMaxHeight())
+      // Side strip: air-mouse toggle on top, scroll wheel below (no separate row needed).
+      Column(Modifier.width(52.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (hasGyro) {
+          val cs = MaterialTheme.colorScheme
+          Surface(
+            onClick = { airMouse = !airMouse },
+            shape = RoundedCornerShape(Ui.KeyRadius),
+            color = if (airMouseOn) cs.primary else cs.surfaceContainer,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+          ) {
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                Icons.Filled.ScreenRotation,
+                if (airMouseOn) "Air mouse on" else "Air mouse off",
+                tint = if (airMouseOn) cs.onPrimary else cs.onSurfaceVariant,
+              )
+            }
+          }
+        }
+        ScrollStrip(Modifier.fillMaxWidth().weight(1f))
+      }
     }
     MouseButtons()
+    PowerRow()
   }
 }
 
@@ -263,21 +268,7 @@ private fun Pad(modifier: Modifier, airMouseOn: Boolean, airMouseState: AirMouse
           }
         }
       },
-    contentAlignment = Alignment.BottomCenter,
-  ) {
-    Text(
-      if (settings().tapToClick) {
-        "Tap: click  ·  2-finger tap: right-click  ·  3-finger tap: middle\n" +
-          "2 fingers: scroll  ·  Drag: tap, then quickly touch again and move"
-      } else {
-        "Move: 1 finger  ·  Scroll: 2 fingers\nTap-to-click is off. Use the buttons below."
-      },
-      style = MaterialTheme.typography.bodySmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-      textAlign = TextAlign.Center,
-      modifier = Modifier.padding(14.dp),
-    )
-  }
+  )
 }
 
 /** Dedicated scroll wheel strip: drag up/down for precise scrolling with one thumb. */
@@ -306,10 +297,7 @@ private fun ScrollStrip(modifier: Modifier) {
       },
     contentAlignment = Alignment.Center,
   ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-      Icon(Icons.Filled.UnfoldMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-      Text("Scroll", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    Icon(Icons.Filled.UnfoldMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
   }
 }
 
@@ -326,11 +314,13 @@ private fun MouseButtons() {
         releaseOnExit = false,
         shape = RoundedCornerShape(18.dp),
       ) { pressed ->
-        Text(
-          name,
-          style = MaterialTheme.typography.labelLarge,
-          color = if (pressed) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-        )
+        // Left and right are self-evident by position; the middle shows a wheel mark.
+        if (btn == Mouse.MIDDLE) {
+          Icon(
+            Icons.Filled.UnfoldMore, null, Modifier.size(18.dp),
+            tint = if (pressed) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+        }
       }
     }
   }

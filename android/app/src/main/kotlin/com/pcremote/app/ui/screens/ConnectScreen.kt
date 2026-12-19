@@ -231,9 +231,9 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
 @Composable
 private fun Steps() {
   val steps = listOf(
-    "Install and run PC Remote on your Windows PC (PCRemote.exe). A blue phone icon appears $TRAY_HINT.",
-    "Connect this phone to the same Wi-Fi as the PC.",
-    "Tap your PC below and enter the 4-digit PIN shown when you click that icon.",
+    "Run PC Remote on your PC.",
+    "Use the same Wi-Fi on both.",
+    "Tap your PC and enter its PIN (click the tray icon to see it).",
   )
   Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
     steps.forEachIndexed { i, s ->
@@ -286,7 +286,7 @@ private fun PinDialog(pc: FoundPc, oldToken: Long, onDismiss: () -> Unit, onPair
     title = { Text("Connect to ${pc.name}") },
     text = {
       Column {
-        Text("Enter the 4-digit PIN. To see it, click the PC Remote icon $TRAY_HINT.")
+        Text("Click the PC Remote tray icon to see the PIN.")
         Gap(16)
         OutlinedTextField(
           value = pin,
@@ -332,7 +332,7 @@ private fun ManualAddressDialog(onDismiss: () -> Unit, onNext: (String) -> Unit)
     title = { Text("Enter PC address") },
     text = {
       Column {
-        Text("Click the PC Remote tray icon on the PC. Its window shows the address, for example 192.168.1.20.")
+        Text("Shown when you click the PC Remote tray icon.")
         Gap(12)
         OutlinedTextField(
           value = host,

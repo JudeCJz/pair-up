@@ -12,6 +12,7 @@ mod proto;
 mod screen;
 mod server;
 mod stream;
+mod touch;
 mod tray;
 
 use std::sync::atomic::{AtomicUsize, Ordering};

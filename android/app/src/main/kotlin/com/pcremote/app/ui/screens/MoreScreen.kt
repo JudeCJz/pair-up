@@ -84,11 +84,11 @@ fun MoreScreen(onGamepad: () -> Unit) {
     Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Ui.ScreenPadding),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    OpenCard(Icons.Filled.SportsEsports, "Gamepad", "Full-screen Xbox controller for PC games", onGamepad)
+    OpenCard(Icons.Filled.SportsEsports, "Gamepad", "Xbox controller", onGamepad)
     SpeakerCard()
     FilesCard()
     ClipboardCard()
-    OpenCard(Icons.Filled.GridView, "My layouts", "Your own pads of shortcut buttons") { showLayouts = true }
+    OpenCard(Icons.Filled.GridView, "My layouts", "Your button pads") { showLayouts = true }
   }
 }
 
@@ -100,7 +100,6 @@ private fun OpenCard(icon: ImageVector, title: String, subtitle: String, onClick
       Spacer(Modifier.size(16.dp))
       Column(Modifier.weight(1f)) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Note(subtitle)
       }
       Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
     }
@@ -116,7 +115,6 @@ private fun FeatureCard(icon: ImageVector, title: String, subtitle: String, trai
         Spacer(Modifier.size(16.dp))
         Column(Modifier.weight(1f)) {
           Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-          Note(subtitle)
         }
         trailing?.invoke()
       }
@@ -139,17 +137,16 @@ private fun SpeakerCard() {
     ) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else SpeakerService.start(context)
   }
   FeatureCard(
-    Icons.Filled.Speaker, "Phone as speaker", "Play the PC's sound on this phone over Wi-Fi",
+    Icons.Filled.Speaker, "Phone as speaker", "PC sound on this phone",
     trailing = { Switch(checked = on, onCheckedChange = ::toggle) },
   ) {
     val line = when (val s = state) {
-      SpeakerState.Off -> "Keeps playing with the screen off. Stop it here or from the notification."
+      SpeakerState.Off -> ""
       SpeakerState.Connecting -> "Connecting…"
-      is SpeakerState.Playing -> "Playing (${s.sampleRate / 1000} kHz). Tip: turn the PC's own speakers down."
+      is SpeakerState.Playing -> "Playing"
       is SpeakerState.Error -> s.message
     }
-    Spacer(Modifier.height(8.dp))
-    Text(line, style = MaterialTheme.typography.bodySmall,
+    if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall,
       color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
   }
 }
@@ -163,11 +160,11 @@ private fun FilesCard() {
     if (uris.isNotEmpty()) scope.launch { Transfers.send(context, uris) }
   }
   val busy = state is TransferState.Sending || state is TransferState.Receiving
-  FeatureCard(Icons.Filled.Folder, "Files", "Phone → PC: saved in the PC's Downloads\\PC Remote") {
+  FeatureCard(Icons.Filled.Folder, "Files", "Phone ↔ PC") {
     Spacer(Modifier.height(12.dp))
     Button(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Send files to the PC") }
     Spacer(Modifier.height(8.dp))
-    Note("Also works from any app: Share → PC Remote. To send from the PC, right-click its tray icon → \"Send a file to the phone…\"; it arrives in this phone's Downloads/PC Remote.")
+
     when (val s = state) {
       is TransferState.Sending -> {
         Spacer(Modifier.height(8.dp))
@@ -198,13 +195,13 @@ private fun ClipboardCard() {
     busy = true
     scope.launch {
       result = runCatching { block() }.getOrElse {
-        if (it is Streams.NotPaired) "Pair with a PC first." else "Couldn't reach the PC. Check it's on and try again."
+        if (it is Streams.NotPaired) "Pair with a PC first." else "Can't reach the PC"
       }
       busy = false
     }
   }
 
-  FeatureCard(Icons.Filled.ContentPaste, "Clipboard", "Copy on one device, paste on the other") {
+  FeatureCard(Icons.Filled.ContentPaste, "Clipboard", "Copy ↔ paste") {
     Spacer(Modifier.height(12.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       OutlinedButton(
@@ -213,10 +210,10 @@ private fun ClipboardCard() {
         onClick = {
           val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
           if (text.isNullOrEmpty()) {
-            result = "Your phone's clipboard is empty. Copy some text first."
+            result = "Phone clipboard is empty"
           } else run {
             withContext(Dispatchers.IO) { Streams.setPcClipboard(context, text) }
-            "Sent. Press Ctrl+V on the PC to paste."
+            "Sent to the PC"
           }
         },
       ) { Text("Phone → PC") }
@@ -226,11 +223,11 @@ private fun ClipboardCard() {
         onClick = {
           run {
             val text = withContext(Dispatchers.IO) { Streams.getPcClipboard(context) }
-            if (text.isEmpty()) "The PC's clipboard has no text." else {
+            if (text.isEmpty()) "PC clipboard is empty" else {
               cm?.setPrimaryClip(ClipData.newPlainText("From PC", text))
               // Android 13+ shows its own "Copied" message.
               if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied from the PC", Toast.LENGTH_SHORT).show()
-              "Copied to this phone: \"${text.take(40)}${if (text.length > 40) "…" else ""}\""
+              "Copied to phone"
             }
           }
         },

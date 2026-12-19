@@ -3,6 +3,10 @@
 package com.pcremote.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -74,13 +78,13 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
     Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
       SectionTitle("Touchpad", inset)
       SliderSetting("Pointer speed", s.pointerSpeed, 0.4f..3f) { v -> set { it.copy(pointerSpeed = v) } }
-      SwitchSetting("Pointer acceleration", "Fast swipes move the pointer further, slow ones stay precise", s.acceleration) { v -> set { it.copy(acceleration = v) } }
+      SwitchSetting("Pointer acceleration", null, s.acceleration) { v -> set { it.copy(acceleration = v) } }
       SliderSetting("Scroll speed", s.scrollSpeed, 0.3f..3f) { v -> set { it.copy(scrollSpeed = v) } }
-      SwitchSetting("Reverse scroll direction", "Off: the page moves with your fingers, as on the phone", s.reverseScroll) { v -> set { it.copy(reverseScroll = v) } }
-      SwitchSetting("Tap to click", "Tap = left click, two-finger tap = right click", s.tapToClick) { v -> set { it.copy(tapToClick = v) } }
+      SwitchSetting("Reverse scroll direction", null, s.reverseScroll) { v -> set { it.copy(reverseScroll = v) } }
+      SwitchSetting("Tap to click", null, s.tapToClick) { v -> set { it.copy(tapToClick = v) } }
 
       SectionTitle("Gamepad", inset)
-      SwitchSetting("Tilt to steer", "Tilt the phone like a steering wheel to move the left stick", s.tiltSteering) { v -> set { it.copy(tiltSteering = v) } }
+      SwitchSetting("Tilt to steer", null, s.tiltSteering) { v -> set { it.copy(tiltSteering = v) } }
 
       SectionTitle("General", inset)
       SwitchSetting("Vibrate on press", null, s.haptics) { v -> set { it.copy(haptics = v) } }
@@ -96,6 +100,9 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         },
       )
 
+      SectionTitle("How to use", inset)
+      Help()
+
       SectionTitle("Paired PC", inset)
       ListItem(headlineContent = { Text(pc.name) }, supportingContent = { Text(pc.host) })
       FlowRow(inset, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -104,10 +111,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
       }
 
       SectionTitle("About", inset)
-      ListItem(
-        headlineContent = { Text("PC Remote ${BuildConfig.VERSION_NAME}") },
-        supportingContent = { Text("No ads, no account, no tracking. Works only on your own Wi-Fi network.") },
-      )
+      ListItem(headlineContent = { Text("PC Remote ${BuildConfig.VERSION_NAME}") })
     }
   }
 
@@ -128,6 +132,70 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
       },
       dismissButton = { TextButton(onClick = { confirmForget = false }) { Text("Cancel") } },
     )
+  }
+}
+
+/** Every section's features and gestures, kept here so the remote screens stay uncluttered. */
+private val helpTopics = listOf(
+  "Touchpad" to listOf(
+    "1 finger: move the pointer",
+    "Tap: left click · 2-finger tap: right click · 3-finger tap: middle click",
+    "2 fingers: scroll",
+    "Drag: tap, then quickly touch again and move",
+    "Side strip: top button = air mouse (point the phone, hold your thumb on the pad); below = scroll wheel",
+    "Bottom: left / middle / right buttons (hold to drag)",
+    "Power row: lock, screen off, sleep, sign out, restart, shut down. The last four need \"Allow power controls\" ticked in the PC's tray menu",
+  ),
+  "Keyboard" to listOf(
+    "Type box: text appears on the PC as you type, corrections included",
+    "Ctrl / Alt / Shift / Win: tap = next key only, double-tap = keep held",
+    "Keys: Esc, Tab, Delete, Backspace, Home, End, Page Up/Down, arrows (hold to repeat)",
+    "F1–F12, and 27 Windows shortcuts (editing, windows, system)",
+  ),
+  "Screen" to listOf(
+    "Shows the PC's main screen live",
+    "Mouse mode: tap = click, hold = right-click, drag = drag, pinch = zoom the picture, 2 fingers = scroll",
+    "Touch mode: your fingers act as a real touchscreen on the PC (pinch, swipe and scroll inside apps)",
+    "Top bar: exit, mouse / touch mode, PC sound on the phone, HD / SD quality, keyboard, fit to screen",
+  ),
+  "Controls" to listOf(
+    "Media: what's playing, play/pause, previous/next, stop, volume slider and buttons",
+    "Slides: previous/next, black screen, end show; start in PowerPoint (from the start or from here) or Google Slides; phone volume keys can turn slides",
+    "Browser: back, forward, reload, home, address bar, full screen, tabs, zoom, page up/down, find",
+  ),
+  "More" to listOf(
+    "Gamepad: Xbox controller. Double-tap and hold a stick to click it; tilt to steer. Needs the free ViGEmBus driver on the PC (tray menu → Gamepad)",
+    "Phone as speaker: the PC's sound plays on this phone, also with the screen off",
+    "Files: send files to the PC's Downloads\\PC Remote, or use Share → PC Remote in any app. From the PC: tray menu → Send a file to the phone",
+    "Clipboard: copy on one device, paste on the other",
+    "My layouts: build your own pads of shortcut, text or mouse buttons",
+  ),
+  "PC tray icon" to listOf(
+    "Click: pairing PIN and the PC's address",
+    "Right-click: send a file, fix firewall, run as administrator (to control admin windows), start with Windows, allow power controls, change PIN, forget phones",
+  ),
+)
+
+@Composable
+private fun Help() {
+  var open by rememberSaveable { mutableStateOf<String?>(null) }
+  helpTopics.forEach { (topic, lines) ->
+    val expanded = open == topic
+    ListItem(
+      headlineContent = { Text(topic) },
+      trailingContent = { Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null) },
+      modifier = Modifier.clickable { open = if (expanded) null else topic },
+    )
+    if (expanded) {
+      Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        lines.forEach { line ->
+          Row {
+            Text("•  ", color = MaterialTheme.colorScheme.primary)
+            Text(line, style = MaterialTheme.typography.bodyMedium)
+          }
+        }
+      }
+    }
   }
 }
 

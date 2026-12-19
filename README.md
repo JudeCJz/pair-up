@@ -10,6 +10,15 @@ No ads, no account, no tracking. Everything stays on your local network.
 | Android app (Kotlin, Jetpack Compose) | `android/` | about 3 MB APK |
 | Windows tray companion (Rust, plain Win32) | `desktop/` | about 0.3 MB exe, about 3 MB RAM, 0% CPU when idle |
 
+## Download
+
+The latest builds are in this repo's [`release/`](release) folder:
+
+- **Phone:** [`release/PCRemote.apk`](release/PCRemote.apk). Open it on the phone (signed in to GitHub), tap the download icon, and install.
+- **PC:** [`release/PCRemote.exe`](release/PCRemote.exe).
+
+The same files are attached to every [GitHub Release](../../releases).
+
 ## Install
 
 **PC:** run `desktop/install.ps1`, or download `PCRemote.exe` from Releases and run it.

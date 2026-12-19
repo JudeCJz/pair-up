@@ -208,10 +208,11 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 
   Scaffold(
     topBar = {
+      // Compact bar: no title (the bottom bar already shows where you are).
       TopAppBar(
-        title = { Text(Tab.entries[tab].title, fontWeight = FontWeight.SemiBold) },
+        expandedHeight = 52.dp,
+        title = { ConnectionChip(pc, state, onClick = { showSheet = true }) },
         actions = {
-          ConnectionChip(pc, state, onClick = { showSheet = true })
           IconButton(onClick = { showSettings = true }) {
             Icon(Icons.Filled.Settings, contentDescription = "Settings")
           }
@@ -229,6 +230,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
             },
             icon = { Icon(t.icon, contentDescription = null) },
             label = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            alwaysShowLabel = false,
           )
         }
       }
@@ -300,8 +302,7 @@ private fun ConnectionBanner(pc: SavedPc, state: LinkState, onChangePc: () -> Un
         if (!onWifi) {
           Text("This phone isn't on Wi-Fi", style = MaterialTheme.typography.titleSmall, color = ink)
           Text(
-            "Connect to the same Wi-Fi as ${pc.name}. If Wi-Fi is on but has no internet, that's fine. " +
-              "PC Remote uses it anyway.",
+            "Use the same Wi-Fi as ${pc.name}.",
             style = MaterialTheme.typography.bodySmall,
             color = ink,
           )
@@ -311,8 +312,7 @@ private fun ConnectionBanner(pc: SavedPc, state: LinkState, onChangePc: () -> Un
         } else {
           Text("Can't reach ${pc.name}", style = MaterialTheme.typography.titleSmall, color = ink)
           Text(
-            "Check that the PC is on, PC Remote is running in its tray, and both are on the same Wi-Fi. " +
-              "Looking for it automatically, even if its address changed.",
+            "Is the PC on with PC Remote running? Retrying…",
             style = MaterialTheme.typography.bodySmall,
             color = ink,
           )

@@ -232,8 +232,7 @@ private fun GamepadContent(onExit: () -> Unit) {
           Text("The PC needs a gamepad driver", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
           Spacer(Modifier.height(8.dp))
           Text(
-            "On the PC, right-click the PC Remote tray icon and choose \"Gamepad: install driver\". " +
-              "Install ViGEmBus. It starts working straight away, with no restart.",
+            "Right-click the PC Remote tray icon → \"Gamepad: install driver\".",
             style = MaterialTheme.typography.bodyMedium,
           )
           Spacer(Modifier.height(16.dp))
@@ -252,20 +251,13 @@ private fun Center(modifier: Modifier, pad: Pad, state: LinkState, onExit: () ->
   Column(modifier.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
     Surface(onClick = onExit, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
       Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.Close, null, Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text("Exit gamepad", style = MaterialTheme.typography.labelLarge)
+        Icon(Icons.Filled.Close, "Exit gamepad", Modifier.size(20.dp))
       }
     }
     Spacer(Modifier.height(8.dp))
     Row(verticalAlignment = Alignment.CenterVertically) {
       StatusDot(state, 8.dp)
-      Spacer(Modifier.width(6.dp))
-      Text(
-        if (state is LinkState.Online) "Controller connected" else "PC not connected",
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
+
     }
     Spacer(Modifier.weight(1f))
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -274,18 +266,19 @@ private fun Center(modifier: Modifier, pad: Pad, state: LinkState, onExit: () ->
       SmallPadButton("Menu", Icons.Filled.Menu, PadButton.START, pad, 48.dp)
     }
     Spacer(Modifier.weight(1f))
-    FilterChip(
-      selected = settings().tiltSteering,
+    val tilt = settings().tiltSteering
+    Surface(
       onClick = { app.prefs.update { it.copy(tiltSteering = !it.tiltSteering) } },
-      label = { Text("Tilt to steer") },
-      leadingIcon = { Icon(Icons.Filled.ScreenRotation, null, Modifier.size(16.dp)) },
-    )
-    Text(
-      "Double-tap and hold a stick to click it",
-      style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-      textAlign = TextAlign.Center,
-    )
+      shape = CircleShape,
+      color = if (tilt) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+      modifier = Modifier.size(48.dp),
+    ) {
+      Box(contentAlignment = Alignment.Center) {
+        Icon(Icons.Filled.ScreenRotation, if (tilt) "Tilt steering on" else "Tilt steering off",
+          tint = if (tilt) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface)
+      }
+    }
+
   }
 }
 
@@ -310,7 +303,6 @@ private fun SmallPadButton(label: String, icon: ImageVector, bit: Int, pad: Pad,
       { pad.set(bit, true) }, { pad.set(bit, false) }, Modifier.size(size),
       description = "$label button", releaseOnExit = false, shape = CircleShape,
     ) { Icon(icon, null, Modifier.size(20.dp)) }
-    Text(label, style = MaterialTheme.typography.labelSmall)
   }
 }
 

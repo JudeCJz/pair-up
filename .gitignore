@@ -10,8 +10,6 @@ android/.idea/
 android/.kotlin/
 *.iml
 
-# Release files are uploaded to GitHub Releases, not committed
-release/
 
 .DS_Store
 Thumbs.db

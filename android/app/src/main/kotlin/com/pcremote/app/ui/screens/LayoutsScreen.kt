@@ -114,7 +114,7 @@ fun LayoutsScreen() {
 private fun LayoutList(layouts: List<CustomLayout>, onOpen: (String) -> Unit, onEdit: (String) -> Unit, onNew: () -> Unit) {
   Box(Modifier.fillMaxSize()) {
     LazyColumn(contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      item { Note("Make your own pads of buttons for any app. Each button presses keys, types text or clicks the mouse.") }
+
       if (layouts.isEmpty()) {
         item {
           Column(Modifier.fillMaxWidth().padding(vertical = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -131,7 +131,7 @@ private fun LayoutList(layouts: List<CustomLayout>, onOpen: (String) -> Unit, on
             headlineContent = { Text(l.name, fontWeight = FontWeight.SemiBold) },
             supportingContent = {
               Text(
-                if (l.buttons.isEmpty()) "Empty. Tap the pencil to add buttons."
+                if (l.buttons.isEmpty()) "Empty"
                 else "${l.buttons.size} buttons · " + l.buttons.take(3).joinToString(", ") { it.label },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -250,7 +250,7 @@ private fun LayoutEditor(layout: CustomLayout, onDone: () -> Unit) {
           }
         }
       }
-      Note("Changes save automatically. Tap a button to change it.", Modifier.padding(vertical = 8.dp))
+      Gap(8)
     }
     LazyVerticalGrid(
       columns = GridCells.Fixed(layout.columns),
@@ -475,7 +475,7 @@ private fun KeyPicker(onDismiss: () -> Unit, onPick: (Int?) -> Unit) {
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
             modifier = Modifier.clickable { onPick(null) },
             headlineContent = { Text("No main key") },
-            supportingContent = { Text("Only the Ctrl / Shift / Alt / Win you ticked") },
+            supportingContent = { Text("Modifiers only") },
           )
         }
         Vk.catalog.forEach { (group, keys) ->

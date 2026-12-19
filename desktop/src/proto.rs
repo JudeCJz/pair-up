@@ -25,6 +25,8 @@ pub const GAMEPAD_OFF: u8 = 0x31;
 pub const SYSTEM: u8 = 0x40;
 /// Absolute pointer position over the streamed screen: x u16, y u16 (0..65535).
 pub const ABS_MOVE: u8 = 0x13;
+/// Fingers down on the streamed screen: n u8, n × (id u8, x u16, y u16). n = 0 lifts all.
+pub const TOUCH: u8 = 0x14;
 /// Phone asks for what's playing + volume; PC answers MEDIA_INFO_REPLY.
 pub const MEDIA_INFO: u8 = 0x50;
 pub const MEDIA_INFO_REPLY: u8 = 0x51;
@@ -50,6 +52,7 @@ pub const CAP_POWER: u8 = 2;
 
 /// Types the phone resends until ACKed (a lost "key up" would leave a key stuck).
 pub fn is_reliable(ty: u8) -> bool {
+    // TOUCH is resent only when it lifts all fingers; the PC applies it in seq order anyway.
     matches!(ty, BYE | BUTTON | KEY | TEXT | COMBO | GAMEPAD_OFF | SYSTEM)
 }
 

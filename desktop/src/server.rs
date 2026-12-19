@@ -28,6 +28,7 @@ struct Session {
     /// its "up" is older than the "up", so it is ignored instead of sticking the key.
     key_seq: HashMap<u16, u32>,
     btn_seq: HashMap<u8, u32>,
+    touch_seq: Option<u32>,
 }
 
 /// Records `seq` for `k` and returns true if it is newer than anything seen for that key.
@@ -71,6 +72,7 @@ struct Server {
     shared: Arc<Mutex<Shared>>,
     sessions: HashMap<u64, Session>,
     pads: Pads,
+    touch: crate::touch::Touch,
     pin_fails: u32,
     locked_until: Option<Instant>,
     pc_name: String,
@@ -99,6 +101,7 @@ pub fn run(shared: Arc<Mutex<Shared>>) {
         shared,
         sessions: HashMap::new(),
         pads: Pads::new(),
+        touch: crate::touch::Touch::new(),
         pin_fails: 0,
         locked_until: None,
         pc_name,
@@ -144,6 +147,7 @@ impl Server {
     }
 
     fn housekeeping(&mut self) {
+        self.touch.watchdog();
         let mut changed = false;
         // Phones that were forgotten from the tray menu lose access right away.
         let revoked = std::mem::take(&mut self.shared.lock().unwrap().revoke_all);
@@ -280,6 +284,7 @@ impl Server {
             pad_last: None,
             key_seq: HashMap::new(),
             btn_seq: HashMap::new(),
+            touch_seq: None,
         });
         s.addr = addr;
         s.last_seen = Instant::now();
@@ -329,6 +334,19 @@ impl Server {
                 if let (Some(dx), Some(dy)) = (r.i16(), r.i16()) {
                     input::mouse_move(dx, dy);
                 }
+            }
+            proto::TOUCH => {
+                let s = self.sessions.get_mut(&token).unwrap();
+                // Fingers must never jump back to an older state (UDP can reorder).
+                if s.touch_seq.is_some_and(|last| (seq.wrapping_sub(last) as i32) <= 0) {
+                    return;
+                }
+                s.touch_seq = Some(seq);
+                let n = r.u8().unwrap_or(0).min(10);
+                let pts: Vec<(u8, u16, u16)> = (0..n)
+                    .filter_map(|_| Some((r.u8()?, r.u16()?, r.u16()?)))
+                    .collect();
+                self.touch.apply(&pts);
             }
             proto::ABS_MOVE => {
                 if let (Some(x), Some(y)) = (r.u16(), r.u16()) {

@@ -1,0 +1,145 @@
+package com.pcremote.app.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Bedtime
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.TvOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.pcremote.app.net.LinkState
+import com.pcremote.app.net.Proto
+import com.pcremote.app.net.SystemAction
+import kotlinx.coroutines.delay
+
+private data class PowerAction(
+  val label: String,
+  val name: String,
+  val icon: ImageVector,
+  val action: Int,
+  /** Needs "Allow power controls" on the PC. */
+  val gated: Boolean,
+  /** Non-null = ask first. */
+  val confirm: String?,
+)
+
+private val actions = listOf(
+  PowerAction("Lock", "Lock", Icons.Filled.Lock, SystemAction.LOCK, false, null),
+  PowerAction("Screen", "Screen off", Icons.Filled.TvOff, SystemAction.DISPLAY_OFF, false, null),
+  PowerAction("Sleep", "Sleep", Icons.Filled.Bedtime, SystemAction.SLEEP, true, "Put the PC to sleep?"),
+  PowerAction("Sign out", "Sign out", Icons.AutoMirrored.Filled.Logout, SystemAction.SIGN_OUT, true, "Sign out of Windows? Unsaved work may be lost."),
+  PowerAction("Restart", "Restart", Icons.Filled.RestartAlt, SystemAction.RESTART, true, "Restart the PC in 20 seconds?"),
+  PowerAction("Off", "Shut down", Icons.Filled.PowerSettingsNew, SystemAction.SHUTDOWN, true, "Shut down the PC in 20 seconds?"),
+)
+
+/** Compact power controls: one row of small icon buttons. */
+@Composable
+fun PowerRow(modifier: Modifier = Modifier) {
+  val conn = app.conn
+  val caps by conn.caps.collectAsState()
+  val state by conn.state.collectAsState()
+  val online = state is LinkState.Online
+  val allowed = caps and Proto.CAP_POWER != 0
+  var confirm by remember { mutableStateOf<PowerAction?>(null) }
+  var notAllowed by remember { mutableStateOf(false) }
+  var secondsLeft by remember { mutableIntStateOf(0) }
+
+  LaunchedEffect(secondsLeft > 0) {
+    while (secondsLeft > 0) {
+      delay(1000)
+      secondsLeft--
+    }
+  }
+
+  Column(modifier) {
+    if (secondsLeft > 0) {
+      OutlinedButton(
+        onClick = { conn.system(SystemAction.CANCEL_SHUTDOWN); secondsLeft = 0 },
+        modifier = Modifier.fillMaxWidth(),
+      ) { Text("Cancel ($secondsLeft s)") }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      actions.forEach { a ->
+        val dim = a.gated && !allowed
+        HoldButton(
+          onDown = {},
+          onUp = { done ->
+            if (!done) return@HoldButton
+            when {
+              dim -> notAllowed = true
+              a.confirm == null -> conn.system(a.action)
+              else -> confirm = a
+            }
+          },
+          modifier = Modifier.weight(1f).height(48.dp),
+          description = a.name,
+          enabled = online,
+          color = MaterialTheme.colorScheme.surfaceContainer,
+        ) { pressed ->
+          val tint = when {
+            !online || dim -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            pressed -> MaterialTheme.colorScheme.onPrimary
+            else -> MaterialTheme.colorScheme.onSurface
+          }
+          Icon(a.icon, null, tint = tint, modifier = Modifier.size(22.dp))
+        }
+      }
+    }
+  }
+
+  confirm?.let { a ->
+    AlertDialog(
+      onDismissRequest = { confirm = null },
+      icon = { Icon(a.icon, null) },
+      title = { Text(a.name) },
+      text = { Text(a.confirm ?: "") },
+      confirmButton = {
+        Button(
+          onClick = {
+            conn.system(a.action)
+            if (a.action == SystemAction.RESTART || a.action == SystemAction.SHUTDOWN) secondsLeft = 20
+            confirm = null
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+        ) { Text(a.name) }
+      },
+      dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+    )
+  }
+  if (notAllowed) {
+    AlertDialog(
+      onDismissRequest = { notAllowed = false },
+      title = { Text("Turned off on the PC") },
+      text = { Text("Right-click the PC Remote tray icon and tick \"Allow power controls\".") },
+      confirmButton = { TextButton(onClick = { notAllowed = false }) { Text("OK") } },
+    )
+  }
+}

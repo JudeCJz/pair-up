@@ -42,6 +42,7 @@ object Proto {
   const val SYSTEM = 0x40
 
   const val ABS_MOVE = 0x13
+  const val TOUCH = 0x14
   const val MEDIA_INFO = 0x50
   const val MEDIA_INFO_REPLY = 0x51
   const val SET_VOLUME = 0x52
@@ -324,6 +325,23 @@ class Connection(private val context: android.content.Context) {
   /** Pointer to a point of the streamed screen, both axes 0..65535. */
   fun moveTo(x: Int, y: Int) = send(Proto.ABS_MOVE, 4) {
     putShort(x.coerceIn(0, 65535).toShort()); putShort(y.coerceIn(0, 65535).toShort())
+  }
+
+  /**
+   * Real touch on the PC: every finger currently down as (id 0..9, x, y), x/y 0..65535.
+   * An empty list lifts all fingers; it is sent three times so a lost packet can't leave
+   * a finger "down" (the PC also lifts everything after 0.6 s of silence).
+   */
+  fun touch(points: List<Triple<Int, Int, Int>>) {
+    val list = points.take(10)
+    repeat(if (list.isEmpty()) 3 else 1) {
+      send(Proto.TOUCH, 1 + list.size * 5) {
+        put(list.size.toByte())
+        list.forEach { (id, x, y) ->
+          put(id.toByte()); putShort(x.coerceIn(0, 65535).toShort()); putShort(y.coerceIn(0, 65535).toShort())
+        }
+      }
+    }
   }
 
   fun requestMediaInfo() = send(Proto.MEDIA_INFO)

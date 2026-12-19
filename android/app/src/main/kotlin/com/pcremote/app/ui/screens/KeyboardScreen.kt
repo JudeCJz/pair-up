@@ -205,7 +205,7 @@ private fun LiveTyping(conn: Connection, mods: Modifiers) {
         TextFieldValue(MARK + keep, TextRange(keep.length + 1))
       }
     },
-    label = { Text("Type here: it appears on the PC instantly") },
+    label = { Text("Type here") },
     singleLine = true,
     trailingIcon = {
       IconButton(onClick = { conn.tap(Vk.BACK) }) {
@@ -250,13 +250,6 @@ private fun ModifierRow(mods: Modifiers) {
         )
       }
     }
-    Note(
-      when {
-        mods.state.values.any { it == Mod.LOCKED } -> "Locked keys stay held until you tap them again."
-        mods.anyActive -> "Applies to the next key. Double-tap to keep it held."
-        else -> "Tap Ctrl, Alt, Shift or Win, then a key, for shortcuts like Ctrl+C."
-      },
-    )
   }
 }
 
@@ -266,7 +259,7 @@ private fun SpecialKeys(press: (Int) -> Unit) {
     KeyButton("Esc", { press(Vk.ESC) }, Modifier.weight(1f))
     KeyButton("Tab", { press(Vk.TAB) }, Modifier.weight(1f))
     KeyButton("Delete", { press(Vk.DELETE) }, Modifier.weight(1f), repeat = true)
-    KeyButton("Backspace", { press(Vk.BACK) }, Modifier.weight(1.4f), icon = Icons.AutoMirrored.Filled.KeyboardBackspace, repeat = true)
+    KeyButton("", { press(Vk.BACK) }, Modifier.weight(1.4f), icon = Icons.AutoMirrored.Filled.KeyboardBackspace, repeat = true, description = "Backspace")
   }
   KeyRow {
     KeyButton("Home", { press(Vk.HOME) }, Modifier.weight(1f))
@@ -288,11 +281,11 @@ private fun SpecialKeys(press: (Int) -> Unit) {
         KeyButton("", { press(Vk.RIGHT) }, Modifier.weight(1f), icon = Icons.Filled.KeyboardArrowRight, repeat = true, description = "Right arrow")
       }
     }
-    KeyButton("Enter", { press(Vk.ENTER) }, Modifier.weight(1.3f), icon = Icons.AutoMirrored.Filled.KeyboardReturn, height = 120, emphasized = true)
+    KeyButton("", { press(Vk.ENTER) }, Modifier.weight(1.3f), icon = Icons.AutoMirrored.Filled.KeyboardReturn, height = 120, emphasized = true, description = "Enter")
   }
   KeyRow {
-    KeyButton("Space", { press(Vk.SPACE) }, Modifier.weight(3f), icon = Icons.Filled.SpaceBar, repeat = true)
-    KeyButton("Menu", { press(Vk.MENU) }, Modifier.weight(1.2f), hint = "right-click menu")
+    KeyButton("", { press(Vk.SPACE) }, Modifier.weight(3f), icon = Icons.Filled.SpaceBar, repeat = true, description = "Space")
+    KeyButton("Menu", { press(Vk.MENU) }, Modifier.weight(1.2f), description = "Menu key (right-click menu)")
   }
   KeyRow {
     KeyButton("Print Screen", { press(Vk.PRTSC) }, Modifier.weight(1f))
@@ -311,7 +304,6 @@ private fun FunctionKeys(press: (Int) -> Unit) {
       }
     }
   }
-  Note("Tip: F5 refreshes, F2 renames, F11 toggles full screen in most apps.")
 }
 
 private data class Shortcut(val label: String, val keys: List<Int>)
@@ -332,7 +324,7 @@ private val shortcutGroups = listOf(
   "System" to listOf(
     sc("Screenshot", Vk.WIN, Vk.SHIFT, Vk.letter('S')), sc("Task Manager", Vk.CTRL, Vk.SHIFT, Vk.ESC),
     sc("File Explorer", Vk.WIN, Vk.letter('E')),
-    sc("Windows Settings", Vk.WIN, Vk.letter('I')), sc("Run", Vk.WIN, Vk.letter('R')), sc("Search", Vk.WIN, Vk.letter('S')),
+    sc("Settings", Vk.WIN, Vk.letter('I')), sc("Run", Vk.WIN, Vk.letter('R')), sc("Search", Vk.WIN, Vk.letter('S')),
     sc("Clipboard", Vk.WIN, Vk.letter('V')), sc("Emoji", Vk.WIN, Vk.PERIOD), sc("Display mode", Vk.WIN, Vk.letter('P')),
   ),
 )
@@ -343,14 +335,11 @@ private fun Shortcuts(conn: Connection) {
     SectionTitle(title)
     list.chunked(3).forEach { row ->
       KeyRow {
-        row.forEach { s -> KeyButton(s.label, { conn.combo(s.keys) }, Modifier.weight(1f), hint = Vk.comboName(s.keys), height = 64) }
+        row.forEach { s ->
+          KeyButton(s.label, { conn.combo(s.keys) }, Modifier.weight(1f), description = "${s.label}, ${Vk.comboName(s.keys)}")
+        }
         repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
       }
     }
   }
-  Gap(4)
-  Note(
-    "Admin windows such as Task Manager and \"Allow changes?\" prompts ignore the phone unless PC Remote runs " +
-      "as administrator: right-click its tray icon, then \"Restart as administrator\".",
-  )
 }

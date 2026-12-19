@@ -36,6 +36,19 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.Hd
+import androidx.compose.material.icons.filled.Sd
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.input.pointer.PointerInputChange
+import android.os.SystemClock
+import com.pcremote.app.SpeakerService
+import com.pcremote.app.SpeakerState
+import kotlinx.coroutines.delay
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -126,7 +139,7 @@ private class ScreenPlayer(
   private fun loop(surface: Surface, half: Boolean) {
     var failures = 0
     while (running) {
-      onStatus(if (failures == 0) "Connecting to the PC screen…" else "Reconnecting…")
+      onStatus(if (failures == 0) "Connecting…" else "Reconnecting…")
       var codec: MediaCodec? = null
       try {
         val s = Streams.open(context, Proto.STREAM_SCREEN)
@@ -188,7 +201,7 @@ private class ScreenPlayer(
       } catch (e: Exception) {
         if (!running) break
         failures++
-        onStatus(if (failures > 3) "Can't reach the PC screen. Is PC Remote running and up to date?" else "Reconnecting…")
+        onStatus(if (failures > 3) "Can't reach the PC" else "Reconnecting…")
         Thread.sleep(min(1000L * failures, 4000L))
       } finally {
         runCatching { codec?.stop() }
@@ -211,6 +224,12 @@ private class ScreenPlayer(
   private fun le16(b: ByteArray, i: Int) = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
 }
 
+/** Current fingers in Touch mode, re-sent as a heartbeat while they rest. */
+private class TouchFeed {
+  @Volatile var points: List<Triple<Int, Int, Int>> = emptyList()
+  @Volatile var at = 0L
+}
+
 @Composable
 fun ScreenViewScreen(onExit: () -> Unit) {
   PcRemoteTheme(theme = 2) { ScreenViewContent(onExit) }
@@ -226,9 +245,16 @@ private fun ScreenViewContent(onExit: () -> Unit) {
 
   var video by remember { mutableStateOf<IntSize?>(null) }
   var cursor by remember { mutableStateOf(Offset(-1f, -1f)) }
-  var status by remember { mutableStateOf<String?>("Connecting to the PC screen…") }
+  var status by remember { mutableStateOf<String?>("Connecting…") }
   var half by rememberSaveable { mutableStateOf(false) }
   var typing by rememberSaveable { mutableStateOf(false) }
+  // Mouse mode: tap = click, drag = drag, pinch zooms the picture.
+  // Touch mode: fingers go to Windows as real multi-touch (pinch/scroll/swipe inside PC apps).
+  var touchMode by rememberSaveable { mutableStateOf(false) }
+  val touchModeNow by rememberUpdatedState(touchMode)
+  var toast by remember { mutableStateOf<String?>(null) }
+  val speaker by SpeakerService.state.collectAsState()
+  val feed = remember { TouchFeed() }
   var scale by remember { mutableFloatStateOf(1f) }
   var pan by remember { mutableStateOf(Offset.Zero) }
   var area by remember { mutableStateOf(IntSize.Zero) }
@@ -273,17 +299,34 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     return floatArrayOf((area.width - w) / 2, (area.height - h) / 2, w, h)
   }
 
-  /** Screen point → PC position (0..65535), undoing zoom and pan. Null if outside the picture. */
-  fun toPc(p: Offset): Pair<Int, Int>? {
+  /** Screen point → PC position (0..65535), undoing zoom and pan. Null if outside the picture (unless [clamp]). */
+  fun toPc(p: Offset, clamp: Boolean = false): Pair<Int, Int>? {
     val r = fitted() ?: return null
     val cx = area.width / 2f
     val cy = area.height / 2f
     val qx = cx + (p.x - cx - pan.x) / scale
     val qy = cy + (p.y - cy - pan.y) / scale
-    val nx = (qx - r[0]) / r[2]
-    val ny = (qy - r[1]) / r[3]
+    var nx = (qx - r[0]) / r[2]
+    var ny = (qy - r[1]) / r[3]
+    if (clamp) { nx = nx.coerceIn(0f, 1f); ny = ny.coerceIn(0f, 1f) }
     if (nx < 0f || ny < 0f || nx > 1f || ny > 1f) return null
     return (nx * 65535).toInt() to (ny * 65535).toInt()
+  }
+
+  // A finger held still sends no events, so repeat the current touch state; the PC lifts
+  // fingers after 0.6 s of silence (safety net), which would otherwise break long-presses.
+  LaunchedEffect(Unit) {
+    while (true) {
+      delay(150)
+      val p = feed.points
+      if (p.isNotEmpty() && SystemClock.uptimeMillis() - feed.at > 150) {
+        conn.touch(p)
+        feed.at = SystemClock.uptimeMillis()
+      }
+    }
+  }
+  LaunchedEffect(toast) {
+    if (toast != null) { delay(1200); toast = null }
   }
 
   fun clampPan(p: Offset): Offset {
@@ -299,6 +342,34 @@ private fun ScreenViewContent(onExit: () -> Unit) {
         val slop = viewConfiguration.touchSlop
         awaitEachGesture {
           val first = awaitFirstDown(requireUnconsumed = false)
+          if (touchModeNow) {
+            // Touch mode: every finger is a real touch point on the PC (ids 0..9).
+            val ids = LinkedHashMap<Long, Int>()
+            fun sendAll(down: List<PointerInputChange>) {
+              ids.keys.retainAll(down.map { it.id.value }.toSet())
+              val pts = down.mapNotNull { c ->
+                val id = ids.getOrPut(c.id.value) { (0..9).firstOrNull { it !in ids.values } ?: return@mapNotNull null }
+                toPc(c.position, clamp = true)?.let { (x, y) -> Triple(id, x, y) }
+              }
+              feed.points = pts
+              feed.at = SystemClock.uptimeMillis()
+              conn.touch(pts)
+            }
+            try {
+              sendAll(listOf(first))
+              while (true) {
+                val ev = awaitPointerEvent()
+                val down = ev.changes.filter { it.pressed }
+                if (down.isEmpty()) break
+                sendAll(down)
+                ev.changes.forEach { it.consume() }
+              }
+            } finally {
+              feed.points = emptyList()
+              conn.touch(emptyList())
+            }
+            return@awaitEachGesture
+          }
           val start = first.position
           val startAt = first.uptimeMillis
           var mode = 0 // 0 undecided, 1 drag (left button held), 2 two-finger, 3 long-pressed
@@ -407,11 +478,29 @@ private fun ScreenViewContent(onExit: () -> Unit) {
       half = half,
       zoomed = scale > 1.02f,
       typing = typing,
+      touchMode = touchMode,
+      soundOn = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting,
       onExit = onExit,
-      onQuality = { half = !half },
+      onQuality = { half = !half; toast = if (half) "Smooth" else "Sharp" },
       onKeyboard = { typing = !typing },
       onResetZoom = { scale = 1f; pan = Offset.Zero },
+      onMode = {
+        touchMode = !touchMode
+        scale = 1f
+        pan = Offset.Zero
+        toast = if (touchMode) "Touch mode" else "Mouse mode"
+      },
+      onSound = {
+        val on = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting
+        if (on) SpeakerService.stop(context) else SpeakerService.start(context)
+        toast = if (on) "Sound off" else "Sound on phone"
+      },
     )
+    toast?.let {
+      Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.7f)) {
+        Text(it, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+      }
+    }
     if (typing) {
       QuickTyping(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.displayCutout))
     }
@@ -450,22 +539,30 @@ private fun Toolbar(
   half: Boolean,
   zoomed: Boolean,
   typing: Boolean,
+  touchMode: Boolean,
+  soundOn: Boolean,
   onExit: () -> Unit,
   onQuality: () -> Unit,
   onKeyboard: () -> Unit,
   onResetZoom: () -> Unit,
+  onMode: () -> Unit,
+  onSound: () -> Unit,
 ) {
+  val on = MaterialTheme.colorScheme.primary
+  val off = MaterialTheme.colorScheme.onSurface
   Surface(modifier, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)) {
-    Row(Modifier.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
       IconButton(onClick = onExit) { Icon(Icons.Filled.Close, "Exit screen view") }
-      FilterChip(
-        selected = !half,
-        onClick = onQuality,
-        label = { Text(if (half) "Smooth" else "Sharp") },
-      )
-      Spacer(Modifier.width(4.dp))
+      IconButton(onClick = onMode) {
+        Icon(if (touchMode) Icons.Filled.TouchApp else Icons.Filled.Mouse, if (touchMode) "Touch mode (tap for mouse mode)" else "Mouse mode (tap for touch mode)")
+      }
+      IconButton(onClick = onSound) {
+        Icon(if (soundOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+          if (soundOn) "PC sound on phone: on" else "PC sound on phone: off", tint = if (soundOn) on else off)
+      }
+      IconButton(onClick = onQuality) { Icon(if (half) Icons.Filled.Sd else Icons.Filled.Hd, if (half) "Smooth quality" else "Sharp quality") }
       IconButton(onClick = onKeyboard) {
-        Icon(Icons.Filled.Keyboard, if (typing) "Hide keyboard" else "Type on the PC", tint = if (typing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+        Icon(Icons.Filled.Keyboard, if (typing) "Hide keyboard" else "Type on the PC", tint = if (typing) on else off)
       }
       if (zoomed) IconButton(onClick = onResetZoom) { Icon(Icons.Filled.ZoomOutMap, "Fit to screen") }
     }
