@@ -120,7 +120,6 @@ object ActionRunner {
         Gallery.savePng(ctx, Gallery.pngName("PC"), Streams.screenshot(ctx))
         "Screenshot saved in ${Gallery.FOLDER}"
       }
-      PcAction.PC_PHOTO -> Transfers.pcPhotoBlocking(ctx).message
       PcAction.LOCK -> power(SystemAction.LOCK, "PC locked")
       PcAction.SCREEN_OFF -> power(SystemAction.DISPLAY_OFF, "Screen off")
       PcAction.SLEEP -> power(SystemAction.SLEEP, "Sleep: sent")

@@ -75,7 +75,7 @@ object WidgetSlots {
 object ActionGroups {
   val GROUPS: List<Pair<String, List<PcAction>>> = listOf(
     "PC" to listOf(
-      PcAction.SCREENSHOT, PcAction.PC_PHOTO, PcAction.LOCK, PcAction.SCREEN_OFF,
+      PcAction.SCREENSHOT, PcAction.LOCK, PcAction.SCREEN_OFF,
       PcAction.WAKE_PC, PcAction.TASK_MANAGER,
     ),
     "Power" to listOf(PcAction.SLEEP, PcAction.RESTART, PcAction.SHUTDOWN, PcAction.CANCEL_SHUTDOWN, PcAction.SIGN_OUT),

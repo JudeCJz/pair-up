@@ -15,7 +15,6 @@ import com.pcremote.app.R
  */
 enum class PcAction(val id: String, val label: String, val icon: Int, val title: String) {
   SCREENSHOT("screenshot", "Screenshot", R.drawable.wic_screenshot, "Screenshot to phone"),
-  PC_PHOTO("pc_photo", "Camera", R.drawable.wic_camera, "PC camera photo"),
   LOCK("lock", "Lock", R.drawable.wic_lock, "Lock the PC"),
   SCREEN_OFF("screen_off", "Screen off", R.drawable.wic_screen, "Turn the PC screen off"),
   SLEEP("sleep", "Sleep", R.drawable.wic_sleep, "Sleep"),

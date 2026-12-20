@@ -705,7 +705,6 @@ fn show_menu(hwnd: HWND) {
         add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
         add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, "Allow power controls");
         add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow file browsing");
-        add(sub, MF_STRING | if camera { MF_CHECKED } else { 0 }, ID_CAMERA, "Allow camera photos");
         add(sub, MF_SEPARATOR, 0, "");
         add(sub, MF_STRING, ID_NEW_PIN, "Change PIN");
         add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget paired phones…");
@@ -750,11 +749,6 @@ fn on_command(hwnd: HWND, cmd: usize) {
         ID_FILES_ALLOWED => {
             let mut s = sh.lock().unwrap();
             s.cfg.files_allowed = !s.cfg.files_allowed;
-            s.cfg.save();
-        }
-        ID_CAMERA => {
-            let mut s = sh.lock().unwrap();
-            s.cfg.camera_allowed = !s.cfg.camera_allowed;
             s.cfg.save();
         }
         ID_OPEN_RECEIVED => open_received(),

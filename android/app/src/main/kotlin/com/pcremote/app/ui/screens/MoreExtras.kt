@@ -57,7 +57,6 @@ import kotlin.math.roundToInt
 @Composable
 fun V14aMoreEntries() {
   ExtraOpenCard(Icons.AutoMirrored.Filled.PlaylistPlay, "Macros", "") { MoreNav.macros = true }
-  PcPhotoCard()
 }
 
 @Composable
@@ -76,75 +75,3 @@ private fun ExtraOpenCard(icon: ImageVector, title: String, subtitle: String, on
     }
   }
 }
-
-/** Laptop camera photo: saved to the phone's Pictures/PC Remote (and on the PC). */
-@Composable
-private fun PcPhotoCard() {
-  val context = LocalContext.current
-  val scope = rememberCoroutineScope()
-  val state by app.conn.state.collectAsState()
-  val caps by app.conn.caps.collectAsState()
-  var busy by remember { mutableStateOf(false) }
-  var result by remember { mutableStateOf<String?>(null) }
-  var failed by remember { mutableStateOf(false) }
-  var preview by remember { mutableStateOf<ImageBitmap?>(null) }
-  val turnedOff = state is LinkState.Online && caps and Proto.CAP_CAMERA == 0
-
-  NeuCard(modifier = Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.PhotoCamera, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-        Spacer(Modifier.size(16.dp))
-        Column(Modifier.weight(1f)) {
-          Text("PC camera photo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        }
-      }
-      if (turnedOff) {
-        Spacer(Modifier.height(8.dp))
-        Note("Turned off on the PC. Tick \"Allow camera photos\" in its tray menu.")
-      }
-      Spacer(Modifier.height(12.dp))
-      Button(
-        enabled = !busy,
-        modifier = Modifier.fillMaxWidth(),
-        onClick = {
-          busy = true
-          result = null
-          scope.launch {
-            val r = Transfers.pcPhoto(context)
-            // Small preview only: decode at a fraction of the size to stay light on memory.
-            preview = r.png?.let { png -> withContext(Dispatchers.Default) { thumbnail(png) } }
-            result = r.message
-            failed = r.png == null
-            busy = false
-          }
-        },
-      ) { Text(if (busy) "Taking photo…" else "Take photo") }
-      if (busy) {
-        Spacer(Modifier.height(8.dp))
-        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-      }
-      preview?.let {
-        Spacer(Modifier.height(12.dp))
-        Image(
-          it, "Last PC camera photo",
-          contentScale = ContentScale.Fit,
-          modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp).clip(RoundedCornerShape(12.dp)),
-        )
-      }
-      result?.let {
-        Spacer(Modifier.height(8.dp))
-        Text(it, style = MaterialTheme.typography.bodySmall,
-          color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-      }
-    }
-  }
-}
-
-private fun thumbnail(png: ByteArray): ImageBitmap? = runCatching {
-  val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-  BitmapFactory.decodeByteArray(png, 0, png.size, bounds)
-  var sample = 1
-  while (bounds.outWidth / (sample * 2) >= 640) sample *= 2
-  BitmapFactory.decodeByteArray(png, 0, png.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
-}.getOrNull()
