@@ -46,10 +46,6 @@ pub const SET_VOLUME: u8 = 0x52;
 /// PC status (CPU, RAM, battery, GPU) for the stats card and widget.
 pub const STATS: u8 = 0x53;
 pub const STATS_REPLY: u8 = 0x54;
-/// v1.4: phone sends the lock-screen PIN/password (UTF-8); PC answers UNLOCK_REPLY status u8
-/// (0 typed, 1 not locked, 2 helper not set up, 3 failed). Deduped by seq, not in is_reliable.
-pub const UNLOCK: u8 = 0x41;
-pub const UNLOCK_REPLY: u8 = 0x42;
 
 pub const CAP_GAMEPAD: u8 = 1;
 pub const CAP_POWER: u8 = 2;
@@ -57,10 +53,6 @@ pub const CAP_FILES_WAITING: u8 = 4;
 pub const CAP_FILE_BROWSE: u8 = 8;
 pub const CAP_CAMERA: u8 = 16;
 pub const CAP_TASKS: u8 = 32;
-pub const CAP_UNLOCK: u8 = 64;
-/// v1.4.1: answered by the sign-in screen receiver (PC just started, nobody signed in yet).
-/// Only the touchpad, mouse buttons, scroll, keyboard, Unlock and power actions work.
-pub const CAP_SIGNIN: u8 = 128;
 
 // TCP streams (same port). Hello: "PR" 2 kind id u64 | seal(aad = those 12 bytes, "hello").
 // Then every message both ways is one frame: len u32 | seal(aad = [direction, kind], data).

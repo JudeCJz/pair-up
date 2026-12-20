@@ -81,7 +81,6 @@ class Prefs(context: Context) {
     // (new token) relearns the MAC from its first PONG; forgetting the PC drops the secret.
     val old = _pc.value
     if (pc == null || old == null || pc.token != old.token) savePcMac(null)
-    if (pc == null) sp.edit().remove("unlockSecret").remove("unlockFor").apply()
     // /v1.4 A
     _pc.value = pc
     sp.edit().apply {
@@ -109,11 +108,6 @@ class Prefs(context: Context) {
   val appLock: StateFlow<Boolean> = _appLock.asStateFlow()
   fun setAppLock(on: Boolean) { _appLock.value = on; sp.edit().putBoolean("appLock", on).apply() }
 
-  private val _unlockAskAuth = MutableStateFlow(sp.getBoolean("unlockAskAuth", true))
-  /** Unlock PC: ask for fingerprint / screen lock before sending the PC's password. Default on. */
-  val unlockAskAuth: StateFlow<Boolean> = _unlockAskAuth.asStateFlow()
-  fun setUnlockAskAuth(on: Boolean) { _unlockAskAuth.value = on; sp.edit().putBoolean("unlockAskAuth", on).apply() }
-
   // v1.4.1 boost: real software gain in percent (100 = off .. 400), replaces 1.4.0's
   // "speakerBoostDb" (LoudnessEnhancer). First read migrates that old setting: 6 dB -> 200 %, 12 dB -> 400 %.
   private val _speakerBoostPct = MutableStateFlow(
@@ -131,16 +125,5 @@ class Prefs(context: Context) {
     sp.edit().putInt("speakerBoostPct", v).apply()
   }
   // /v1.4.1 boost
-
-  /** Encrypted unlock secret blob (see SecretStore) and the PC name it was saved for. */
-  internal fun unlockBlob(): Pair<String, String>? {
-    val blob = sp.getString("unlockSecret", null) ?: return null
-    return blob to (sp.getString("unlockFor", null) ?: "")
-  }
-  internal fun saveUnlockBlob(blob: String?, pcName: String?) {
-    sp.edit().apply {
-      if (blob == null) remove("unlockSecret").remove("unlockFor") else putString("unlockSecret", blob).putString("unlockFor", pcName ?: "")
-    }.apply()
-  }
   // /v1.4 A prefs
 }

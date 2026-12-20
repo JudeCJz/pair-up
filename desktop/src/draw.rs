@@ -310,10 +310,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
 }
 
+fn w_str(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
 fn window_thread(canvas: Arc<Mutex<Canvas>>, w: i32, h: i32, ready: std::sync::mpsc::Sender<usize>) {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = crate::unlock::w("PCRemoteDraw");
+        let class = w_str("PCRemoteDraw");
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(wndproc),
@@ -330,7 +334,7 @@ fn window_thread(canvas: Arc<Mutex<Canvas>>, w: i32, h: i32, ready: std::sync::m
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
-            crate::unlock::w("PC Remote drawing").as_ptr(),
+            w_str("PC Remote drawing").as_ptr(),
             WS_POPUP,
             0,
             0,

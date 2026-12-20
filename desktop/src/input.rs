@@ -1,10 +1,6 @@
 //! Injects mouse/keyboard input with SendInput and runs system actions.
-//! While Windows is locked, mouse and keyboard events go to the lock screen service instead
-//! (see lockclient.rs); SendInput from here can't reach the lock screen.
 
 use std::mem::size_of;
-use crate::lockclient::route;
-use crate::lockinput::Ev;
 use std::os::windows::process::CommandExt;
 use windows_sys::Win32::System::Power::SetSuspendState;
 use windows_sys::Win32::System::Shutdown::{ExitWindowsEx, LockWorkStation, EWX_LOGOFF, SHUTDOWN_REASON};
@@ -69,9 +65,6 @@ fn unicode(unit: u16, down: bool) -> INPUT {
 /// Moves the pointer to a point on the primary monitor given as 0..65535 in both axes
 /// (the screen-view stream shows the primary monitor).
 pub fn move_to(nx: u16, ny: u16) {
-    if route(|| Ev::Abs(nx, ny)) {
-        return;
-    }
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     unsafe {
         let (pw, ph) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
@@ -86,17 +79,11 @@ pub fn move_to(nx: u16, ny: u16) {
 }
 
 pub fn mouse_move(dx: i16, dy: i16) {
-    if route(|| Ev::Move(dx, dy)) {
-        return;
-    }
     send(&[mouse(dx as i32, dy as i32, 0, MOUSEEVENTF_MOVE as u32)]);
 }
 
 /// 1 left, 2 right, 3 middle, 4 back (X1), 5 forward (X2).
 pub fn mouse_button(button: u8, down: bool) {
-    if route(|| Ev::Button(button, down)) {
-        return;
-    }
     let (flags, data) = match (button, down) {
         (1, true) => (MOUSEEVENTF_LEFTDOWN, 0),
         (1, false) => (MOUSEEVENTF_LEFTUP, 0),
@@ -114,9 +101,6 @@ pub fn mouse_button(button: u8, down: bool) {
 }
 
 pub fn scroll(v: i16, h: i16) {
-    if route(|| Ev::Scroll(v, h)) {
-        return;
-    }
     let mut ev = Vec::with_capacity(2);
     if v != 0 {
         ev.push(mouse(0, 0, v as i32, MOUSEEVENTF_WHEEL as u32));
@@ -128,32 +112,20 @@ pub fn scroll(v: i16, h: i16) {
 }
 
 pub fn key_event(vk: u16, down: bool) {
-    if route(|| Ev::Key(vk, down)) {
-        return;
-    }
     send(&[key(vk, down)]);
 }
 
 pub fn key_tap(vk: u16) {
-    if route(|| Ev::Tap(vk)) {
-        return;
-    }
     send(&[key(vk, true), key(vk, false)]);
 }
 
 pub fn combo(vks: &[u16]) {
-    if route(|| Ev::Combo(vks.to_vec())) {
-        return;
-    }
     let mut ev: Vec<INPUT> = vks.iter().map(|&v| key(v, true)).collect();
     ev.extend(vks.iter().rev().map(|&v| key(v, false)));
     send(&ev);
 }
 
 pub fn text(s: &str) {
-    if route(|| Ev::Text(s.to_string())) {
-        return;
-    }
     let mut ev = Vec::with_capacity(s.len() * 2);
     for ch in s.chars() {
         match ch {

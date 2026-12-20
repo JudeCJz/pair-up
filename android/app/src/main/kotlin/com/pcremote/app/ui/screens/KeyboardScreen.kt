@@ -1,6 +1,16 @@
 package com.pcremote.app.ui.screens
 
+import android.content.pm.ActivityInfo
 import android.os.SystemClock
+import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +45,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SpaceBar
@@ -305,6 +316,18 @@ fun KeyboardScreen() {
   val kb = remember { KeyboardModel(conn) }
   val state by conn.state.collectAsState()
   var tab by rememberSaveable { mutableIntStateOf(0) } // 0 = Keys, 1 = Function keys
+  var wideLandscape by rememberSaveable { mutableStateOf(false) }
+  val activity = LocalActivity.current
+
+  DisposableEffect(wideLandscape) {
+    val old = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    if (wideLandscape) {
+      activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    }
+    onDispose {
+      if (wideLandscape) activity?.requestedOrientation = old
+    }
+  }
 
   // Never leave a key or Ctrl/Alt/Shift/Win held: on leaving the tab, the app, or losing the PC.
   DisposableEffect(Unit) { onDispose { kb.releaseAll() } }
@@ -316,18 +339,50 @@ fun KeyboardScreen() {
       .fillMaxSize()
       .background(Jn.Black),
   ) {
-    KeyboardTabBar(
-      selected = tab,
-      onSelect = { tab = it },
+    Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = Ui.ScreenPadding, vertical = 10.dp),
-    )
+        .padding(horizontal = Ui.ScreenPadding, vertical = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      KeyboardTabBar(
+        selected = tab,
+        onSelect = { tab = it },
+        modifier = Modifier.weight(1f),
+      )
+      Box(
+        modifier = Modifier
+          .size(40.dp)
+          .then(if (wideLandscape) Modifier.neuPressed(10.dp, Jn.Red) else Modifier.neuRaised(10.dp, elevation = 3.dp))
+          .clip(RoundedCornerShape(10.dp))
+          .clickable { wideLandscape = !wideLandscape },
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(
+          Icons.Filled.ScreenRotation,
+          contentDescription = if (wideLandscape) "Exit landscape keyboard" else "Landscape QWERTY keyboard",
+          tint = if (wideLandscape) Jn.White else Jn.Muted,
+          modifier = Modifier.size(18.dp),
+        )
+      }
+    }
 
-    if (tab == 0) {
-      KeysTab(kb, Modifier.weight(1f).fillMaxWidth())
-    } else {
-      FunctionKeysTab(kb, Modifier.weight(1f).fillMaxWidth())
+    AnimatedContent(
+      targetState = tab,
+      modifier = Modifier.weight(1f).fillMaxWidth(),
+      transitionSpec = {
+        val dir = if (targetState > initialState) 1 else -1
+        (fadeIn(spring(stiffness = Spring.StiffnessMedium)) + slideInHorizontally { dir * it / 6 })
+          .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessHigh)) + slideOutHorizontally { -dir * it / 6 })
+      },
+      label = "kb-tab",
+    ) { current ->
+      if (current == 0) {
+        KeysTab(kb, Modifier.fillMaxSize())
+      } else {
+        FunctionKeysTab(kb, Modifier.fillMaxSize())
+      }
     }
   }
 }
@@ -368,66 +423,16 @@ private fun KeyboardTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Mod
 @Composable
 private fun KeysTab(kb: KeyboardModel, modifier: Modifier = Modifier) {
   BoxWithConstraints(modifier) {
-    val landscape = maxWidth > maxHeight
-    if (landscape) {
-      val pad = 8.dp
-      val gap = 5.dp
-      val rowH = ((maxHeight - pad * 2) / 5).coerceIn(30.dp, 72.dp)
-      val kbW = minOf(maxWidth - pad * 2, rowH * 1.65f * GRID_UNITS).coerceIn(0.dp, maxWidth)
-      val m = rememberMetrics(rowH, gap, kbW / GRID_UNITS)
-      Box(Modifier.fillMaxSize().padding(pad), contentAlignment = Alignment.BottomCenter) {
-        KeyboardGrid(kb, m, Modifier.width(kbW))
-      }
-    } else {
-      val side = 6.dp
-      val gap = 4.dp
-      val kbW = maxWidth - side * 2
-      val unit = kbW / GRID_UNITS
-      val quickH = 44.dp
-      val avail = (maxHeight - quickH - 28.dp).coerceAtLeast(160.dp)
-      val rowH = (avail / 5).coerceIn(48.dp, 64.dp)
-      val m = rememberMetrics(rowH, gap, unit)
-      Column(
-        Modifier
-          .fillMaxSize()
-          .padding(horizontal = side, vertical = 6.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-      ) {
-        QuickStrip(kb, Modifier.fillMaxWidth().padding(horizontal = 6.dp))
-        KeyboardGrid(kb, m, Modifier.fillMaxWidth().padding(bottom = 4.dp))
-      }
-    }
-  }
-}
-
-private val quickActions = listOf(
-  sc("Undo", Vk.CTRL, Vk.letter('Z')),
-  sc("Cut", Vk.CTRL, Vk.letter('X')),
-  sc("Copy", Vk.CTRL, Vk.letter('C')),
-  sc("Paste", Vk.CTRL, Vk.letter('V')),
-  sc("Select all", Vk.CTRL, Vk.letter('A')),
-  sc("Save", Vk.CTRL, Vk.letter('S')),
-  sc("Find", Vk.CTRL, Vk.letter('F')),
-  sc("Alt+Tab", Vk.ALT, Vk.TAB),
-  sc("Desktop", Vk.WIN, Vk.letter('D')),
-  sc("Task Mgr", Vk.CTRL, Vk.SHIFT, Vk.ESC),
-)
-
-@Composable
-private fun QuickStrip(kb: KeyboardModel, modifier: Modifier = Modifier) {
-  Row(
-    modifier = modifier.horizontalScroll(rememberScrollState()),
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    quickActions.forEach { s ->
-      KeyButton(
-        label = s.label,
-        onTap = { kb.shortcut(s.keys) },
-        modifier = Modifier.width(82.dp),
-        height = 38,
-        description = "${s.label}, ${Vk.comboName(s.keys)}",
-      )
+    val padH = 6.dp
+    val padV = 6.dp
+    val gap = if (maxWidth > maxHeight) 5.dp else 4.dp
+    val kbW = (maxWidth - padH * 2).coerceAtLeast(100.dp)
+    val kbH = (maxHeight - padV * 2).coerceAtLeast(150.dp)
+    val unit = kbW / GRID_UNITS
+    val rowH = kbH / mainRows.size
+    val m = rememberMetrics(rowH, gap, unit)
+    Box(Modifier.fillMaxSize().padding(horizontal = padH, vertical = padV)) {
+      KeyboardGrid(kb, m, Modifier.fillMaxSize())
     }
   }
 }
@@ -438,7 +443,7 @@ private fun KeyboardGrid(kb: KeyboardModel, m: Metrics, modifier: Modifier) {
   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Column(modifier) {
       mainRows.forEachIndexed { r, row ->
-        Row(Modifier.fillMaxWidth().height(m.rowH)) {
+        Row(Modifier.fillMaxWidth().weight(1f)) {
           row.forEachIndexed { i, k ->
             key(r, i) {
               Box(Modifier.weight(k.w).fillMaxHeight().padding(m.gap / 2)) {

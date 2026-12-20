@@ -1,5 +1,8 @@
 package com.pcremote.app.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -36,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -104,6 +108,11 @@ fun HoldButton(
   content: @Composable (pressed: Boolean) -> Unit,
 ) {
   var pressed by remember { mutableStateOf(false) }
+  val scale by animateFloatAsState(
+    targetValue = if (pressed) 0.95f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+    label = "btn-press",
+  )
   val down by rememberUpdatedState(onDown)
   val up by rememberUpdatedState(onUp)
   val isEnabled by rememberUpdatedState(enabled)
@@ -111,6 +120,7 @@ fun HoldButton(
   val scope = rememberCoroutineScope()
   Box(
     modifier
+      .graphicsLayer { scaleX = scale; scaleY = scale }
       .then(
         when {
           !enabled -> Modifier.background(color, shape).border(1.dp, Jn.Border, shape)
@@ -270,12 +280,10 @@ fun statusColor(state: LinkState): Color {
   }
 }
 
-fun statusText(state: LinkState, caps: Int = 0): String = when (state) {
+fun statusText(state: LinkState, @Suppress("UNUSED_PARAMETER") caps: Int = 0): String = when (state) {
   // v1.4 B: " · USB" while the saved PC is reached over the USB cable.
-  // v1.4.1: " · Sign-in screen" while the PC has just started and nobody is signed in.
   is LinkState.Online -> "Connected · ${state.rttMs} ms" +
-    (if (com.pcremote.app.net.Discovery.viaUsb) " · USB" else "") +
-    (if (caps and com.pcremote.app.net.Proto.CAP_SIGNIN != 0) " · Sign-in screen" else "")
+    (if (com.pcremote.app.net.Discovery.viaUsb) " · USB" else "")
   LinkState.Connecting, LinkState.Idle -> "Connecting…"
   LinkState.Lost -> "Not reachable"
   LinkState.Unauthorized -> "Needs pairing"

@@ -1,15 +1,22 @@
 package com.pcremote.app.ui.screens.screenview
 
 import android.content.Context
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -21,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.Draw
@@ -44,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -65,7 +72,7 @@ import kotlin.math.roundToInt
 /**
  * Screen view controls: a draggable floating dot that snaps to the nearest edge (left, right,
  * top, or bottom). Pressing the dot transforms it into a vertical menu (on left/right edges) or a
- * horizontal menu (on top/bottom edges).
+ * horizontal menu (on top/bottom edges). Tap outside (or Back) to collapse back to the dot.
  */
 
 /** Marks a touch that starts on this control as taken, so the screen behind it never sends it to the PC. */
@@ -175,188 +182,197 @@ internal fun ScreenDock(
   val tick by rememberUpdatedState(haptic)
   val showPalette = drawMode && !open
   val horizontal = place.isHorizontal
+  val dockMode = when {
+    open -> 2
+    showPalette -> 1
+    else -> 0
+  }
 
   Layout(
     modifier = modifier,
     content = {
       val pillShape = RoundedCornerShape(24.dp)
-      val containerMod = Modifier
-        .layoutId("dock")
-        .neuRaised(24.dp, elevation = 6.dp, color = Jn.Card.copy(alpha = 0.96f))
-        .then(if (open || drawMode) Modifier.border(1.dp, Jn.Red, pillShape) else Modifier)
-        .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
-
-      when {
-        open -> {
-          val closeItem: @Composable () -> Unit = {
-            DockButton("Close controls", onClick = { tick(); toggle() }) {
-              Icon(Icons.Filled.Close, null, tint = Jn.Red, modifier = Modifier.size(20.dp))
-            }
-          }
-          val itemButtons: @Composable () -> Unit = {
-            for (it in items) {
-              DockButton(it.description, selected = it.active, onClick = { tick(); it.onClick() }) {
-                Icon(it.icon, null, tint = if (it.active) Jn.Red else Jn.White, modifier = Modifier.size(20.dp))
-              }
-            }
-          }
-          if (horizontal) {
-            Row(
-              containerMod
-                .claimTouches()
-                .horizontalScroll(rememberScrollState())
-                .padding(PanelPad),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              closeItem()
-              itemButtons()
-            }
-          } else {
-            Column(
-              containerMod
-                .claimTouches()
-                .verticalScroll(rememberScrollState())
-                .padding(PanelPad),
-              horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-              closeItem()
-              itemButtons()
-            }
-          }
-        }
-        showPalette -> {
-          val paletteButtons: @Composable () -> Unit = {
-            DockButton("Controls", onClick = { tick(); toggle() }) {
-              Icon(Icons.Filled.Draw, null, tint = Jn.Red, modifier = Modifier.size(20.dp))
-            }
-            DockButton("Pen color: ${DrawColorNames[colorIndex]}", selected = colorsOpen, onClick = { tick(); onColorsOpen(!colorsOpen) }) {
-              Swatch(Color(DrawColors[colorIndex]), 22.dp, ring = if (colorsOpen) Jn.Red else Jn.Muted)
-            }
-            DockButton("Pen width: ${DrawWidthNames[widthIndex]}", onClick = { tick(); onWidth() }) {
-              val d = when (widthIndex) { 0 -> 5.dp; 1 -> 9.dp; else -> 15.dp }
-              Box(Modifier.size(d).background(Jn.White, CircleShape))
-            }
-            DockButton("Undo last stroke", onClick = { tick(); onUndo() }) {
-              Icon(Icons.AutoMirrored.Filled.Undo, null, tint = Jn.White, modifier = Modifier.size(20.dp))
-            }
-            DockButton("Clear drawings", onClick = { tick(); onClear() }) {
-              Icon(Icons.Filled.DeleteSweep, null, tint = Jn.White, modifier = Modifier.size(20.dp))
-            }
-            DockButton("Stop drawing", onClick = { tick(); onExitDraw() }) {
-              Icon(Icons.Filled.Done, null, tint = Jn.Red, modifier = Modifier.size(20.dp))
-            }
-          }
-          if (horizontal) {
-            Row(
-              containerMod
-                .claimTouches()
-                .horizontalScroll(rememberScrollState())
-                .padding(PanelPad),
-              verticalAlignment = Alignment.CenterVertically,
-            ) { paletteButtons() }
-          } else {
-            Column(
-              containerMod
-                .claimTouches()
-                .verticalScroll(rememberScrollState())
-                .padding(PanelPad),
-              horizontalAlignment = Alignment.CenterHorizontally,
-            ) { paletteButtons() }
-          }
-        }
-        else -> {
-          Box(
-            containerMod
-              .size(DotSize)
-              .semantics {
-                contentDescription = "Controls"
-                role = Role.Button
-                onClick { toggle(); true }
-              }
-              .pointerInput(Unit) {
-                val slop = viewConfiguration.touchSlop
-                awaitEachGesture {
-                  val down = awaitFirstDown(requireUnconsumed = false)
-                  down.consume()
-                  var total = Offset.Zero
-                  var dragging = false
-                  while (true) {
-                    val ev = awaitPointerEvent()
-                    val c = ev.changes.firstOrNull { it.id == down.id } ?: break
-                    if (!c.pressed) { c.consume(); break }
-                    val d = c.positionChange()
-                    total += d
-                    if (!dragging && total.getDistance() > slop) {
-                      dragging = true
-                      place.drag = Offset(place.placedX, place.placedY) + total
-                    } else if (dragging) {
-                      val p = (place.drag ?: Offset(place.placedX, place.placedY)) + d
-                      place.drag = Offset(
-                        p.x.coerceIn(0f, (place.width - DotSize.toPx()).coerceAtLeast(0f)),
-                        p.y.coerceIn(0f, (place.height - DotSize.toPx()).coerceAtLeast(0f)),
-                      )
-                    }
-                    ev.changes.forEach { it.consume() }
+      Box(
+        Modifier
+          .layoutId("dock")
+          .neuRaised(24.dp, elevation = 6.dp, color = Jn.Card.copy(alpha = 0.96f))
+          .then(if (open || drawMode) Modifier.border(1.dp, Jn.Red, pillShape) else Modifier),
+      ) {
+        AnimatedContent(
+          targetState = dockMode,
+          transitionSpec = {
+            (fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+              scaleIn(initialScale = 0.84f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)))
+              .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessHigh)) + scaleOut(targetScale = 0.84f))
+              .using(SizeTransform(clip = false) { _, _ ->
+                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+              })
+          },
+          label = "dock-morph",
+        ) { mode ->
+          when (mode) {
+            2 -> {
+              val itemButtons: @Composable () -> Unit = {
+                for (it in items) {
+                  DockButton(it.description, selected = it.active, onClick = { tick(); it.onClick() }) {
+                    Icon(it.icon, null, tint = if (it.active) Jn.Red else Jn.White, modifier = Modifier.size(20.dp))
                   }
-                  val p = place.drag
-                  if (dragging && p != null) {
-                    val half = DotSize.toPx() / 2f
-                    val cx = p.x + half
-                    val cy = p.y + half
-                    val dLeft = cx
-                    val dRight = (place.width - cx).coerceAtLeast(0f)
-                    val dTop = cy
-                    val dBottom = (place.height - cy).coerceAtLeast(0f)
-                    val minD = minOf(dLeft, dRight, dTop, dBottom)
-                    place.edge = when (minD) {
-                      dTop -> EDGE_TOP
-                      dBottom -> EDGE_BOTTOM
-                      dLeft -> EDGE_LEFT
-                      else -> EDGE_RIGHT
-                    }
-                    val m = place.margin
-                    place.pos = if (place.isHorizontal) {
-                      val tx = (place.width - DotSize.toPx() - 2 * m).coerceAtLeast(0f)
-                      if (tx > 0f) ((p.x - m) / tx).coerceIn(0f, 1f) else 0.5f
-                    } else {
-                      val ty = (place.height - DotSize.toPx() - 2 * m).coerceAtLeast(0f)
-                      if (ty > 0f) ((p.y - m) / ty).coerceIn(0f, 1f) else 0.5f
-                    }
-                    place.drag = null
-                    place.save()
-                    tick()
-                  } else if (!dragging) {
-                    tick()
-                    toggle()
-                  }
-                  place.drag = null
                 }
-              },
-            contentAlignment = Alignment.Center,
-          ) {
-            Box(Modifier.size(10.dp).background(Jn.Red, CircleShape))
+              }
+              if (horizontal) {
+                Row(
+                  Modifier
+                    .claimTouches()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(PanelPad),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) { itemButtons() }
+              } else {
+                Column(
+                  Modifier
+                    .claimTouches()
+                    .verticalScroll(rememberScrollState())
+                    .padding(PanelPad),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                ) { itemButtons() }
+              }
+            }
+            1 -> {
+              val paletteButtons: @Composable () -> Unit = {
+                DockButton("Controls", onClick = { tick(); toggle() }) {
+                  Icon(Icons.Filled.Draw, null, tint = Jn.Red, modifier = Modifier.size(20.dp))
+                }
+                DockButton("Pen color: ${DrawColorNames[colorIndex]}", selected = colorsOpen, onClick = { tick(); onColorsOpen(!colorsOpen) }) {
+                  Swatch(Color(DrawColors[colorIndex]), 22.dp, ring = if (colorsOpen) Jn.Red else Jn.Muted)
+                }
+                DockButton("Pen width: ${DrawWidthNames[widthIndex]}", onClick = { tick(); onWidth() }) {
+                  val d = when (widthIndex) { 0 -> 5.dp; 1 -> 9.dp; else -> 15.dp }
+                  Box(Modifier.size(d).background(Jn.White, CircleShape))
+                }
+                DockButton("Undo last stroke", onClick = { tick(); onUndo() }) {
+                  Icon(Icons.AutoMirrored.Filled.Undo, null, tint = Jn.White, modifier = Modifier.size(20.dp))
+                }
+                DockButton("Clear drawings", onClick = { tick(); onClear() }) {
+                  Icon(Icons.Filled.DeleteSweep, null, tint = Jn.White, modifier = Modifier.size(20.dp))
+                }
+                DockButton("Stop drawing", onClick = { tick(); onExitDraw() }) {
+                  Icon(Icons.Filled.Done, null, tint = Jn.Red, modifier = Modifier.size(20.dp))
+                }
+              }
+              if (horizontal) {
+                Row(
+                  Modifier
+                    .claimTouches()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(PanelPad),
+                  verticalAlignment = Alignment.CenterVertically,
+                ) { paletteButtons() }
+              } else {
+                Column(
+                  Modifier
+                    .claimTouches()
+                    .verticalScroll(rememberScrollState())
+                    .padding(PanelPad),
+                  horizontalAlignment = Alignment.CenterHorizontally,
+                ) { paletteButtons() }
+              }
+            }
+            else -> {
+              Box(
+                Modifier
+                  .size(DotSize)
+                  .semantics {
+                    contentDescription = "Controls"
+                    role = Role.Button
+                    onClick { toggle(); true }
+                  }
+                  .pointerInput(Unit) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                      val down = awaitFirstDown(requireUnconsumed = false)
+                      down.consume()
+                      var total = Offset.Zero
+                      var dragging = false
+                      while (true) {
+                        val ev = awaitPointerEvent()
+                        val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!c.pressed) { c.consume(); break }
+                        val d = c.positionChange()
+                        total += d
+                        if (!dragging && total.getDistance() > slop) {
+                          dragging = true
+                          place.drag = Offset(place.placedX, place.placedY) + total
+                        } else if (dragging) {
+                          val p = (place.drag ?: Offset(place.placedX, place.placedY)) + d
+                          place.drag = Offset(
+                            p.x.coerceIn(0f, (place.width - DotSize.toPx()).coerceAtLeast(0f)),
+                            p.y.coerceIn(0f, (place.height - DotSize.toPx()).coerceAtLeast(0f)),
+                          )
+                        }
+                        ev.changes.forEach { it.consume() }
+                      }
+                      val p = place.drag
+                      if (dragging && p != null) {
+                        val half = DotSize.toPx() / 2f
+                        val cx = p.x + half
+                        val cy = p.y + half
+                        val dLeft = cx
+                        val dRight = (place.width - cx).coerceAtLeast(0f)
+                        val dTop = cy
+                        val dBottom = (place.height - cy).coerceAtLeast(0f)
+                        val minD = minOf(dLeft, dRight, dTop, dBottom)
+                        place.edge = when (minD) {
+                          dTop -> EDGE_TOP
+                          dBottom -> EDGE_BOTTOM
+                          dLeft -> EDGE_LEFT
+                          else -> EDGE_RIGHT
+                        }
+                        val m = place.margin
+                        place.pos = if (place.isHorizontal) {
+                          val tx = (place.width - DotSize.toPx() - 2 * m).coerceAtLeast(0f)
+                          if (tx > 0f) ((p.x - m) / tx).coerceIn(0f, 1f) else 0.5f
+                        } else {
+                          val ty = (place.height - DotSize.toPx() - 2 * m).coerceAtLeast(0f)
+                          if (ty > 0f) ((p.y - m) / ty).coerceIn(0f, 1f) else 0.5f
+                        }
+                        place.drag = null
+                        place.save()
+                        tick()
+                      } else if (!dragging) {
+                        tick()
+                        toggle()
+                      }
+                      place.drag = null
+                    }
+                  },
+                contentAlignment = Alignment.Center,
+              ) {
+                Box(Modifier.size(10.dp).background(Jn.Red, CircleShape))
+              }
+            }
           }
         }
       }
 
-      if (showPalette && colorsOpen) {
-        val colorItems: @Composable () -> Unit = {
+      AnimatedVisibility(
+        visible = showPalette && colorsOpen,
+        modifier = Modifier.layoutId("colors"),
+        enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
+          scaleIn(initialScale = 0.85f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)),
+        exit = fadeOut(spring(stiffness = Spring.StiffnessHigh)) + scaleOut(targetScale = 0.85f),
+      ) {
+        Row(
+          Modifier
+            .claimTouches()
+            .neuRaised(22.dp, elevation = 5.dp, color = Jn.Card.copy(alpha = 0.96f))
+            .padding(PanelPad),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
           DrawColors.forEachIndexed { i, c ->
             DockButton(DrawColorNames[i], selected = i == colorIndex, onClick = { tick(); onColor(i) }) {
               Swatch(Color(c), 22.dp, ring = if (i == colorIndex) Jn.Red else Jn.Muted)
             }
           }
-        }
-        val colorMod = Modifier
-          .layoutId("colors")
-          .claimTouches()
-          .background(Jn.Card.copy(alpha = 0.94f), RoundedCornerShape(22.dp))
-          .border(1.dp, Jn.Border, RoundedCornerShape(22.dp))
-          .padding(PanelPad)
-        if (horizontal) {
-          Row(colorMod, verticalAlignment = Alignment.CenterVertically) { colorItems() }
-        } else {
-          Row(colorMod, verticalAlignment = Alignment.CenterVertically) { colorItems() }
         }
       }
     },
@@ -426,12 +442,19 @@ internal fun ScreenDock(
   }
 }
 
-/** Flat 40 dp round button with a content description (no ripple-heavy Material chrome). */
+/** Flat 40 dp round button with tactile press animation. */
 @Composable
 private fun DockButton(description: String, selected: Boolean = false, onClick: () -> Unit, content: @Composable () -> Unit) {
   val click by rememberUpdatedState(onClick)
+  var pressed by remember { mutableStateOf(false) }
+  val scale by animateFloatAsState(
+    targetValue = if (pressed) 0.85f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+    label = "dock-btn-scale",
+  )
   Box(
     Modifier.size(ItemSize)
+      .graphicsLayer { scaleX = scale; scaleY = scale }
       .semantics {
         contentDescription = description
         role = Role.Button
@@ -442,18 +465,22 @@ private fun DockButton(description: String, selected: Boolean = false, onClick: 
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false)
           down.consume()
+          pressed = true
           val slop = viewConfiguration.touchSlop
           var inside = true
-          while (true) {
-            val ev = awaitPointerEvent()
-            val c = ev.changes.firstOrNull { it.id == down.id } ?: break
-            // Moves stay unconsumed, so a dock taller/wider than the screen can still scroll.
-            if ((c.position - down.position).getDistance() > slop * 2 || c.isConsumed) inside = false
-            if (!c.pressed) {
-              if (inside) click()
-              c.consume()
-              break
+          try {
+            while (true) {
+              val ev = awaitPointerEvent()
+              val c = ev.changes.firstOrNull { it.id == down.id } ?: break
+              if ((c.position - down.position).getDistance() > slop * 2 || c.isConsumed) inside = false
+              if (!c.pressed) {
+                if (inside) click()
+                c.consume()
+                break
+              }
             }
+          } finally {
+            pressed = false
           }
         }
       },

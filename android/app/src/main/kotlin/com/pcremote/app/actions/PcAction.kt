@@ -30,7 +30,6 @@ enum class PcAction(val id: String, val label: String, val icon: Int, val title:
   NEXT_TRACK("next_track", "Next", R.drawable.wic_next, "Next track"),
   PREV_TRACK("prev_track", "Previous", R.drawable.wic_prev, "Previous track"),
   WAKE_PC("wake_pc", "Wake", R.drawable.wic_wake, "Wake the PC"),
-  UNLOCK_PC("unlock_pc", "Unlock", R.drawable.wic_unlock, "Unlock the PC"),
   CLIP_TO_PC("clip_to_pc", "To PC", R.drawable.wic_to_pc, "Clipboard to PC"),
   CLIP_FROM_PC("clip_from_pc", "From PC", R.drawable.wic_from_pc, "Clipboard from PC"),
   SPEAKER_TOGGLE("speaker", "Sound", R.drawable.wic_speaker_on, "Phone as speaker on / off"),

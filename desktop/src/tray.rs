@@ -30,8 +30,6 @@ const ID_OPEN_RECEIVED: usize = 12;
 const ID_QR: usize = 13;
 const ID_FILES_ALLOWED: usize = 14;
 const ID_CAMERA: usize = 15;
-const ID_LOCKSCREEN: usize = 16;
-const ID_LOCKSCREEN_REMOVE: usize = 17;
 
 /// Same wording is quoted by the phone app; keep them in sync.
 const POWER_LABEL: &str = "Allow power controls (sleep, sign out, restart, shut down)";
@@ -102,8 +100,7 @@ pub fn already_running() -> bool {
 /// Returns false (after telling the user) when another copy is already running.
 /// After "Restart as administrator" the old copy is still closing, so wait for it briefly.
 pub fn single_instance() -> bool {
-    // Started elevated by the service: the normal copy that asked for it may still be closing.
-    let restarting = std::env::args().any(|a| a == "--after-restart" || a == crate::unlock::ARG_FROM_SERVICE);
+    let restarting = std::env::args().any(|a| a == "--after-restart");
     unsafe {
         for _ in 0..50 {
             let h = CreateMutexW(std::ptr::null(), 1, w(INSTANCE_MUTEX).as_ptr());
@@ -122,7 +119,7 @@ pub fn single_instance() -> bool {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        if std::env::args().any(|a| a == ARG_AUTOSTART || a == crate::unlock::ARG_FROM_SERVICE) {
+        if std::env::args().any(|a| a == ARG_AUTOSTART) {
             return false;
         }
         message(
@@ -184,42 +181,8 @@ pub fn run_command(exe: &std::path::Path) -> String {
     format!("\"{}\" {ARG_AUTOSTART}", exe.display())
 }
 
-/// This process is the Program Files copy of the lock screen service (started elevated by it).
-pub fn running_from_service_copy() -> bool {
-    let (Ok(me), Some(copy)) = (std::env::current_exe(), crate::unlock::installed_exe()) else { return false };
-    std::fs::canonicalize(&me).ok().zip(std::fs::canonicalize(&copy).ok()).is_some_and(|(a, b)| a == b)
-}
-
-/// The exe "Start with Windows" should run: this one, except when this is the Program Files copy
-/// (it is deleted with lock screen control), then the user's own copy.
 fn autostart_exe() -> Option<std::path::PathBuf> {
-    let me = std::env::current_exe().ok()?;
-    if !running_from_service_copy() {
-        return Some(me);
-    }
-    let mut buf = [0u16; 1024];
-    let mut size = (buf.len() * 2) as u32;
-    let rc = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            w(RUN_KEY).as_ptr(),
-            w(RUN_VALUE).as_ptr(),
-            RRF_RT_REG_SZ,
-            std::ptr::null_mut(),
-            buf.as_mut_ptr() as *mut _,
-            &mut size,
-        )
-    };
-    if rc == ERROR_SUCCESS {
-        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        if let Some(p) = crate::unlock::run_command_exe(&String::from_utf16_lossy(&buf[..n])) {
-            if p != me {
-                return Some(p);
-            }
-        }
-    }
-    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("PCRemote").join("PCRemote.exe");
-    local.is_file().then_some(local)
+    std::env::current_exe().ok()
 }
 
 pub fn set_autostart(on: bool) {
@@ -590,60 +553,6 @@ fn run_elevated(hwnd: HWND, arg: &str) -> Option<u32> {
     }
 }
 
-fn setup_lockscreen(hwnd: HWND) {
-    let text = "Lock screen control lets your paired phones use the touchpad, mouse buttons and keyboard \
-                on the Windows lock screen, and type your PIN or password with one tap (\"Unlock PC\" on the phone).\n\n\
-                It also works on the sign-in screen right after the PC starts, before anyone has signed in: \
-                phones connect by themselves, and PC Remote starts as soon as you sign in.\n\n\
-                PC Remote then always runs as administrator, without asking each time, so the phone can also \
-                control admin windows (Task Manager, installers, some games).\n\n\
-                How it works: a small Windows service (PCRemoteUnlock) is installed in Program Files. It does \
-                nothing while you're signed in and the PC is unlocked, and it only ever sends input to the lock \
-                and sign-in screens, never to your desktop, admin windows or permission prompts. On the sign-in \
-                screen phones can't pair, browse files, use the camera or see the screen.\n\n\
-                Your PIN or password is stored only on the phone and is sent encrypted, only when you tap Unlock.\n\n\
-                Set it up now? Windows will ask for permission.";
-    if message(hwnd, "PC Remote: lock screen control", text, MB_YESNO | MB_ICONQUESTION) != IDYES {
-        return;
-    }
-    let Some(code) = run_elevated(hwnd, crate::unlock::ARG_INSTALL) else { return };
-    let (msg, icon) = match code {
-        crate::unlock::EXIT_OK => (
-            "Lock screen control is ready. Lock the PC (Windows key + L) and use the phone's touchpad or keyboard, \
-             or tap Unlock PC on the phone. After a restart it works on the sign-in screen too, and PC Remote \
-             now runs as administrator."
-                .to_string(),
-            MB_ICONINFORMATION,
-        ),
-        crate::unlock::EXIT_COPY => ("Couldn't copy PC Remote into Program Files. Try again.".to_string(), MB_ICONWARNING),
-        crate::unlock::EXIT_NO_ADMIN => ("Setting this up needs administrator rights.".to_string(), MB_ICONWARNING),
-        c => (format!("Couldn't set up the lock screen service (code {c})."), MB_ICONWARNING),
-    };
-    message(hwnd, "PC Remote", &msg, icon);
-    // Ready: swap this copy for the administrator one the service starts.
-    if code == crate::unlock::EXIT_OK && !is_admin() && crate::unlock::copy_is_current() && crate::lockclient::start_elevated() {
-        unsafe {
-            DestroyWindow(hwnd);
-        }
-    }
-}
-
-fn remove_lockscreen(hwnd: HWND) {
-    let text = "Remove lock screen control?\n\nPhones will no longer work on the lock screen. Windows will ask for permission.";
-    if message(hwnd, "PC Remote", text, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
-        return;
-    }
-    match run_elevated(hwnd, crate::unlock::ARG_REMOVE) {
-        Some(crate::unlock::EXIT_OK) => {
-            message(hwnd, "PC Remote", "Lock screen control was removed.", MB_ICONINFORMATION);
-        }
-        Some(c) => {
-            message(hwnd, "PC Remote", &format!("Couldn't remove the lock screen service (code {c})."), MB_ICONWARNING);
-        }
-        None => {}
-    }
-}
-
 // ---------- tray icon ----------
 
 fn nid(hwnd: HWND) -> NOTIFYICONDATAW {
@@ -764,9 +673,6 @@ fn show_menu(hwnd: HWND) {
         )
     };
     let autostart = autostart_enabled();
-    let lock_installed = crate::unlock::service_installed();
-    // An older copy keeps working, but offer to bring it up to this version.
-    let lock_outdated = lock_installed && !crate::unlock::copy_is_current();
     unsafe {
         let m = CreatePopupMenu();
         let sub = CreatePopupMenu();
@@ -802,14 +708,6 @@ fn show_menu(hwnd: HWND) {
         add(sub, MF_STRING, ID_NEW_PIN, "Change PIN");
         add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget all paired phones…");
         add(sub, MF_SEPARATOR, 0, "");
-        if !lock_installed {
-            add(sub, MF_STRING, ID_LOCKSCREEN, "Set up lock screen control…");
-        } else {
-            if lock_outdated {
-                add(sub, MF_STRING, ID_LOCKSCREEN, "Update lock screen control…");
-            }
-            add(sub, MF_STRING, ID_LOCKSCREEN_REMOVE, "Remove lock screen control…");
-        }
         if !gamepad_ok {
             add(sub, MF_STRING, ID_GAMEPAD, "Install gamepad driver (ViGEmBus)…");
         }
@@ -860,8 +758,6 @@ fn on_command(hwnd: HWND, cmd: usize) {
             s.cfg.camera_allowed = !s.cfg.camera_allowed;
             s.cfg.save();
         }
-        ID_LOCKSCREEN => setup_lockscreen(hwnd),
-        ID_LOCKSCREEN_REMOVE => remove_lockscreen(hwnd),
         ID_OPEN_RECEIVED => open_received(),
         ID_SEND_FILE => {
             let picked = pick_files(hwnd);
@@ -878,21 +774,6 @@ fn on_command(hwnd: HWND, cmd: usize) {
                     MB_ICONINFORMATION,
                 );
             }
-        }
-        ID_ADMIN if crate::unlock::service_installed() && crate::unlock::copy_is_current() => {
-            // Lock screen control is set up: the service starts it elevated, no prompt.
-            if crate::lockclient::start_elevated() {
-                unsafe {
-                    DestroyWindow(hwnd);
-                }
-                return;
-            }
-            message(
-                hwnd,
-                "PC Remote",
-                "Couldn't restart as administrator. This Windows account may not be an administrator.",
-                MB_ICONWARNING,
-            );
         }
         ID_ADMIN => {
             let text = "Windows ignores input from apps that aren't administrators in admin windows: \

@@ -118,13 +118,6 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
         <!-- v1.4 A components -->
-        <!-- "Unlock PC": see-through, asks for the fingerprint, types the PC's PIN, closes. -->
-        <activity
-            android:name=".actions.UnlockActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:taskAffinity=""
-            android:theme="@style/Theme.PCRemote.Dialog" />
         <!-- Asks before sign out (widgets / actions). -->
         <activity
             android:name=".actions.ConfirmActivity"

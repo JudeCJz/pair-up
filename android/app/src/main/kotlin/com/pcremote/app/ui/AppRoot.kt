@@ -5,7 +5,14 @@ package com.pcremote.app.ui
 import android.content.Intent
 import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -260,15 +267,24 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     Column(Modifier.padding(padding).fillMaxSize()) {
       ConnectionBanner(pc, state, onChangePc)
       Box(Modifier.weight(1f).fillMaxWidth()) {
-        when (Tab.at(tab)) {
-          Tab.TOUCHPAD -> TouchpadScreen()
-          Tab.KEYBOARD -> KeyboardScreen()
-          Tab.FILES -> FileBrowserScreen(onBack = { tab = Tab.TOUCHPAD.ordinal })
-          // v1.4 A: Macros page shows in the More tab's place (opened from its "Macros" card).
-          Tab.MORE -> if (com.pcremote.app.ui.screens.MoreNav.macros) {
-            com.pcremote.app.ui.screens.MacrosScreen(onBack = { com.pcremote.app.ui.screens.MoreNav.macros = false })
-          } else MoreScreen(onGamepad = { showGamepad = true })
-          Tab.SCREEN -> {}
+        AnimatedContent(
+          targetState = Tab.at(tab),
+          transitionSpec = {
+            (fadeIn(spring(stiffness = Spring.StiffnessMedium)) + scaleIn(initialScale = 0.98f))
+              .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessHigh)))
+          },
+          label = "main-tab",
+        ) { activeTab ->
+          when (activeTab) {
+            Tab.TOUCHPAD -> TouchpadScreen()
+            Tab.KEYBOARD -> KeyboardScreen()
+            Tab.FILES -> FileBrowserScreen(onBack = { tab = Tab.TOUCHPAD.ordinal })
+            // v1.4 A: Macros page shows in the More tab's place (opened from its "Macros" card).
+            Tab.MORE -> if (com.pcremote.app.ui.screens.MoreNav.macros) {
+              com.pcremote.app.ui.screens.MacrosScreen(onBack = { com.pcremote.app.ui.screens.MoreNav.macros = false })
+            } else MoreScreen(onGamepad = { showGamepad = true })
+            Tab.SCREEN -> {}
+          }
         }
       }
     }
@@ -412,10 +428,6 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
           StatusDot(state)
           Spacer(Modifier.size(8.dp))
           Text(statusText(state, caps), style = MaterialTheme.typography.bodyMedium)
-        }
-        if (online && caps and Proto.CAP_SIGNIN != 0) {
-          Gap(4)
-          Note("Nobody is signed in on the PC yet. The touchpad, keyboard, Unlock PC and power work; the rest starts once you sign in.")
         }
         Gap(12)
       }

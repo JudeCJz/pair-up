@@ -105,27 +105,6 @@ struct Server {
     pin_fails: u32,
     locked_until: Option<Instant>,
     pc_name: String,
-    /// UNLOCK resends are answered from here instead of typing the secret again.
-    unlocks: Arc<Mutex<crate::lockclient::UnlockCache>>,
-    /// v1.4.1 sign-in screen receiver (see unlock.rs): no pairing, input + Unlock + power only.
-    signin: bool,
-}
-
-/// What the sign-in screen receiver answers. Everything else is ignored there.
-fn signin_allowed(ty: u8) -> bool {
-    matches!(
-        ty,
-        proto::PING
-            | proto::BYE
-            | proto::MOVE
-            | proto::BUTTON
-            | proto::SCROLL
-            | proto::KEY
-            | proto::TEXT
-            | proto::COMBO
-            | proto::UNLOCK
-            | proto::SYSTEM
-    )
 }
 
 /// header(id) | seal(type, seq, payload): a sealed UDP reply.
@@ -153,35 +132,12 @@ fn bind(patience: Duration) -> std::io::Result<UdpSocket> {
     }
 }
 
-/// v1.4.1: the sign-in screen receiver (SYSTEM, nobody signed in). Returns only if the port
-/// can't be bound.
-pub fn run_signin(cfg: crate::config::Config) {
-    let shared = Arc::new(Mutex::new(Shared {
-        cfg,
-        connected: Vec::new(),
-        gamepad_ok: false,
-        error: None,
-        balloons: Vec::new(),
-        revoke_all: false,
-        outbox: Vec::new(),
-        last_received: None,
-        qr: None,
-        qr_paired: false,
-    }));
-    run_mode(shared, true);
-}
-
 pub fn run(shared: Arc<Mutex<Shared>>) {
-    run_mode(shared, false);
-}
-
-fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
     // COM for the volume / now-playing queries answered on this thread.
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
-    let patience = Duration::from_secs(if signin { 3 } else { 20 });
-    let sock = match bind(patience) {
+    let sock = match bind(Duration::from_secs(20)) {
         Ok(s) => s,
         Err(e) => {
             shared.lock().unwrap().error = Some(format!(
@@ -207,14 +163,10 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
         pin_fails: 0,
         locked_until: None,
         pc_name,
-        unlocks: Arc::new(Mutex::new(crate::lockclient::UnlockCache::default())),
-        signin,
     };
-    if !signin {
-        let ok = srv.pads.available();
-        srv.shared.lock().unwrap().gamepad_ok = ok;
-        notify_ui(NOTIFY_REFRESH);
-    }
+    let ok = srv.pads.available();
+    srv.shared.lock().unwrap().gamepad_ok = ok;
+    notify_ui(NOTIFY_REFRESH);
 
     let mut buf = [0u8; 4096];
     let mut last_house = Instant::now();
@@ -329,13 +281,6 @@ impl Server {
                 out.extend_from_slice(self.pc_name.as_bytes());
                 self.send(&out, addr);
             }
-            // Nobody can pair on the sign-in screen (the PIN belongs to a signed-in user).
-            proto::PAIR_HELLO if self.signin => {}
-            proto::PAIR if self.signin => {
-                let mut out = proto::open_header(proto::PAIR_REPLY);
-                out.push(proto::PAIR_LOCKED);
-                self.send(&out, addr);
-            }
             proto::PAIR_HELLO => {
                 let Some(phone_pub) = p.get(4..4 + PUBKEY_LEN) else { return };
                 if self.pending.len() > 32 {
@@ -369,34 +314,6 @@ impl Server {
                 }
             }
             _ => {}
-        }
-    }
-
-    /// UNLOCK: types the PIN / password on the lock screen via the service. Runs on its own
-    /// thread (typing takes about a second) and answers UNLOCK_REPLY from there.
-    fn unlock(&mut self, token: u64, seq: u32, secret: &[u8], addr: SocketAddr) {
-        use crate::lockclient::Decision;
-        let decision = self.unlocks.lock().unwrap().begin(token, seq);
-        match decision {
-            Decision::Cached(st) => self.reply(token, addr, proto::UNLOCK_REPLY, seq, &[st]),
-            Decision::Ignore => {}
-            Decision::Start => {
-                let (Some(c), Ok(sock)) = (self.cipher(token), self.sock.try_clone()) else {
-                    self.unlocks.lock().unwrap().finish(token, seq, crate::unlock::ST_FAILED);
-                    return;
-                };
-                let cache = self.unlocks.clone();
-                let mut secret = secret.to_vec();
-                let spawned = std::thread::Builder::new().name("unlock".into()).spawn(move || {
-                    let st = crate::lockclient::unlock(&secret);
-                    crate::unlock::wipe(&mut secret);
-                    cache.lock().unwrap().finish(token, seq, st);
-                    let _ = sock.send_to(&sealed_packet(&c, token, proto::UNLOCK_REPLY, seq, &[st]), addr);
-                });
-                if spawned.is_err() {
-                    self.unlocks.lock().unwrap().finish(token, seq, crate::unlock::ST_FAILED);
-                }
-            }
         }
     }
 
@@ -495,23 +412,7 @@ impl Server {
                 return;
             }
         }
-        if self.signin && !signin_allowed(ty) {
-            return;
-        }
-
         match ty {
-            proto::PING if self.signin => {
-                let t = r.u32().unwrap_or(0);
-                let mut caps = proto::CAP_UNLOCK | proto::CAP_SIGNIN;
-                if power_allowed {
-                    caps |= proto::CAP_POWER;
-                }
-                let mut out = t.to_le_bytes().to_vec();
-                out.push(caps);
-                out.push(0); // no controller here
-                out.extend_from_slice(&self.mac.unwrap_or([0; 6]));
-                self.reply(token, addr, proto::PONG, seq, &out);
-            }
             proto::PING => {
                 let t = r.u32().unwrap_or(0);
                 let mut caps = 0;
@@ -533,9 +434,6 @@ impl Server {
                 // Ending tasks shares the power-controls switch.
                 if power_allowed {
                     caps |= proto::CAP_TASKS;
-                }
-                if crate::lockclient::installed() {
-                    caps |= proto::CAP_UNLOCK;
                 }
                 let gp = caps & proto::CAP_GAMEPAD != 0;
                 {
@@ -669,14 +567,6 @@ impl Server {
                 let s = self.sessions.get_mut(&token).unwrap();
                 s.pad_last = None;
                 s.pad_seq = None;
-            }
-            proto::UNLOCK => self.unlock(token, seq, r.rest(), addr),
-            // Sign-in screen: sleep, shut down, restart and cancel only (lock, sign out and
-            // display off mean nothing there).
-            proto::SYSTEM if self.signin => {
-                if let Some(a @ 2..=5) = r.u8() {
-                    input::system(a, power_allowed);
-                }
             }
             proto::SYSTEM => {
                 if let Some(a) = r.u8() {

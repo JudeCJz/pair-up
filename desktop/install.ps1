@@ -36,11 +36,6 @@ foreach (`$p in 'UDP','TCP') {
     -Direction Inbound -Program '$dest' -Protocol `$p -LocalPort 47800 -RemoteAddress LocalSubnet ``
     -Profile Any -Action Allow | Out-Null
 }
-# Lock screen control already set up: bring its Program Files copy (which also runs PC Remote as
-# administrator) up to this version too.
-if (Get-Service PCRemoteUnlock -ErrorAction SilentlyContinue) {
-  Start-Process -FilePath '$dest' -ArgumentList '--lockscreen-install' -Wait
-}
 "@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($fw))
 Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $encoded

@@ -23,7 +23,7 @@ use windows_sys::Win32::System::Threading::{
 /// Never ended from the phone: killing these crashes or logs out Windows, or cuts the phone off.
 const PROTECTED: &[&str] = &[
     "csrss", "wininit", "winlogon", "lsass", "smss", "services", "svchost", "fontdrvhost", "dwm", "msmpeng",
-    "system", "registry", "pcremoteunlock",
+    "system", "registry",
 ];
 
 /// CPU is measured over at least this long (a fresh list waits for it once).

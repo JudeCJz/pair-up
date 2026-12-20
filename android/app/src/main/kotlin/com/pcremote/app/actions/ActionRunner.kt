@@ -46,7 +46,7 @@ object ActionRunner {
   private val needsUi = setOf(
     PcAction.CLIP_TO_PC, PcAction.CLIP_FROM_PC,
     PcAction.SLEEP, PcAction.RESTART, PcAction.SHUTDOWN, PcAction.SIGN_OUT,
-    PcAction.UNLOCK_PC, PcAction.TASK_MANAGER, PcAction.OPEN_APP,
+    PcAction.TASK_MANAGER, PcAction.OPEN_APP,
   )
 
   /** True when [action] must run through [activityIntent] (a visible Activity). */
@@ -68,7 +68,6 @@ object ActionRunner {
     }
     // PowerConfirmActivity words every other action as "Shut down", so sign out has its own dialog.
     PcAction.SIGN_OUT -> ConfirmActivity.intent(context, SystemAction.SIGN_OUT)
-    PcAction.UNLOCK_PC -> UnlockActivity.intent(context)
     PcAction.TASK_MANAGER -> Intent(context, MainActivity::class.java)
       .setAction(ACTION_OPEN_TASKS)
       .putExtra(EXTRA_OPEN, OPEN_TASKS)
@@ -138,7 +137,6 @@ object ActionRunner {
       PcAction.SLIDE_NEXT -> tap(Vk.RIGHT)
       PcAction.SLIDE_PREV -> tap(Vk.LEFT)
       PcAction.WAKE_PC -> Wol.wake(ctx)
-      PcAction.UNLOCK_PC -> PcUnlock.send(ctx) // only reached via direct call paths; run() routes it to UnlockActivity
       PcAction.SPEAKER_TOGGLE -> if (SpeakerService.isOn) {
         SpeakerService.stop(ctx)
         "PC sound off"
