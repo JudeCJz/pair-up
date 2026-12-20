@@ -40,7 +40,7 @@ object WidgetSlots {
   const val MAX = 8
 
   val DEFAULT_ACTIONS = listOf(
-    WidgetSlot(PcAction.SCREENSHOT), WidgetSlot(PcAction.LOCK), WidgetSlot(PcAction.PLAY_PAUSE), WidgetSlot(PcAction.VOLUME_UP),
+    WidgetSlot(PcAction.LOCK), WidgetSlot(PcAction.SCREENSHOT),
   )
 
   private fun prefs(c: Context) = c.getSharedPreferences("widget_slots", Context.MODE_PRIVATE)

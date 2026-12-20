@@ -6,11 +6,14 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.view.View
 import android.widget.RemoteViews
 import android.widget.Toast
+import com.pcremote.app.App
 import com.pcremote.app.R
 import com.pcremote.app.SpeakerService
 import com.pcremote.app.SpeakerState
+import com.pcremote.app.net.LinkState
 
 /**
  * Shared helpers for the two home-screen widgets, PC sound ([SpeakerWidget]) and PC actions
@@ -134,9 +137,16 @@ class SpeakerWidget : AppWidgetProvider() {
     fun update(context: Context) {
       val ids = Widgets.ids(context, SpeakerWidget::class.java)
       if (ids.isEmpty()) return
+      val online = (context.applicationContext as? App)?.conn?.state?.value is LinkState.Online
       val on = isOn()
       val v = RemoteViews(context.packageName, R.layout.widget_speaker)
-      v.setInt(R.id.w_root, "setBackgroundResource", if (on) R.drawable.widget_card_on else R.drawable.widget_card)
+      if (!online) {
+        v.setInt(R.id.w_root, "setBackgroundResource", R.drawable.widget_card_none)
+        v.setViewVisibility(R.id.w_icon, View.INVISIBLE)
+      } else {
+        v.setInt(R.id.w_root, "setBackgroundResource", if (on) R.drawable.widget_card_on else R.drawable.widget_card)
+        v.setViewVisibility(R.id.w_icon, View.VISIBLE)
+      }
       v.setImageViewResource(R.id.w_icon, if (on) R.drawable.wic_speaker_on else R.drawable.wic_speaker_off)
       v.setContentDescription(R.id.w_root, if (on) "PC sound on phone: on" else "PC sound on phone: off")
       v.setOnClickPendingIntent(R.id.w_root, Widgets.broadcast(context, SpeakerWidget::class.java, ACTION))

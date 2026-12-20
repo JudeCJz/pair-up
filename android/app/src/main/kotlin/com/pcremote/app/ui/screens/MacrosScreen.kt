@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -343,7 +344,7 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Un
           modifier = Modifier.weight(1f),
         )
       }
-      Note("Tap the icon to pick a Lucide icon (${MacroIcon.label(m.icon)}).")
+      Note("Tap the icon to pick from ${MacroIcon.entries.size} icons (${MacroIcon.label(m.icon)}).")
 
       SectionTitle("Steps")
       if (m.steps.isEmpty()) Note("No steps yet. Add one below; they run from top to bottom.")
@@ -415,17 +416,17 @@ private fun refreshWidgets(context: android.content.Context) {
 }
 
 /**
- * A macro's Lucide icon at [size], or the default macro drawable when [icon] is empty/unknown.
+ * A macro's vector icon at [size], or the default macro drawable when [icon] is empty/unknown.
  * Shared with the widget configure screen's lists.
  */
 @Composable
 fun MacroIconGlyph(icon: String, size: Dp, modifier: Modifier = Modifier, tint: Color = Jn.White) {
-  Icon(
-    painter = painterResource(MacroIcon.drawable(icon)),
-    contentDescription = null,
-    tint = tint,
-    modifier = modifier.size(size),
-  )
+  val vec = MacroIcon.vectorOrNull(icon)
+  if (vec != null) {
+    Icon(imageVector = vec, contentDescription = null, tint = tint, modifier = modifier.size(size))
+  } else {
+    Icon(painter = painterResource(R.drawable.wic_macro), contentDescription = null, tint = tint, modifier = modifier.size(size))
+  }
 }
 
 /** [MacroIconGlyph] on a black rounded tile (macro cards, the editor, the icon picker). */
@@ -445,39 +446,69 @@ private fun MacroIconTile(icon: String, size: Dp, modifier: Modifier = Modifier,
   }
 }
 
-/** Pick a Lucide icon for the macro (zero emojis). */
+/** Pick an icon from the full categorized icon library with search (zero emojis). */
 @Composable
 private fun IconDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
   var selected by remember { mutableStateOf(MacroIcon.clean(initial)) }
+  var query by remember { mutableStateOf("") }
+  val filtered = remember(query) {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) MacroIcon.entries
+    else MacroIcon.entries.filter { it.label.lowercase().contains(q) || it.key.lowercase().contains(q) || it.category.lowercase().contains(q) }
+  }
+  val grouped = remember(filtered) { filtered.groupBy { it.category } }
   AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("Choose macro icon") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        MacroIcon.entries.chunked(4).forEach { row ->
-          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            row.forEach { entry ->
-              Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-              ) {
-                MacroIconTile(
-                  icon = entry.key,
-                  size = 48.dp,
-                  selected = selected == entry.key,
-                  modifier = Modifier.clickable(onClickLabel = entry.label) { selected = entry.key },
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                  entry.label,
-                  style = MaterialTheme.typography.labelSmall,
-                  color = if (selected == entry.key) Jn.White else Jn.Muted,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                )
+        OutlinedTextField(
+          value = query,
+          onValueChange = { query = it.take(30) },
+          placeholder = { Text("Search ${MacroIcon.entries.size} icons…") },
+          leadingIcon = { Icon(Icons.Filled.Search, null) },
+          trailingIcon = if (query.isEmpty()) null else {
+            { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear") } }
+          },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Column(
+          modifier = Modifier.height(340.dp).verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+          if (grouped.isEmpty()) {
+            Note("No icons match \"$query\".")
+          } else {
+            grouped.forEach { (cat, list) ->
+              SectionTitle(cat)
+              list.chunked(4).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  row.forEach { entry ->
+                    Column(
+                      modifier = Modifier.weight(1f),
+                      horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                      MacroIconTile(
+                        icon = entry.key,
+                        size = 46.dp,
+                        selected = selected == entry.key,
+                        modifier = Modifier.clickable(onClickLabel = entry.label) { selected = entry.key },
+                      )
+                      Spacer(Modifier.height(3.dp))
+                      Text(
+                        entry.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (selected == entry.key) Jn.White else Jn.Muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                      )
+                    }
+                  }
+                  repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
               }
             }
-            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
           }
         }
       }

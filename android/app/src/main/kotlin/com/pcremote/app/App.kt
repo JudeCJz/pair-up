@@ -3,6 +3,7 @@ package com.pcremote.app
 import android.app.Application
 import com.pcremote.app.data.Prefs
 import com.pcremote.app.net.Connection
+import com.pcremote.app.net.LinkState
 import kotlinx.coroutines.launch
 
 /** App-wide singletons: one connection, one settings store. */
@@ -22,6 +23,17 @@ class App : Application() {
     // Keep the PC sound widget in step with the app: red while the phone plays PC sound.
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
     scope.launch { SpeakerService.state.collect { com.pcremote.app.widget.SpeakerWidget.update(this@App) } }
+    // Keep all home-screen widgets hidden (transparent) when disconnected, visible when connected.
+    scope.launch {
+      var wasOnline: Boolean? = null
+      conn.state.collect { st ->
+        val online = st is LinkState.Online
+        if (wasOnline != online) {
+          wasOnline = online
+          com.pcremote.app.widget.Widgets.updateAll(this@App)
+        }
+      }
+    }
     // 1.4.1 dropped the Power, Clipboard, PC status, Screenshot and Now playing widgets: clear the
     // cached PC status / song they left behind (once; harmless when already gone).
     Thread({ forgetRemovedData() }, "cleanup").start()

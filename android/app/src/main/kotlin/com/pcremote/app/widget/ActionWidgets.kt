@@ -7,8 +7,10 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
+import com.pcremote.app.App
 import com.pcremote.app.R
 import com.pcremote.app.data.MacroIcon
+import com.pcremote.app.net.LinkState
 
 // ---------------------------------------------------------------- Actions (v1.4 W)
 
@@ -46,7 +48,8 @@ class ActionsWidget : AppWidgetProvider() {
     /** [clicks] = false for the configure screen's preview, so tapping it does nothing. */
     fun views(context: Context, id: Int, look: WidgetLook, slots: List<WidgetSlot>, wDp: Int, hDp: Int, clicks: Boolean = true): RemoteViews {
       val v = RemoteViews(context.packageName, R.layout.widget_actions)
-      v.setInt(R.id.w_root, "setBackgroundResource", look.cardRes)
+      val visible = !clicks || ((context.applicationContext as? App)?.conn?.state?.value is LinkState.Online)
+      v.setInt(R.id.w_root, "setBackgroundResource", if (visible) look.cardRes else R.drawable.widget_card_none)
       val list = slots.take(WidgetSlots.MAX).ifEmpty { WidgetSlots.DEFAULT_ACTIONS }
       val rows = rows(list.size, wDp, hDp)
       val perRow = (list.size + rows - 1) / rows
@@ -54,7 +57,12 @@ class ActionsWidget : AppWidgetProvider() {
       val labels = look.showLabels(hDp / rows)
       v.removeAllViews(R.id.w_row1)
       v.removeAllViews(R.id.w_row2)
-      v.setViewVisibility(R.id.w_row2, if (rows == 2) View.VISIBLE else View.GONE)
+      v.setViewVisibility(R.id.w_row1, if (visible) View.VISIBLE else View.INVISIBLE)
+      v.setViewVisibility(R.id.w_row2, when {
+        rows != 2 -> View.GONE
+        visible -> View.VISIBLE
+        else -> View.INVISIBLE
+      })
       for (r in 0 until rows) {
         val row = if (r == 0) R.id.w_row1 else R.id.w_row2
         for (c in 0 until perRow) {
@@ -73,9 +81,15 @@ class ActionsWidget : AppWidgetProvider() {
 
     private fun slotViews(context: Context, id: Int, index: Int, slot: WidgetSlot, labels: Boolean, clicks: Boolean): RemoteViews {
       val s = RemoteViews(context.packageName, R.layout.widget_slot)
-      val customRes = MacroIcon.drawableOrNull(slot.customIcon(context))
-      s.setImageViewResource(R.id.w_slot_icon, customRes ?: slot.action.icon)
-      s.setInt(R.id.w_slot_icon, "setColorFilter", if (slot.destructive) Widgets.ACCENT else Widgets.INK)
+      val px = (28 * context.resources.displayMetrics.density).toInt().coerceIn(48, 128)
+      val tint = if (slot.destructive) Widgets.ACCENT else Widgets.INK
+      val customBmp = MacroIcon.widgetBitmap(slot.customIcon(context), px, tint)
+      if (customBmp != null) {
+        s.setImageViewBitmap(R.id.w_slot_icon, customBmp)
+      } else {
+        s.setImageViewResource(R.id.w_slot_icon, slot.action.icon)
+        s.setInt(R.id.w_slot_icon, "setColorFilter", tint)
+      }
       s.setTextViewText(R.id.w_slot_label, slot.label(context).uppercase())
       s.setViewVisibility(R.id.w_slot_label, if (labels) View.VISIBLE else View.GONE)
       s.setContentDescription(R.id.w_slot, slot.title(context))

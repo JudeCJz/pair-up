@@ -1,7 +1,16 @@
 package com.pcremote.app.data
 
 import android.content.Context
-import com.pcremote.app.R
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.ui.graphics.asAndroidPath
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.VectorGroup
+import androidx.compose.ui.graphics.vector.VectorPath
+import androidx.compose.ui.graphics.vector.toPath
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,55 +40,140 @@ sealed interface MacroStep {
 
 /**
  * A named list of steps, run in order on the PC. [id] is stable (widgets store it).
- * [icon] is a Lucide icon key from [MacroIcon.entries]; empty = default (`R.drawable.wic_macro`).
+ * [icon] is an icon key from [MacroIcon.entries]; empty = default (`R.drawable.wic_macro`).
  */
 data class Macro(val id: String, val name: String, val steps: List<MacroStep>, val icon: String = "")
 
-/** Registry of Lucide vector icons for macros (no emojis). */
+/** Vast catalog of Material Outlined vector icons for macros (works in Compose and widgets). */
 object MacroIcon {
-  data class Entry(val key: String, val label: String, val res: Int)
+  data class Entry(val key: String, val label: String, val vector: ImageVector, val category: String)
 
   val entries: List<Entry> = listOf(
-    Entry("zap", "Bolt", R.drawable.wic_m_zap),
-    Entry("terminal", "Terminal", R.drawable.wic_m_terminal),
-    Entry("play", "Play", R.drawable.wic_m_play),
-    Entry("folder", "Folder", R.drawable.wic_m_folder),
-    Entry("globe", "Browser", R.drawable.wic_m_globe),
-    Entry("gamepad", "Game", R.drawable.wic_m_gamepad),
-    Entry("music", "Music", R.drawable.wic_m_music),
-    Entry("monitor", "Monitor", R.drawable.wic_m_monitor),
-    Entry("clipboard", "Clipboard", R.drawable.wic_m_clipboard),
-    Entry("lock", "Lock", R.drawable.wic_m_lock),
-    Entry("coffee", "Coffee", R.drawable.wic_m_coffee),
-    Entry("flame", "Flame", R.drawable.wic_m_flame),
-    Entry("star", "Star", R.drawable.wic_m_star),
-    Entry("wrench", "Tools", R.drawable.wic_m_wrench),
-    Entry("search", "Search", R.drawable.wic_m_search),
-    Entry("power", "Power", R.drawable.wic_m_power),
+    // PC & System
+    Entry("monitor", "Monitor", Icons.Outlined.Computer, "PC & System"),
+    Entry("terminal", "Terminal", Icons.Outlined.Terminal, "PC & System"),
+    Entry("power", "Power", Icons.Outlined.PowerSettingsNew, "PC & System"),
+    Entry("lock", "Lock", Icons.Outlined.Lock, "PC & System"),
+    Entry("lock_open", "Unlock", Icons.Outlined.LockOpen, "PC & System"),
+    Entry("settings", "Settings", Icons.Outlined.Settings, "PC & System"),
+    Entry("wrench", "Tools", Icons.Outlined.Build, "PC & System"),
+    Entry("cpu", "Processor", Icons.Outlined.Memory, "PC & System"),
+    Entry("storage", "Storage", Icons.Outlined.Storage, "PC & System"),
+    Entry("wifi", "Wi-Fi", Icons.Outlined.Wifi, "PC & System"),
+    Entry("bluetooth", "Bluetooth", Icons.Outlined.Bluetooth, "PC & System"),
+    Entry("usb", "USB", Icons.Outlined.Usb, "PC & System"),
+    Entry("keyboard", "Keyboard", Icons.Outlined.Keyboard, "PC & System"),
+    Entry("mouse", "Mouse", Icons.Outlined.Mouse, "PC & System"),
+    Entry("screenshot", "Screenshot", Icons.Outlined.ScreenshotMonitor, "PC & System"),
+    Entry("window", "Window", Icons.Outlined.WebAsset, "PC & System"),
+    Entry("refresh", "Refresh", Icons.Outlined.Refresh, "PC & System"),
+    Entry("delete", "Delete", Icons.Outlined.Delete, "PC & System"),
+
+    // Media & Sound
+    Entry("play", "Play", Icons.Outlined.PlayArrow, "Media"),
+    Entry("pause", "Pause", Icons.Outlined.Pause, "Media"),
+    Entry("stop", "Stop", Icons.Outlined.Stop, "Media"),
+    Entry("skip_next", "Next", Icons.Outlined.SkipNext, "Media"),
+    Entry("skip_prev", "Previous", Icons.Outlined.SkipPrevious, "Media"),
+    Entry("music", "Music", Icons.Outlined.MusicNote, "Media"),
+    Entry("volume_up", "Volume", Icons.Outlined.VolumeUp, "Media"),
+    Entry("volume_off", "Mute", Icons.Outlined.VolumeOff, "Media"),
+    Entry("mic", "Mic", Icons.Outlined.Mic, "Media"),
+    Entry("videocam", "Video", Icons.Outlined.Videocam, "Media"),
+    Entry("camera", "Camera", Icons.Outlined.PhotoCamera, "Media"),
+    Entry("headphones", "Headphones", Icons.Outlined.Headphones, "Media"),
+    Entry("speaker", "Speaker", Icons.Outlined.Speaker, "Media"),
+    Entry("tv", "TV", Icons.Outlined.Tv, "Media"),
+    Entry("movie", "Movie", Icons.Outlined.Movie, "Media"),
+
+    // Apps & Web
+    Entry("globe", "Browser", Icons.Outlined.Language, "Apps & Web"),
+    Entry("search", "Search", Icons.Outlined.Search, "Apps & Web"),
+    Entry("mail", "Mail", Icons.Outlined.Email, "Apps & Web"),
+    Entry("chat", "Chat", Icons.Outlined.Chat, "Apps & Web"),
+    Entry("code", "Code", Icons.Outlined.Code, "Apps & Web"),
+    Entry("bug", "Debug", Icons.Outlined.BugReport, "Apps & Web"),
+    Entry("cloud", "Cloud", Icons.Outlined.Cloud, "Apps & Web"),
+    Entry("download", "Download", Icons.Outlined.Download, "Apps & Web"),
+    Entry("upload", "Upload", Icons.Outlined.Upload, "Apps & Web"),
+    Entry("link", "Link", Icons.Outlined.Link, "Apps & Web"),
+    Entry("share", "Share", Icons.Outlined.Share, "Apps & Web"),
+    Entry("notifications", "Alerts", Icons.Outlined.Notifications, "Apps & Web"),
+    Entry("calendar", "Calendar", Icons.Outlined.CalendarToday, "Apps & Web"),
+    Entry("timer", "Timer", Icons.Outlined.Timer, "Apps & Web"),
+    Entry("alarm", "Alarm", Icons.Outlined.Alarm, "Apps & Web"),
+
+    // Files & Edit
+    Entry("folder", "Folder", Icons.Outlined.Folder, "Files & Edit"),
+    Entry("file", "File", Icons.Outlined.Description, "Files & Edit"),
+    Entry("clipboard", "Clipboard", Icons.Outlined.Assignment, "Files & Edit"),
+    Entry("copy", "Copy", Icons.Outlined.ContentCopy, "Files & Edit"),
+    Entry("paste", "Paste", Icons.Outlined.ContentPaste, "Files & Edit"),
+    Entry("cut", "Cut", Icons.Outlined.ContentCut, "Files & Edit"),
+    Entry("save", "Save", Icons.Outlined.Save, "Files & Edit"),
+    Entry("edit", "Edit", Icons.Outlined.Edit, "Files & Edit"),
+    Entry("undo", "Undo", Icons.Outlined.Undo, "Files & Edit"),
+    Entry("redo", "Redo", Icons.Outlined.Redo, "Files & Edit"),
+    Entry("print", "Print", Icons.Outlined.Print, "Files & Edit"),
+    Entry("bookmark", "Bookmark", Icons.Outlined.BookmarkBorder, "Files & Edit"),
+
+    // Gaming & General
+    Entry("gamepad", "Game", Icons.Outlined.SportsEsports, "General"),
+    Entry("zap", "Bolt", Icons.Outlined.Bolt, "General"),
+    Entry("flame", "Flame", Icons.Outlined.LocalFireDepartment, "General"),
+    Entry("star", "Star", Icons.Outlined.StarOutline, "General"),
+    Entry("favorite", "Heart", Icons.Outlined.FavoriteBorder, "General"),
+    Entry("coffee", "Coffee", Icons.Outlined.Coffee, "General"),
+    Entry("light", "Light", Icons.Outlined.LightMode, "General"),
+    Entry("dark", "Night", Icons.Outlined.DarkMode, "General"),
+    Entry("home", "Home", Icons.Outlined.Home, "General"),
+    Entry("rocket", "Launch", Icons.Outlined.RocketLaunch, "General"),
+    Entry("check", "Done", Icons.Outlined.CheckCircle, "General"),
+    Entry("warning", "Alert", Icons.Outlined.WarningAmber, "General"),
   )
 
   private val byKey = entries.associateBy { it.key }
 
-  /** Valid Lucide icon key, or "" (which uses the default macro icon). */
+  /** Valid icon key, or "" (which uses the default macro icon). */
   fun clean(raw: String): String = if (raw in byKey) raw else ""
 
-  /** Drawable resource for [icon], falling back to the default macro icon. */
-  fun drawable(icon: String): Int = byKey[icon]?.res ?: R.drawable.wic_macro
-
-  /** Drawable resource for [icon], or null when [icon] is default / unknown. */
-  fun drawableOrNull(icon: String): Int? = byKey[icon]?.res
+  /** ImageVector for [icon], or null when [icon] is default / unknown. */
+  fun vectorOrNull(icon: String): ImageVector? = byKey[icon]?.vector
 
   /** Accessible label for [icon]. */
   fun label(icon: String): String = byKey[icon]?.label ?: "Default"
+
+  /** Renders [icon] into a [sizePx] bitmap for home-screen widgets, or null if default. */
+  fun widgetBitmap(icon: String, sizePx: Int, color: Int): Bitmap? {
+    val vector = byKey[icon]?.vector ?: return null
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    canvas.scale(sizePx / vector.viewportWidth, sizePx / vector.viewportHeight)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      this.color = color
+      style = Paint.Style.FILL
+    }
+    fun drawGroup(g: VectorGroup) {
+      canvas.save()
+      canvas.translate(g.translationX, g.translationY)
+      canvas.rotate(g.rotation, g.pivotX, g.pivotY)
+      canvas.scale(g.scaleX, g.scaleY, g.pivotX, g.pivotY)
+      for (node in g) {
+        when (node) {
+          is VectorGroup -> drawGroup(node)
+          is VectorPath -> canvas.drawPath(node.pathData.toPath().asAndroidPath(), paint)
+        }
+      }
+      canvas.restore()
+    }
+    drawGroup(vector.root)
+    return bmp
+  }
 }
 
 /**
  * Saved macros: one JSON array in SharedPreferences ("pcremote_macros"). Safe to call from any
  * thread (widgets, ActionRunner). The list is cached in memory after the first read.
- *
- * JSON per macro: `{"id","name","icon"?,"steps":[{"t":"text","v":".."},{"t":"key","vk":13},
- * {"t":"combo","vks":[162,160,27]},{"t":"wait","ms":500}]}`; unknown step types are skipped.
- * "icon" (added after 1.4.2) is only written when set; macros saved before it load with no icon.
  */
 object Macros {
   private const val FILE = "pcremote_macros"
