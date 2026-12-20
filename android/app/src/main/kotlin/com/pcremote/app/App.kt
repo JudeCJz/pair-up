@@ -19,6 +19,7 @@ class App : Application() {
     super.onCreate()
     instance = this
     conn = Connection(this)
+    com.pcremote.app.ui.ClickSound.init(this)
     // Load the Nothing fonts off the main thread so the first screen doesn't wait on file IO.
     Thread({ com.pcremote.app.ui.NothingFonts.warm() }, "fonts").start()
     prefs = Prefs(this)

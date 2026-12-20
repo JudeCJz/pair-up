@@ -24,6 +24,10 @@ object VolumeKeys {
 class MainActivity : ComponentActivity() {
   // v1.4 A: "Lock the app" (fingerprint / screen lock); see ui/AppLock.kt.
   private lateinit var appLock: com.pcremote.app.ui.AppLockController
+  private var tapDownX = 0f
+  private var tapDownY = 0f
+  private var tapDownAt = 0L
+  private val tapSlopPx by lazy { android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat() }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -99,5 +103,26 @@ class MainActivity : ComponentActivity() {
       return true
     }
     return super.dispatchKeyEvent(event)
+  }
+
+  override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+    when (ev.actionMasked) {
+      android.view.MotionEvent.ACTION_DOWN -> {
+        com.pcremote.app.ui.ClickSound.beginTouch()
+        tapDownX = ev.x
+        tapDownY = ev.y
+        tapDownAt = android.os.SystemClock.uptimeMillis()
+      }
+      android.view.MotionEvent.ACTION_UP -> {
+        if (ev.pointerCount == 1 && android.os.SystemClock.uptimeMillis() - tapDownAt < 280L) {
+          val dx = ev.x - tapDownX
+          val dy = ev.y - tapDownY
+          if (dx * dx + dy * dy <= tapSlopPx * tapSlopPx) {
+            com.pcremote.app.ui.ClickSound.play(com.pcremote.app.ui.ClickTone.TAP, fromFallback = true)
+          }
+        }
+      }
+    }
+    return super.dispatchTouchEvent(ev)
   }
 }

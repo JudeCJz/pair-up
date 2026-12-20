@@ -83,7 +83,12 @@ fun settings(): Settings = app.prefs.settings.collectAsState().value
 fun rememberHaptic(): () -> Unit {
   val h = LocalHapticFeedback.current
   val on = settings().haptics
-  return remember(h, on) { { if (on) h.performHapticFeedback(HapticFeedbackType.VirtualKey) } }
+  return remember(h, on) {
+    {
+      ClickSound.play(ClickTone.KEY)
+      if (on) h.performHapticFeedback(HapticFeedbackType.VirtualKey)
+    }
+  }
 }
 
 /**

@@ -246,15 +246,15 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
         title = { TabHeader(Tab.entries[tab]) },
         actions = {
-          ConnectionChip(pc, state, onClick = { showSheet = true })
-          IconButton(onClick = { showPowerBar = !showPowerBar }) {
+          ConnectionChip(pc, state, onClick = { ClickSound.play(ClickTone.SOFT); showSheet = true })
+          IconButton(onClick = { ClickSound.play(ClickTone.ACTION); showPowerBar = !showPowerBar }) {
             Icon(
               Icons.Filled.PowerSettingsNew,
               contentDescription = "Power options",
               tint = if (showPowerBar) Jn.Red else MaterialTheme.colorScheme.onSurface,
             )
           }
-          IconButton(onClick = { showSettings = true }) {
+          IconButton(onClick = { ClickSound.play(ClickTone.ACTION); showSettings = true }) {
             Icon(Icons.Filled.Settings, contentDescription = "Settings")
           }
         },
@@ -281,6 +281,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
               .then(if (active) Modifier.neuPressed(14.dp) else Modifier.neuRaised(14.dp, elevation = 3.dp))
               .clip(shape)
               .clickable {
+                ClickSound.play(ClickTone.TAB)
                 if (t == Tab.SCREEN) lastTab = tab
                 tab = t.ordinal
               },

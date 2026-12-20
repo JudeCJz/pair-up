@@ -128,6 +128,7 @@ fun PowerBar(
               .neuRaised(12.dp, elevation = 3.dp)
               .clip(shape)
               .clickable(enabled = enabled) {
+                ClickSound.play(ClickTone.ACTION)
                 when {
                   dim -> notAllowed = true
                   a.confirm == null -> {

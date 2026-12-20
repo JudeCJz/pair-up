@@ -95,7 +95,10 @@ fun TouchpadScreen() {
         if (hasGyro) {
           val cs = MaterialTheme.colorScheme
           Surface(
-            onClick = { airMouse = !airMouse },
+            onClick = {
+              com.pcremote.app.ui.ClickSound.play(com.pcremote.app.ui.ClickTone.SOFT)
+              airMouse = !airMouse
+            },
             shape = RoundedCornerShape(Ui.KeyRadius),
             color = Color.Transparent,
             modifier = Modifier
