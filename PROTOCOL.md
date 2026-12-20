@@ -101,8 +101,12 @@ After that every message in both directions is one frame:
 | 14 | Read (v1.4.2) | Random access to one file, to play videos / show pictures without downloading. Phone sends the path; PC replies `[1]` can't open or `[0, size u64, modified u64]`; then per request `[offset u64, len u32]` (len up to 1 MiB) one frame with the bytes (shorter at the end, empty past it) |
 | 15 | Thumbnails (v1.4.2) | Per request phone sends `[size u16, path UTF-8]`; PC replies `[0]` + PNG (Windows' own thumbnail, at most size px) or `[1]` none. One stream serves many requests |
 | 16 | Open in Explorer | Phone sends `path UTF-8`; PC opens folder (or selects file) in Windows Explorer and replies `[0]` ok or `[1]` failed |
+| 17 | Open / Run on PC | Phone sends `path UTF-8`; PC opens or runs the file with Windows' default handler and replies `[0]` ok or `[1]` failed |
+| 18 | Clipboard history | PC replies `[count u16, (len u32, utf8)...]` of recent copied text items |
+| 19 | Rename entry | Phone sends `[old_len u16, old_path, new_len u16, new_name]`; PC renames and replies `[0]` ok or `[1]` failed |
+| 20 | Delete entry | Phone sends `path UTF-8`; PC deletes file/folder and replies `[0]` ok or `[1]` failed |
 
-Kinds 7, 8, 14, 15 and 16 are refused with `[0xFF]` unless "Allow phones to browse and download files" is on
+Kinds 7, 8, 14, 15, 16, 17, 19 and 20 are refused with `[0xFF]` unless "Allow phones to browse and download files" is on
 in the tray menu. Kind 10 is refused with `[0xFF]` unless "Allow phones to take camera photos" is on (default on).
 Ending tasks (kind 11, `[1]`) needs "Allow power controls"; listing always works. Never ended: pid 0 and 4, csrss,
 wininit, winlogon, lsass, smss, services, svchost, fontdrvhost, dwm, MsMpEng, System, Registry, PCRemoteUnlock and

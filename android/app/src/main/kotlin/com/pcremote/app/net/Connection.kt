@@ -86,6 +86,10 @@ object Proto {
   const val STREAM_READ = 14
   const val STREAM_THUMB = 15
   const val STREAM_EXPLORER = 16
+  const val STREAM_LAUNCH = 17
+  const val STREAM_CLIP_HISTORY = 18
+  const val STREAM_RENAME = 19
+  const val STREAM_DELETE = 20
 
   fun open(type: Int, extra: Int = 0): ByteBuffer =
     ByteBuffer.allocate(4 + extra).order(ByteOrder.LITTLE_ENDIAN).apply {

@@ -90,6 +90,25 @@ object Streams {
     s.recv() // ack
   }
 
+  /** Recent text items copied on the PC, newest first. */
+  fun getPcClipboardHistory(context: Context): List<String> = open(context, Proto.STREAM_CLIP_HISTORY).use { s ->
+    s.setReadTimeout(10_000)
+    val r = s.recv()
+    if (r.size < 2) return emptyList()
+    val bb = le(r)
+    val count = bb.short.toInt() and 0xFFFF
+    buildList(count) {
+      repeat(count) {
+        if (bb.remaining() < 4) return@buildList
+        val len = bb.int
+        if (len < 0 || len > bb.remaining()) return@buildList
+        val start = bb.position()
+        bb.position(start + len)
+        add(String(r, start, len, Charsets.UTF_8))
+      }
+    }
+  }
+
   /** A PC folder ("" = start page: user folders and drives). */
   fun list(context: Context, path: String): List<RemoteEntry> = open(context, Proto.STREAM_LIST).use { s ->
     s.setReadTimeout(60_000) // a slow network drive can take a while; never hang forever
@@ -120,6 +139,38 @@ object Streams {
     val r = s.recv()
     if (r.isEmpty() || r[0].toInt() == 0xFF.toByte().toInt()) throw BrowsingOff()
     if (r[0].toInt() != 0) throw CantOpen("Can't open in Explorer")
+  }
+
+  /** Opens or runs [path] on the PC with its default Windows handler. */
+  fun launchOnPc(context: Context, path: String) = open(context, Proto.STREAM_LAUNCH).use { s ->
+    s.setReadTimeout(10_000)
+    s.send(path.toByteArray(Charsets.UTF_8))
+    val r = s.recv()
+    if (r.isEmpty() || r[0].toInt() == 0xFF.toByte().toInt()) throw BrowsingOff()
+    if (r[0].toInt() != 0) throw CantOpen("Can't open on PC")
+  }
+
+  /** Renames [oldPath] to [newName] in its parent folder on the PC. */
+  fun renamePcEntry(context: Context, oldPath: String, newName: String) = open(context, Proto.STREAM_RENAME).use { s ->
+    s.setReadTimeout(10_000)
+    val oldB = oldPath.toByteArray(Charsets.UTF_8)
+    val newB = newName.toByteArray(Charsets.UTF_8)
+    val bb = java.nio.ByteBuffer.allocate(4 + oldB.size + newB.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+      .putShort(oldB.size.toShort()).put(oldB)
+      .putShort(newB.size.toShort()).put(newB)
+    s.send(bb.array())
+    val r = s.recv()
+    if (r.isEmpty() || r[0].toInt() == 0xFF.toByte().toInt()) throw BrowsingOff()
+    if (r[0].toInt() != 0) throw CantOpen("Can't rename")
+  }
+
+  /** Deletes the file or folder at [path] on the PC. */
+  fun deletePcEntry(context: Context, path: String) = open(context, Proto.STREAM_DELETE).use { s ->
+    s.setReadTimeout(15_000)
+    s.send(path.toByteArray(Charsets.UTF_8))
+    val r = s.recv()
+    if (r.isEmpty() || r[0].toInt() == 0xFF.toByte().toInt()) throw BrowsingOff()
+    if (r[0].toInt() != 0) throw CantOpen("Can't delete")
   }
 
   /**

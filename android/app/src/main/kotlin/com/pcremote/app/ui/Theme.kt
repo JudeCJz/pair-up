@@ -4,16 +4,19 @@ import android.graphics.BlurMaskFilter
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
@@ -28,73 +31,177 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/**
- * Dark Neumorphic palette: soft charcoal base (#1A1B1E), extruded surfaces (#1F2126) with
- * top-left light (#292C33) and bottom-right dark (#0E0F12) shadows, crisp white ink, muted
- * grey, and ONE red accent.
- */
+data class AppThemeSpec(
+  val id: Int,
+  val name: String,
+  val base: Color,
+  val card: Color,
+  val dialog: Color,
+  val raised: Color,
+  val pressed: Color,
+  val border: Color,
+  val lightShadow: Color,
+  val darkShadow: Color,
+  val ink: Color,
+  val muted: Color,
+  val accent: Color,
+  val isLight: Boolean = false,
+)
+
+val AppThemes = listOf(
+  AppThemeSpec(
+    id = 0, name = "Obsidian Red",
+    base = Color(0xFF1A1B1E), card = Color(0xFF1F2126), dialog = Color(0xFF212328),
+    raised = Color(0xFF25282E), pressed = Color(0xFF141518), border = Color(0xFF2B2E36),
+    lightShadow = Color(0xFF2B2E36), darkShadow = Color(0xFF0E0F12),
+    ink = Color(0xFFF2F3F5), muted = Color(0xFF8E9299), accent = Color(0xFFFF2E2E),
+  ),
+  AppThemeSpec(
+    id = 1, name = "Midnight Blue",
+    base = Color(0xFF151922), card = Color(0xFF1A202B), dialog = Color(0xFF1C222E),
+    raised = Color(0xFF212836), pressed = Color(0xFF10131A), border = Color(0xFF283040),
+    lightShadow = Color(0xFF262E3E), darkShadow = Color(0xFF0A0D13),
+    ink = Color(0xFFF0F4FA), muted = Color(0xFF8892A6), accent = Color(0xFF3B82F6),
+  ),
+  AppThemeSpec(
+    id = 2, name = "Forest Emerald",
+    base = Color(0xFF151D1A), card = Color(0xFF1A2420), dialog = Color(0xFF1C2622),
+    raised = Color(0xFF212D28), pressed = Color(0xFF101614), border = Color(0xFF283630),
+    lightShadow = Color(0xFF273630), darkShadow = Color(0xFF0A0F0D),
+    ink = Color(0xFFF0F6F4), muted = Color(0xFF889B93), accent = Color(0xFF10B981),
+  ),
+  AppThemeSpec(
+    id = 3, name = "Amber Gold",
+    base = Color(0xFF1D1A16), card = Color(0xFF231F1A), dialog = Color(0xFF25211C),
+    raised = Color(0xFF2B2620), pressed = Color(0xFF161310), border = Color(0xFF363028),
+    lightShadow = Color(0xFF352F27), darkShadow = Color(0xFF0F0D0A),
+    ink = Color(0xFFF7F3EE), muted = Color(0xFFA19688), accent = Color(0xFFF59E0B),
+  ),
+  AppThemeSpec(
+    id = 4, name = "Soft Light",
+    base = Color(0xFFE3E6EC), card = Color(0xFFE8EBF0), dialog = Color(0xFFECEFF4),
+    raised = Color(0xFFF1F3F7), pressed = Color(0xFFD5D9E1), border = Color(0xFFC8CDD7),
+    lightShadow = Color(0xFFFFFFFF), darkShadow = Color(0xFFB8BEC9),
+    ink = Color(0xFF181A1F), muted = Color(0xFF646B78), accent = Color(0xFFE52525),
+    isLight = true,
+  ),
+)
+
+/** Active Neumorphic palette (updated live when the user switches color themes in Settings). */
 object Jn {
-  val Black = Color(0xFF1A1B1E)
-  val Card = Color(0xFF1F2126)
-  val Dialog = Color(0xFF212328)
-  val Raised = Color(0xFF25282E)
-  val Border = Color(0xFF2B2E36)
-  val LightShadow = Color(0xFF2B2E36)
-  val DarkShadow = Color(0xFF0E0F12)
-  val White = Color(0xFFF2F3F5)
-  val Muted = Color(0xFF8E9299)
-  val Red = Color(0xFFFF2E2E)
+  var Black by mutableStateOf(AppThemes[0].base)
+  var Card by mutableStateOf(AppThemes[0].card)
+  var Dialog by mutableStateOf(AppThemes[0].dialog)
+  var Raised by mutableStateOf(AppThemes[0].raised)
+  var Pressed by mutableStateOf(AppThemes[0].pressed)
+  var Border by mutableStateOf(AppThemes[0].border)
+  var LightShadow by mutableStateOf(AppThemes[0].lightShadow)
+  var DarkShadow by mutableStateOf(AppThemes[0].darkShadow)
+  var White by mutableStateOf(AppThemes[0].ink)
+  var Muted by mutableStateOf(AppThemes[0].muted)
+  var Red by mutableStateOf(AppThemes[0].accent)
+  var IsLight by mutableStateOf(false)
   /** Default widget card (kept for home-screen widgets). */
   val WidgetCard = Color(0xFF202121)
+
+  internal fun apply(spec: AppThemeSpec) {
+    Black = spec.base
+    Card = spec.card
+    Dialog = spec.dialog
+    Raised = spec.raised
+    Pressed = spec.pressed
+    Border = spec.border
+    LightShadow = spec.lightShadow
+    DarkShadow = spec.darkShadow
+    White = spec.ink
+    Muted = spec.muted
+    Red = spec.accent
+    IsLight = spec.isLight
+  }
 }
 
-/** Kept for older call sites: the accent everywhere is red. */
+/** Kept for older call sites: points to active theme accent/ink. */
 object Brand {
-  val Blue = Jn.Red
-  val Green = Jn.White
-  val Amber = Jn.Muted
-  val Red = Jn.Red
+  val Blue get() = Jn.Red
+  val Green get() = Jn.White
+  val Amber get() = Jn.Muted
+  val Red get() = Jn.Red
 }
 
-/** Connection dot: white = connected, grey = connecting, red = problem. */
+/** Connection dot: ink = connected, grey = connecting, accent = problem. */
 data class StatusColors(val ok: Color, val busy: Color, val bad: Color)
 
 val LocalStatusColors = staticCompositionLocalOf { StatusColors(Jn.White, Jn.Muted, Jn.Red) }
 
-private val DarkNeumorphic = darkColorScheme(
-  primary = Jn.Red,
-  onPrimary = Jn.White,
-  primaryContainer = Color(0xFF3E1416),
-  onPrimaryContainer = Color(0xFFFFD6D6),
-  secondary = Jn.Muted,
-  onSecondary = Jn.Black,
-  secondaryContainer = Jn.Raised,
-  onSecondaryContainer = Jn.White,
-  tertiary = Jn.White,
-  background = Jn.Black,
-  onBackground = Jn.White,
-  surface = Jn.Black,
-  onSurface = Jn.White,
-  surfaceVariant = Jn.Card,
-  onSurfaceVariant = Jn.Muted,
-  surfaceContainerLowest = Jn.DarkShadow,
-  surfaceContainerLow = Color(0xFF17181B),
-  surfaceContainer = Jn.Black,
-  surfaceContainerHigh = Jn.Card,
-  surfaceContainerHighest = Jn.Raised,
-  surfaceBright = Jn.Raised,
-  outline = Color(0xFF3B3F4A),
-  outlineVariant = Jn.Border,
-  error = Color(0xFFFF5A5A),
-  onError = Jn.White,
-  errorContainer = Color(0xFF361214),
-  onErrorContainer = Color(0xFFFFC2C2),
-  inverseSurface = Jn.White,
-  inverseOnSurface = Jn.Black,
-  scrim = Color(0xFF0A0B0D),
-)
+private fun buildColorScheme(s: AppThemeSpec) = if (s.isLight) {
+  lightColorScheme(
+    primary = s.accent,
+    onPrimary = Color.White,
+    primaryContainer = s.accent.copy(alpha = 0.14f),
+    onPrimaryContainer = s.accent,
+    secondary = s.muted,
+    onSecondary = Color.White,
+    secondaryContainer = s.raised,
+    onSecondaryContainer = s.ink,
+    tertiary = s.ink,
+    background = s.base,
+    onBackground = s.ink,
+    surface = s.base,
+    onSurface = s.ink,
+    surfaceVariant = s.card,
+    onSurfaceVariant = s.muted,
+    surfaceContainerLowest = s.pressed,
+    surfaceContainerLow = s.base,
+    surfaceContainer = s.card,
+    surfaceContainerHigh = s.card,
+    surfaceContainerHighest = s.raised,
+    surfaceBright = s.raised,
+    outline = s.border,
+    outlineVariant = s.border,
+    error = Color(0xFFD92D20),
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE4E2),
+    onErrorContainer = Color(0xFF912018),
+    inverseSurface = s.ink,
+    inverseOnSurface = s.base,
+    scrim = Color.Black,
+  )
+} else {
+  darkColorScheme(
+    primary = s.accent,
+    onPrimary = Color.White,
+    primaryContainer = s.accent.copy(alpha = 0.22f),
+    onPrimaryContainer = Color.White,
+    secondary = s.muted,
+    onSecondary = s.base,
+    secondaryContainer = s.raised,
+    onSecondaryContainer = s.ink,
+    tertiary = s.ink,
+    background = s.base,
+    onBackground = s.ink,
+    surface = s.base,
+    onSurface = s.ink,
+    surfaceVariant = s.card,
+    onSurfaceVariant = s.muted,
+    surfaceContainerLowest = s.darkShadow,
+    surfaceContainerLow = s.pressed,
+    surfaceContainer = s.base,
+    surfaceContainerHigh = s.card,
+    surfaceContainerHighest = s.raised,
+    surfaceBright = s.raised,
+    outline = s.border,
+    outlineVariant = s.border,
+    error = Color(0xFFFF5A5A),
+    onError = Color.White,
+    errorContainer = Color(0xFF361214),
+    onErrorContainer = Color(0xFFFFC2C2),
+    inverseSurface = s.ink,
+    inverseOnSurface = s.base,
+    scrim = Color(0xFF0A0B0D),
+  )
+}
 
-/** Soft extruded dark neumorphic surface: top-left highlight shadow + bottom-right drop shadow. */
+/** Soft extruded neumorphic surface: top-left highlight shadow + bottom-right drop shadow. */
 fun Modifier.neuRaised(
   cornerRadius: Dp = 14.dp,
   elevation: Dp = 5.dp,
@@ -108,15 +215,15 @@ fun Modifier.neuRaised(
       isAntiAlias = true
       maskFilter = BlurMaskFilter(blur, BlurMaskFilter.Blur.NORMAL)
     }
-    p.color = Jn.LightShadow.copy(alpha = 0.75f).toArgb()
+    p.color = Jn.LightShadow.copy(alpha = if (Jn.IsLight) 0.9f else 0.75f).toArgb()
     canvas.nativeCanvas.drawRoundRect(-d * 0.7f, -d * 0.7f, size.width - d * 0.7f, size.height - d * 0.7f, r, r, p)
-    p.color = Jn.DarkShadow.copy(alpha = 0.92f).toArgb()
+    p.color = Jn.DarkShadow.copy(alpha = if (Jn.IsLight) 0.7f else 0.92f).toArgb()
     canvas.nativeCanvas.drawRoundRect(d, d, size.width + d, size.height + d, r, r, p)
   }
   drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
   drawRoundRect(
     brush = Brush.linearGradient(
-      colors = listOf(Color.White.copy(alpha = 0.06f), Color.Transparent, Color.Black.copy(alpha = 0.16f)),
+      colors = listOf(Color.White.copy(alpha = if (Jn.IsLight) 0.55f else 0.06f), Color.Transparent, Color.Black.copy(alpha = 0.14f)),
       start = Offset.Zero,
       end = Offset(size.width, size.height),
     ),
@@ -125,16 +232,16 @@ fun Modifier.neuRaised(
   )
 }
 
-/** Soft recessed/inset dark neumorphic surface (tactile pressed state or concave pad/well). */
+/** Soft recessed/inset neumorphic surface (tactile pressed state or concave pad/well). */
 fun Modifier.neuPressed(
   cornerRadius: Dp = 14.dp,
-  color: Color = Color(0xFF151619),
+  color: Color = Jn.Pressed,
 ): Modifier = drawWithContent {
   val r = cornerRadius.toPx()
   drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
   drawRoundRect(
     brush = Brush.linearGradient(
-      colors = listOf(Color.Black.copy(alpha = 0.45f), Color.Transparent, Color.White.copy(alpha = 0.04f)),
+      colors = listOf(Color.Black.copy(alpha = if (Jn.IsLight) 0.18f else 0.45f), Color.Transparent, Color.White.copy(alpha = if (Jn.IsLight) 0.45f else 0.04f)),
       start = Offset.Zero,
       end = Offset(size.width, size.height),
     ),
@@ -142,7 +249,7 @@ fun Modifier.neuPressed(
   )
   drawRoundRect(
     brush = Brush.linearGradient(
-      colors = listOf(Jn.DarkShadow.copy(alpha = 0.9f), Color.Transparent, Jn.LightShadow.copy(alpha = 0.45f)),
+      colors = listOf(Jn.DarkShadow.copy(alpha = 0.85f), Color.Transparent, Jn.LightShadow.copy(alpha = 0.55f)),
       start = Offset.Zero,
       end = Offset(size.width, size.height),
     ),
@@ -157,7 +264,7 @@ fun Modifier.neuSurface(
   pressed: Boolean,
   cornerRadius: Dp = 14.dp,
   color: Color = Jn.Card,
-  pressedColor: Color = Color(0xFF151619),
+  pressedColor: Color = Jn.Pressed,
 ): Modifier = if (pressed) neuPressed(cornerRadius, pressedColor) else neuRaised(cornerRadius, color = color)
 
 /** Titles in NType (Nothing's headline face) when the phone has it, else a monospace face. */
@@ -178,9 +285,12 @@ private fun typography(): Typography {
 fun dotFamily(): FontFamily = NothingFonts.family(NothingFont.NDOT_57)
 
 @Composable
-fun PcRemoteTheme(@Suppress("UNUSED_PARAMETER") theme: Int = 0, content: @Composable () -> Unit) {
+fun PcRemoteTheme(theme: Int = 0, content: @Composable () -> Unit) {
+  val spec = AppThemes.getOrElse(theme) { AppThemes[0] }
+  Jn.apply(spec)
+  val scheme = remember(spec) { buildColorScheme(spec) }
   val typo = remember { typography() }
   CompositionLocalProvider(LocalStatusColors provides StatusColors(Jn.White, Jn.Muted, Jn.Red)) {
-    MaterialTheme(colorScheme = DarkNeumorphic, typography = typo, content = content)
+    MaterialTheme(colorScheme = scheme, typography = typo, content = content)
   }
 }

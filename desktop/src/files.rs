@@ -60,15 +60,32 @@ fn u16_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&b);
 }
 
-/// Upload. Frame 1: name_len u16, name, size u64. Then data frames. Reply: [0] = saved.
-pub fn receive(mut s: Secure, shared: &Arc<Mutex<Shared>>, from: &str) -> std::io::Result<()> {
+/// Upload. Frame 1: name_len u16, name, size u64[, dest_len u16, dest_dir]. Then data frames. Reply: [0] = saved.
+pub fn receive(mut s: Secure, shared: &Arc<Mutex<Shared>>, from: &str, files_allowed: bool) -> std::io::Result<()> {
     let head = s.recv()?;
     let mut r = crate::proto::Reader::new(&head);
     let n = r.u16().unwrap_or(0) as usize;
     let name = safe_name(&String::from_utf8_lossy(r.take(n).unwrap_or(b"file")));
     let size = r.u64().unwrap_or(0);
+    let dest_len = r.u16().unwrap_or(0) as usize;
+    let custom_dest = if dest_len > 0 {
+        if !files_allowed {
+            let _ = s.send(&[0xFF]);
+            return Ok(());
+        }
+        let raw = String::from_utf8_lossy(r.take(dest_len).unwrap_or(&[])).to_string();
+        let p = PathBuf::from(&raw);
+        if p.is_dir() {
+            Some(p)
+        } else {
+            let _ = s.send(&[1]);
+            return Ok(());
+        }
+    } else {
+        None
+    };
 
-    let dir = download_dir();
+    let dir = custom_dest.clone().unwrap_or_else(download_dir);
     std::fs::create_dir_all(&dir)?;
     let path = unique(&dir, &name);
     let part = path.with_extension("part-pcremote");
@@ -92,11 +109,15 @@ pub fn receive(mut s: Secure, shared: &Arc<Mutex<Shared>>, from: &str) -> std::i
     std::fs::rename(&part, &path)?;
     s.send(&[0])?;
 
+    let where_saved = custom_dest
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "Downloads\\PC Remote".to_string());
     let mut sh = shared.lock().unwrap();
     sh.last_received = Some(path.clone());
     sh.balloons.push((
         format!("Received from {from}"),
-        format!("{} saved in Downloads\\PC Remote. Click to open the folder.", path.file_name().unwrap().to_string_lossy()),
+        format!("{} saved in {where_saved}. Click to open the folder.", path.file_name().unwrap().to_string_lossy()),
     ));
     drop(sh);
     notify_ui(NOTIFY_REFRESH);
@@ -357,6 +378,62 @@ pub fn open_in_explorer(path: &str) -> bool {
             .raw_arg(format!("/select,\"{}\"", path.replace('"', "")))
             .spawn()
             .is_ok()
+    }
+}
+
+/// Opens or runs [path] on the PC using Windows' default handler (ShellExecuteW).
+pub fn launch_on_pc(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        return false;
+    }
+    let wide_path: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
+    let dir_str = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
+    let wide_dir: Vec<u16> = dir_str.encode_utf16().chain(Some(0)).collect();
+    let open: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let rc = windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            open.as_ptr(),
+            wide_path.as_ptr(),
+            std::ptr::null(),
+            if dir_str.is_empty() { std::ptr::null() } else { wide_dir.as_ptr() },
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+        rc as isize > 32
+    }
+}
+
+/// Renames `old_path` to `new_name` in the same parent folder.
+pub fn rename_entry(old_path: &str, new_name: &str) -> bool {
+    if old_path.is_empty() || new_name.trim().is_empty() {
+        return false;
+    }
+    let clean = safe_name(new_name);
+    let src = Path::new(old_path);
+    let Some(parent) = src.parent() else { return false };
+    let dst = parent.join(clean);
+    if src == dst || dst.exists() {
+        return false;
+    }
+    std::fs::rename(src, dst).is_ok()
+}
+
+/// Deletes a file or folder (`remove_dir_all`) at `path`.
+pub fn delete_entry(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let p = Path::new(path);
+    if p.is_dir() {
+        std::fs::remove_dir_all(p).is_ok()
+    } else if p.exists() {
+        std::fs::remove_file(p).is_ok()
+    } else {
+        false
     }
 }
 

@@ -103,7 +103,7 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
     match kind {
         proto::STREAM_SCREEN => crate::screen::serve(sec),
         proto::STREAM_AUDIO => crate::audio::serve(sec),
-        proto::STREAM_UPLOAD => crate::files::receive(sec, &shared, &name),
+        proto::STREAM_UPLOAD => crate::files::receive(sec, &shared, &name, files_allowed),
         proto::STREAM_DOWNLOAD => crate::files::send_pending(sec, &shared),
         proto::STREAM_LIST if files_allowed => {
             let path = String::from_utf8_lossy(&sec.recv()?).to_string();
@@ -124,8 +124,35 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
             let ok = crate::files::open_in_explorer(&path);
             sec.send(&[if ok { 0 } else { 1 }])
         }
+        proto::STREAM_LAUNCH if files_allowed => {
+            let path = String::from_utf8_lossy(&sec.recv()?).to_string();
+            let ok = crate::files::launch_on_pc(&path);
+            sec.send(&[if ok { 0 } else { 1 }])
+        }
+        proto::STREAM_RENAME if files_allowed => {
+            let msg = sec.recv()?;
+            let mut r = crate::proto::Reader::new(&msg);
+            let old_len = r.u16().unwrap_or(0) as usize;
+            let old_path = String::from_utf8_lossy(r.take(old_len).unwrap_or(&[])).to_string();
+            let new_len = r.u16().unwrap_or(0) as usize;
+            let new_name = String::from_utf8_lossy(r.take(new_len).unwrap_or(&[])).to_string();
+            let ok = crate::files::rename_entry(&old_path, &new_name);
+            sec.send(&[if ok { 0 } else { 1 }])
+        }
+        proto::STREAM_DELETE if files_allowed => {
+            let path = String::from_utf8_lossy(&sec.recv()?).to_string();
+            let ok = crate::files::delete_entry(&path);
+            sec.send(&[if ok { 0 } else { 1 }])
+        }
         // browsing turned off on the PC
-        proto::STREAM_LIST | proto::STREAM_GET | proto::STREAM_READ | proto::STREAM_THUMB | proto::STREAM_EXPLORER => {
+        proto::STREAM_LIST
+        | proto::STREAM_GET
+        | proto::STREAM_READ
+        | proto::STREAM_THUMB
+        | proto::STREAM_EXPLORER
+        | proto::STREAM_LAUNCH
+        | proto::STREAM_RENAME
+        | proto::STREAM_DELETE => {
             sec.send(&[0xFF])
         }
         proto::STREAM_SCREENSHOT => match crate::screen::screenshot_png() {
@@ -164,6 +191,7 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
             crate::clip::set(&String::from_utf8_lossy(&data));
             sec.send(&[0])
         }
+        proto::STREAM_CLIP_HISTORY => sec.send(&crate::clip::history_encoded()),
         _ => Ok(()),
     }
 }

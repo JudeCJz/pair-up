@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import com.pcremote.app.data.Transfers
 import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.Proto
+import com.pcremote.app.ui.NeuCard
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.app
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +62,7 @@ fun V14aMoreEntries() {
 
 @Composable
 private fun ExtraOpenCard(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-  Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+  NeuCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
       Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
       Spacer(Modifier.size(16.dp))
@@ -87,7 +88,7 @@ private fun PcPhotoCard() {
   var preview by remember { mutableStateOf<ImageBitmap?>(null) }
   val turnedOff = state is LinkState.Online && caps and Proto.CAP_CAMERA == 0
 
-  Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+  NeuCard(modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.PhotoCamera, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))

@@ -5,12 +5,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -296,3 +298,22 @@ fun StatusDot(state: LinkState, size: Dp = 10.dp) {
 
 @Composable
 fun Gap(h: Int = 8) = Spacer(Modifier.height(h.dp))
+
+/** Dark neumorphic raised card container (flat inside, no nested card borders). */
+@Composable
+fun NeuCard(
+  modifier: Modifier = Modifier,
+  onClick: (() -> Unit)? = null,
+  radius: Dp = Ui.KeyRadius,
+  color: Color = Jn.Card,
+  content: @Composable ColumnScope.() -> Unit,
+) {
+  val shape = RoundedCornerShape(radius)
+  Column(
+    modifier = modifier
+      .neuRaised(radius, elevation = 4.dp, color = color)
+      .clip(shape)
+      .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
+    content = content,
+  )
+}

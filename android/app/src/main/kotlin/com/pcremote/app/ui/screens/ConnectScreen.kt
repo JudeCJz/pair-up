@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.pcremote.app.data.SavedPc
 import com.pcremote.app.net.Discovery
+import com.pcremote.app.ui.NeuCard
 import com.pcremote.app.net.FoundPc
 import com.pcremote.app.net.PairResult
 import com.pcremote.app.ui.BackTo
@@ -185,11 +186,11 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
 
       items(found, key = { it.host }) { pc ->
         val paired = isSaved(pc)
-        Card(
+        NeuCard(
           onClick = {
             if (paired) onPaired(SavedPc(pc.host, saved!!.name, saved.token, saved.key)) else pairTarget = pc
           },
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+          modifier = Modifier.fillMaxWidth(),
         ) {
           ListItem(
             colors = ListItemDefaults.colors(containerColor = Color.Transparent),
@@ -252,7 +253,7 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
 private fun UsbCableCard(usbUp: Boolean) {
   val context = LocalContext.current
   var open by rememberSaveable { mutableStateOf(false) }
-  Card(onClick = { open = !open }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+  NeuCard(onClick = { open = !open }, modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.Usb, null, tint = MaterialTheme.colorScheme.primary)

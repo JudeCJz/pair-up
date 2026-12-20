@@ -1,12 +1,16 @@
 package com.pcremote.app.data
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.app.NotificationCompat
 import com.pcremote.app.net.Proto
 import com.pcremote.app.net.Streams
 import java.io.File
@@ -67,6 +71,36 @@ object Transfers {
   private val _state = MutableStateFlow<TransferState>(TransferState.Idle)
   val state: StateFlow<TransferState> = _state.asStateFlow()
   private val lock = Mutex()
+  private const val NOTIF_CH = "transfers"
+  private const val NOTIF_ID = 47802
+  private var lastNotifAt = 0L
+
+  private fun notifyTransfer(context: Context, upload: Boolean, title: String, text: String, pct: Int, ongoing: Boolean) {
+    runCatching {
+      val now = SystemClock.uptimeMillis()
+      if (ongoing && now - lastNotifAt < 400L) return
+      lastNotifAt = now
+      val nm = context.getSystemService(NotificationManager::class.java) ?: return
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm.getNotificationChannel(NOTIF_CH) == null) {
+        nm.createNotificationChannel(NotificationChannel(NOTIF_CH, "File transfers", NotificationManager.IMPORTANCE_LOW))
+      }
+      val icon = when {
+        !ongoing -> android.R.drawable.stat_sys_download_done
+        upload -> android.R.drawable.stat_sys_upload
+        else -> android.R.drawable.stat_sys_download
+      }
+      val b = NotificationCompat.Builder(context, NOTIF_CH)
+        .setSmallIcon(icon)
+        .setContentTitle(title)
+        .setContentText(text)
+        .setOnlyAlertOnce(true)
+        .setSilent(true)
+        .setOngoing(ongoing)
+        .setAutoCancel(!ongoing)
+      if (ongoing) b.setProgress(100, pct.coerceIn(0, 100), false) else b.setProgress(0, 0, false)
+      nm.notify(NOTIF_ID, b.build())
+    }
+  }
 
   private fun describe(context: Context, uri: Uri): Pair<String, Long> {
     var name = uri.lastPathSegment ?: "file"
@@ -80,22 +114,24 @@ object Transfers {
     return name to size
   }
 
-  /** Sends files to the PC's Downloads\PC Remote folder. Returns true if all arrived. */
-  suspend fun send(context: Context, uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
+  /** Sends files to [destDir] on the PC (or Downloads\PC Remote when null). Returns true if all arrived. */
+  suspend fun send(context: Context, uris: List<Uri>, destDir: String? = null): Boolean = withContext(Dispatchers.IO) {
     lock.withLock {
       var ok = 0
+      val destBytes = destDir?.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.UTF_8)
       for ((i, uri) in uris.withIndex()) {
         val (name, knownSize) = describe(context, uri)
         try {
           // Size must be sent first; when the provider doesn't know it, count it once.
           val size = if (knownSize >= 0) knownSize else context.contentResolver.openInputStream(uri)!!.use { it.skip(Long.MAX_VALUE) }
           Streams.open(context, Proto.STREAM_UPLOAD).use { s ->
-            // Frame 1: name_len u16, name, size u64. Then encrypted data frames.
+            // Frame 1: name_len u16, name, size u64[, dest_len u16, dest_dir]. Then encrypted data frames.
             val nameBytes = name.toByteArray(Charsets.UTF_8).take(400).toByteArray()
-            s.send(
-              java.nio.ByteBuffer.allocate(2 + nameBytes.size + 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-                .putShort(nameBytes.size.toShort()).put(nameBytes).putLong(size).array(),
-            )
+            val extra = if (destBytes != null) 2 + destBytes.size else 0
+            val bb = java.nio.ByteBuffer.allocate(2 + nameBytes.size + 8 + extra).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+              .putShort(nameBytes.size.toShort()).put(nameBytes).putLong(size)
+            if (destBytes != null) bb.putShort(destBytes.size.toShort()).put(destBytes)
+            s.send(bb.array())
             var sent = 0L
             var lastShown = 0L
             context.contentResolver.openInputStream(uri)!!.use { input ->
@@ -107,21 +143,28 @@ object Transfers {
                 sent += n
                 if (sent - lastShown > 256 * 1024 || sent == size) {
                   lastShown = sent
-                  _state.value = TransferState.Sending(name, i + 1, uris.size, if (size > 0) sent.toFloat() / size else 1f)
+                  val prog = if (size > 0) sent.toFloat() / size else 1f
+                  _state.value = TransferState.Sending(name, i + 1, uris.size, prog)
+                  notifyTransfer(context, true, "Sending (${i + 1}/${uris.size})", name, (prog * 100).toInt(), true)
                 }
               }
             }
-            if (s.recv().firstOrNull()?.toInt() != 0) throw java.io.IOException("PC didn't confirm")
+            val ack = s.recv().firstOrNull()?.toInt() ?: -1
+            if (ack == 0xFF.toByte().toInt()) throw Streams.BrowsingOff()
+            if (ack != 0) throw java.io.IOException("PC didn't confirm")
           }
           ok++
         } catch (e: Exception) {
-          _state.value = TransferState.Failed(failText(e, name))
+          val msg = failText(e, name)
+          _state.value = TransferState.Failed(msg)
+          notifyTransfer(context, true, "Upload failed", msg, 0, false)
           return@withContext false
         }
       }
-      _state.value = TransferState.Done(
-        if (ok == 1) "Sent to the PC: Downloads\\PC Remote" else "$ok files sent to the PC: Downloads\\PC Remote",
-      )
+      val where = destDir?.takeIf { it.isNotEmpty() } ?: "Downloads\\PC Remote"
+      val doneMsg = if (ok == 1) "Sent to the PC: $where" else "$ok files sent to the PC: $where"
+      _state.value = TransferState.Done(doneMsg)
+      notifyTransfer(context, true, "Upload complete", doneMsg, 100, false)
       true
     }
   }
@@ -172,17 +215,21 @@ object Transfers {
     lock.withLock {
       try {
         _state.value = TransferState.Receiving(entry.name, 0f)
+        notifyTransfer(context, false, "Downloading", entry.name, 0, true)
         saveDownload(context, entry.name) { out ->
           Streams.download(context, entry.path, write = { out.write(it) }) { p ->
             _state.value = TransferState.Receiving(entry.name, p)
+            notifyTransfer(context, false, "Downloading", entry.name, (p * 100).toInt(), true)
           }
         }
-        _state.value = TransferState.Done("Saved ${entry.name} in Downloads/PC Remote")
+        val doneMsg = "Saved ${entry.name} in Downloads/PC Remote"
+        _state.value = TransferState.Done(doneMsg)
+        notifyTransfer(context, false, "Download complete", doneMsg, 100, false)
         true
       } catch (e: Exception) {
-        _state.value = TransferState.Failed(
-          if (e is Streams.BrowsingOff) "File browsing is turned off on the PC (tray menu)." else failText(e, entry.name),
-        )
+        val msg = if (e is Streams.BrowsingOff) "File browsing is turned off on the PC (tray menu)." else failText(e, entry.name)
+        _state.value = TransferState.Failed(msg)
+        notifyTransfer(context, false, "Download failed", msg, 0, false)
         false
       }
     }

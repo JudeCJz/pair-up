@@ -141,8 +141,8 @@ class SpeakerService : Service() {
                         if (pct <= 100) {
                           e.enabled = false
                         } else {
-                          // Up to +18 dB in Android's AudioFlinger at 400 %, on top of PCM boost.
-                          e.setTargetGain(((pct - 100) * 6).coerceIn(0, 1800))
+                          // Up to +30 dB in AudioFlinger at 400 %, paired with soft-saturated PCM boost.
+                          e.setTargetGain(((pct - 100) * 10).coerceIn(0, 3000))
                           e.enabled = true
                         }
                       }
@@ -182,36 +182,25 @@ class SpeakerService : Service() {
     fun process(b: ByteArray, off: Int, len: Int, percent: Int) {
       val target = percent.coerceIn(MIN_PCT, MAX_PCT) / 100f
       if (target == 1f && gain == 1f) {
-        reduction = 1f
         return // fast path: untouched
       }
       var g = gain
-      var gr = reduction
       var i = off
       val end = off + len
       while (i < end) {
         g += (target - g) * ramp
         val l = ((b[i].toInt() and 0xFF) or (b[i + 1].toInt() shl 8)) * (g / 32768f)
         val r = ((b[i + 2].toInt() and 0xFF) or (b[i + 3].toInt() shl 8)) * (g / 32768f)
-        val peak = max(abs(l), abs(r))
-        val want = if (peak > CEILING) CEILING / peak else 1f
-        gr += (want - gr) * (if (want < gr) attack else release)
-        put(b, i, knee(l * gr))
-        put(b, i + 2, knee(r * gr))
+        // Smooth tanh saturation keeps full 4x gain on quiet/mid audio without pumping loud peaks down.
+        put(b, i, saturate(l))
+        put(b, i + 2, saturate(r))
         i += 4
       }
-      // Settle exactly on 1 so the fast path takes over again after returning to 100 %.
       gain = if (abs(target - g) < 0.0005f) target else g
-      reduction = gr
     }
 
-    /** Linear up to [KNEE], then a tanh curve that approaches (never reaches) full scale. */
-    private fun knee(v: Float): Float {
-      val a = abs(v)
-      if (a <= KNEE) return v
-      val y = KNEE + (1f - KNEE) * tanh((a - KNEE) / (1f - KNEE))
-      return if (v < 0f) -y else y
-    }
+    private fun saturate(v: Float): Float =
+      if (abs(v) <= 0.7f) v else (0.7f + 0.29f * tanh((abs(v) - 0.7f) / 0.29f)) * if (v < 0f) -1f else 1f
 
     private fun put(b: ByteArray, i: Int, v: Float) {
       val s = (v * 32767f).roundToInt().coerceIn(-32768, 32767)

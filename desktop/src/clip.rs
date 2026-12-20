@@ -1,10 +1,79 @@
-//! Windows clipboard text, read and written on request from the phone.
+//! Windows clipboard text, read/written on request and watched for history.
 
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
 use windows_sys::Win32::System::DataExchange::*;
 use windows_sys::Win32::System::Memory::*;
 
 const CF_UNICODETEXT: u32 = 13;
+const MAX_HISTORY: usize = 25;
+const MAX_ITEM_BYTES: usize = 64 * 1024;
+
+static HISTORY: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
+static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
+
+fn history_lock() -> &'static Mutex<VecDeque<String>> {
+    HISTORY.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_HISTORY)))
+}
+
+fn record(text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let clipped = if text.len() > MAX_ITEM_BYTES {
+        let mut end = MAX_ITEM_BYTES;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text[..end].to_string()
+    } else {
+        text.to_string()
+    };
+    let mut h = history_lock().lock().unwrap();
+    h.retain(|x| x != &clipped);
+    h.push_front(clipped);
+    while h.len() > MAX_HISTORY {
+        h.pop_back();
+    }
+}
+
+/// Checks if the Windows clipboard sequence changed and records the latest text.
+pub fn poll_now() {
+    let seq = unsafe { GetClipboardSequenceNumber() };
+    if seq != 0 && seq != LAST_SEQ.swap(seq, Ordering::AcqRel) {
+        if let Some(t) = get() {
+            record(&t);
+        }
+    }
+}
+
+/// Starts a lightweight background watcher that records copied text into history.
+pub fn start_watcher() {
+    let _ = std::thread::Builder::new().name("clip-watch".into()).spawn(|| {
+        poll_now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(800));
+            poll_now();
+        }
+    });
+}
+
+/// Encodes history as `[count u16, (len u32, utf8 bytes)...]`.
+pub fn history_encoded() -> Vec<u8> {
+    poll_now();
+    let h = history_lock().lock().unwrap();
+    let count = h.len().min(u16::MAX as usize);
+    let mut out = Vec::with_capacity(2 + count * 32);
+    out.extend_from_slice(&(count as u16).to_le_bytes());
+    for item in h.iter().take(count) {
+        let b = item.as_bytes();
+        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        out.extend_from_slice(b);
+    }
+    out
+}
 
 /// The clipboard can be busy for a moment (another app has it open); retry briefly.
 fn open() -> bool {
@@ -46,6 +115,7 @@ pub fn get() -> Option<String> {
 }
 
 pub fn set(text: &str) {
+    record(text);
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     if !open() {
         return;
@@ -63,4 +133,5 @@ pub fn set(text: &str) {
         }
         CloseClipboard();
     }
+    LAST_SEQ.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Release);
 }

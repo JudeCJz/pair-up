@@ -60,6 +60,7 @@ import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.neuPressed
+import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.neuSurface
 import com.pcremote.app.ui.rememberHaptic
 import com.pcremote.app.ui.settings
@@ -287,9 +288,8 @@ private fun ScrollStrip(modifier: Modifier) {
   Box(
     modifier
       .systemGestureExclusion()
+      .neuPressed(Ui.SurfaceRadius)
       .clip(shape)
-      .background(MaterialTheme.colorScheme.surfaceContainer)
-      .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
       .semantics { contentDescription = "Scroll wheel. Drag up or down to scroll." }
       .pointerInput(Unit) {
         var acc = 0f
@@ -304,7 +304,15 @@ private fun ScrollStrip(modifier: Modifier) {
       },
     contentAlignment = Alignment.Center,
   ) {
-    Icon(Icons.Filled.UnfoldMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    Box(
+      Modifier
+        .width(28.dp)
+        .height(48.dp)
+        .neuRaised(12.dp, elevation = 3.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(Icons.Filled.UnfoldMore, null, tint = Jn.Muted, modifier = Modifier.size(18.dp))
+    }
   }
 }
 

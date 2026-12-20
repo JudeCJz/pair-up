@@ -675,6 +675,7 @@ fn show_menu(hwnd: HWND) {
     let autostart = autostart_enabled();
     unsafe {
         let m = CreatePopupMenu();
+        let files_sub = CreatePopupMenu();
         let sub = CreatePopupMenu();
         let add = |menu: HMENU, flags: u32, id: usize, text: &str| {
             AppendMenuW(menu, flags, id, w(text).as_ptr());
@@ -682,43 +683,44 @@ fn show_menu(hwnd: HWND) {
         let status = if error {
             "Not working".to_string()
         } else if connected.is_empty() {
-            "Waiting for a phone…".to_string()
+            "Waiting for phone…".to_string()
         } else {
             format!("Connected: {}", connected.join(", "))
         };
         add(m, MF_STRING | MF_GRAYED, ID_STATUS, &status);
         add(m, MF_SEPARATOR, 0, "");
         if error {
-            add(m, MF_STRING, ID_PAIR, "Show problem details…");
+            add(m, MF_STRING, ID_PAIR, "Show problem…");
         } else {
-            add(m, MF_STRING, ID_QR, "Pair with QR code…");
-            add(m, MF_STRING, ID_PAIR, &format!("Pair with PIN…   ({pin})"));
+            add(m, MF_STRING, ID_QR, "Pair with QR…");
+            add(m, MF_STRING, ID_PAIR, &format!("Pair with PIN… ({pin})"));
         }
-        add(m, MF_SEPARATOR, 0, "");
-        add(m, MF_STRING, ID_SEND_FILE, "Send a file to phone…");
-        add(m, MF_STRING, ID_OPEN_RECEIVED, "Open received files");
-        add(m, MF_SEPARATOR, 0, "");
+
+        // Files submenu
+        add(files_sub, MF_STRING, ID_SEND_FILE, "Send a file to phone…");
+        add(files_sub, MF_STRING, ID_OPEN_RECEIVED, "Open received folder");
+        AppendMenuW(m, MF_POPUP, files_sub as usize, w("Files").as_ptr());
 
         // Settings submenu: permissions, pairing management, and one-time setup.
         add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
-        add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, POWER_LABEL);
-        add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow phones to browse and download files");
-        add(sub, MF_STRING | if camera { MF_CHECKED } else { 0 }, ID_CAMERA, "Allow phones to take camera photos");
+        add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, "Allow power controls");
+        add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow file browsing");
+        add(sub, MF_STRING | if camera { MF_CHECKED } else { 0 }, ID_CAMERA, "Allow camera photos");
         add(sub, MF_SEPARATOR, 0, "");
         add(sub, MF_STRING, ID_NEW_PIN, "Change PIN");
-        add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget all paired phones…");
-        add(sub, MF_SEPARATOR, 0, "");
+        add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget paired phones…");
         if !gamepad_ok {
-            add(sub, MF_STRING, ID_GAMEPAD, "Install gamepad driver (ViGEmBus)…");
+            add(sub, MF_SEPARATOR, 0, "");
+            add(sub, MF_STRING, ID_GAMEPAD, "Install gamepad driver…");
         }
         if !is_admin() {
-            add(sub, MF_STRING, ID_ADMIN, "Restart as administrator…");
+            add(sub, MF_STRING, ID_ADMIN, "Restart as admin…");
         }
         add(sub, MF_STRING, ID_FIREWALL, "Fix firewall…");
         AppendMenuW(m, MF_POPUP, sub as usize, w("Settings").as_ptr());
 
         add(m, MF_SEPARATOR, 0, "");
-        add(m, MF_STRING, ID_QUIT, "Quit PC Remote");
+        add(m, MF_STRING, ID_QUIT, "Quit");
         SetMenuDefaultItem(m, ID_QR as u32, 0);
 
         let mut pt = POINT { x: 0, y: 0 };

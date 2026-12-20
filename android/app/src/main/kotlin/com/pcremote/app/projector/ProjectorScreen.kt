@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Ui
+import com.pcremote.app.ui.neuRaised
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -349,7 +350,7 @@ private fun StatusLine(text: String, color: androidx.compose.ui.graphics.Color, 
 private fun Panel(content: @Composable () -> Unit) {
   val shape = RoundedCornerShape(Ui.SurfaceRadius)
   Column(
-    Modifier.fillMaxWidth().clip(shape).background(Jn.Card).border(1.dp, Jn.Border, shape).padding(16.dp),
+    Modifier.fillMaxWidth().neuRaised(Ui.SurfaceRadius, elevation = 5.dp).clip(shape).padding(16.dp),
   ) { content() }
 }
 
@@ -359,9 +360,8 @@ private fun Choice(icon: ImageVector, title: String, subtitle: String, enabled: 
   Row(
     Modifier
       .fillMaxWidth()
+      .neuRaised(Ui.SurfaceRadius, elevation = 5.dp)
       .clip(shape)
-      .background(Jn.Card)
-      .border(1.dp, Jn.Border, shape)
       .clickable(enabled = enabled, onClick = onClick)
       .padding(16.dp),
     verticalAlignment = Alignment.CenterVertically,

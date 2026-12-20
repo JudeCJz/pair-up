@@ -342,7 +342,7 @@ fun KeyboardScreen() {
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = Ui.ScreenPadding, vertical = 8.dp),
+        .padding(horizontal = 8.dp, vertical = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -353,7 +353,7 @@ fun KeyboardScreen() {
       )
       Box(
         modifier = Modifier
-          .size(40.dp)
+          .size(34.dp)
           .then(if (wideLandscape) Modifier.neuPressed(10.dp, Jn.Red) else Modifier.neuRaised(10.dp, elevation = 3.dp))
           .clip(RoundedCornerShape(10.dp))
           .clickable { wideLandscape = !wideLandscape },
@@ -363,7 +363,7 @@ fun KeyboardScreen() {
           Icons.Filled.ScreenRotation,
           contentDescription = if (wideLandscape) "Exit landscape keyboard" else "Landscape QWERTY keyboard",
           tint = if (wideLandscape) Jn.White else Jn.Muted,
-          modifier = Modifier.size(18.dp),
+          modifier = Modifier.size(16.dp),
         )
       }
     }
@@ -406,7 +406,7 @@ private fun KeyboardTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Mod
           .then(if (active) Modifier.neuRaised(9.dp, elevation = 3.dp, color = Jn.Red) else Modifier)
           .clip(itemShape)
           .clickable { onSelect(idx) }
-          .padding(vertical = 9.dp),
+          .padding(vertical = 6.dp),
         contentAlignment = Alignment.Center,
       ) {
         Text(
@@ -423,9 +423,9 @@ private fun KeyboardTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Mod
 @Composable
 private fun KeysTab(kb: KeyboardModel, modifier: Modifier = Modifier) {
   BoxWithConstraints(modifier) {
-    val padH = 6.dp
-    val padV = 6.dp
-    val gap = if (maxWidth > maxHeight) 5.dp else 4.dp
+    val padH = 2.dp
+    val padV = 2.dp
+    val gap = 3.dp
     val kbW = (maxWidth - padH * 2).coerceAtLeast(100.dp)
     val kbH = (maxHeight - padV * 2).coerceAtLeast(150.dp)
     val unit = kbW / GRID_UNITS

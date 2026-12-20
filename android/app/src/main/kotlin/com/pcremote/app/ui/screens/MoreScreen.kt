@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,6 +66,7 @@ import com.pcremote.app.SpeakerState
 import com.pcremote.app.data.TransferState
 import com.pcremote.app.data.Transfers
 import com.pcremote.app.net.Streams
+import com.pcremote.app.ui.NeuCard
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
 import kotlinx.coroutines.Dispatchers
@@ -71,14 +77,14 @@ import kotlinx.coroutines.withContext
 @Composable
 fun MoreScreen(onGamepad: () -> Unit) {
   // Sub-pages drawn in the More tab's place (back arrow / back gesture returns here).
-  var showFiles by rememberSaveable { mutableStateOf(false) }
-  if (showFiles) {
-    FileBrowserScreen(onBack = { showFiles = false })
-    return
-  }
   var showSlides by rememberSaveable { mutableStateOf(false) }
   if (showSlides) {
     SlidesScreen(onBack = { showSlides = false })
+    return
+  }
+  var showScreenshots by rememberSaveable { mutableStateOf(false) }
+  if (showScreenshots) {
+    ScreenshotsGalleryScreen(onBack = { showScreenshots = false })
     return
   }
   val context = LocalContext.current
@@ -102,9 +108,18 @@ fun MoreScreen(onGamepad: () -> Unit) {
       ).joinToString("   ")
       Text(line, fontFamily = com.pcremote.app.ui.dotFamily(), style = MaterialTheme.typography.titleMedium)
     }
-    FilesCard(onBrowse = { showFiles = true })
-    OpenCard(Icons.Filled.Screenshot, "Screenshot", "Saved to Pictures/PC Remote") {
-      scope.launch { Transfers.screenshot(context) }
+    FeatureCard(Icons.Filled.Screenshot, "Screenshots", "Capture or browse saved screenshots") {
+      Spacer(Modifier.height(12.dp))
+      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(
+          onClick = { scope.launch { Transfers.screenshot(context) } },
+          modifier = Modifier.weight(1f),
+        ) { Text("Take", maxLines = 1) }
+        OutlinedButton(
+          onClick = { showScreenshots = true },
+          modifier = Modifier.weight(1f),
+        ) { Text("Gallery", maxLines = 1) }
+      }
     }
     WidgetsCard()
     OpenCard(Icons.Filled.SportsEsports, "Gamepad", "Xbox controller", onGamepad)
@@ -127,7 +142,7 @@ fun MoreScreen(onGamepad: () -> Unit) {
 
 @Composable
 private fun OpenCard(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-  Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+  NeuCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
       Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
       Spacer(Modifier.size(16.dp))
@@ -148,7 +163,7 @@ private fun OpenCard(icon: ImageVector, title: String, subtitle: String, onClick
 private fun WidgetsCard() {
   val context = LocalContext.current
   var open by rememberSaveable { mutableStateOf(false) }
-  Card(onClick = { open = !open }, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+  NeuCard(onClick = { open = !open }, modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Filled.GridView, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
@@ -194,7 +209,7 @@ private fun WidgetsCard() {
 
 @Composable
 private fun FeatureCard(icon: ImageVector, title: String, subtitle: String, trailing: (@Composable () -> Unit)? = null, body: @Composable () -> Unit) {
-  Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
+  NeuCard(modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.fillMaxWidth().padding(16.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
@@ -217,26 +232,37 @@ private fun SpeakerCard() {
   val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { SpeakerService.start(context) }
   fun toggle(v: Boolean) {
     if (!v) return SpeakerService.stop(context)
-    // The "playing" notification (with its Stop button) needs permission on Android 13+.
     if (Build.VERSION.SDK_INT >= 33 &&
       ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
     ) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else SpeakerService.start(context)
   }
-  FeatureCard(
-    Icons.Filled.Speaker, "Phone as speaker", "PC sound on this phone",
-    trailing = { Switch(checked = on, onCheckedChange = ::toggle) },
-  ) {
-    val line = when (val s = state) {
-      SpeakerState.Off -> ""
-      SpeakerState.Connecting -> "Connecting…"
-      is SpeakerState.Playing -> "Playing"
-      is SpeakerState.Error -> s.message
+  val sub = when (val s = state) {
+    SpeakerState.Off -> "PC sound on this phone"
+    SpeakerState.Connecting -> "Connecting…"
+    is SpeakerState.Playing -> "Playing"
+    is SpeakerState.Error -> s.message
+  }
+  NeuCard(modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Speaker, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.size(12.dp))
+        Column(Modifier.weight(1f)) {
+          Text("Phone as speaker", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+          Text(
+            sub,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Switch(checked = on, onCheckedChange = ::toggle)
+      }
+      // v1.4 A boost
+      SpeakerBoostPercent() // v1.4.1: real gain in %, see SpeakerGain.kt
+      // /v1.4 A boost
     }
-    if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall,
-      color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
-    // v1.4 A boost
-    SpeakerBoostPercent() // v1.4.1: real gain in %, see SpeakerGain.kt
-    // /v1.4 A boost
   }
 }
 
@@ -245,56 +271,12 @@ private fun SpeakerCard() {
  * browse the PC's folders and download from them, and how files come from the PC by themselves.
  */
 @Composable
-private fun FilesCard(onBrowse: () -> Unit) {
-  val context = LocalContext.current
-  val scope = rememberCoroutineScope()
-  val state by Transfers.state.collectAsState()
-  val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-    if (uris.isNotEmpty()) scope.launch { Transfers.send(context, uris) }
-  }
-  val busy = state is TransferState.Sending || state is TransferState.Receiving
-  FeatureCard(Icons.Filled.Folder, "Files", "Send or receive files") {
-    Spacer(Modifier.height(4.dp))
-    Note("Send or receive files between this phone and the PC")
-    Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      Button(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.weight(1f)) {
-        Text("Send to PC", maxLines = 1, overflow = TextOverflow.Ellipsis)
-      }
-      OutlinedButton(onClick = onBrowse, modifier = Modifier.weight(1f)) {
-        Text("Get from PC", maxLines = 1, overflow = TextOverflow.Ellipsis)
-      }
-    }
-    Spacer(Modifier.height(10.dp))
-    Note("Send to PC: pick files on this phone; they land in the PC's Downloads\\PC Remote.")
-    Note("Get from PC: browse the PC's folders. Tap a file to view or play it straight from the PC; long-press a file or folder to download it (whole folders too). Needs \"Allow phones to browse and download files\" in the PC's tray menu.")
-    Note("From the PC: tray menu, Send a file to the phone. It arrives in Downloads/PC Remote as soon as the app is open.")
-    Note("From any app: Share, PC Remote.")
-
-    when (val s = state) {
-      is TransferState.Sending -> {
-        Spacer(Modifier.height(8.dp))
-        Text("Sending ${s.name} (${s.index} of ${s.count})", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
-      }
-      is TransferState.Receiving -> {
-        Spacer(Modifier.height(8.dp))
-        Text("Receiving ${s.name}", style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        LinearProgressIndicator(progress = { s.progress }, modifier = Modifier.fillMaxWidth())
-      }
-      is TransferState.Done -> { Spacer(Modifier.height(8.dp)); Text(s.message, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall) }
-      is TransferState.Failed -> { Spacer(Modifier.height(8.dp)); Text(s.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-      TransferState.Idle -> {}
-    }
-  }
-}
-
-@Composable
 private fun ClipboardCard() {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var busy by remember { mutableStateOf(false) }
   var result by remember { mutableStateOf<String?>(null) }
+  var history by remember { mutableStateOf<List<String>?>(null) }
   val cm = context.getSystemService(ClipboardManager::class.java)
 
   fun run(block: suspend () -> String) {
@@ -331,14 +313,31 @@ private fun ClipboardCard() {
             val text = withContext(Dispatchers.IO) { Streams.getPcClipboard(context) }
             if (text.isEmpty()) "PC clipboard is empty" else {
               cm?.setPrimaryClip(ClipData.newPlainText("From PC", text))
-              // Android 13+ shows its own "Copied" message.
               if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied from the PC", Toast.LENGTH_SHORT).show()
               "Copied to phone"
             }
           }
         },
-      ) { Text("PC → Phone") }
+      ) { Text("PC → Phone", maxLines = 1) }
     }
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(
+      enabled = !busy,
+      modifier = Modifier.fillMaxWidth(),
+      onClick = {
+        busy = true
+        scope.launch {
+          val list = runCatching { withContext(Dispatchers.IO) { Streams.getPcClipboardHistory(context) } }.getOrElse {
+            result = if (it is Streams.NotPaired) "Pair with a PC first." else "Update PC Remote on the PC or check connection"
+            null
+          }
+          if (list != null) {
+            if (list.isEmpty()) result = "PC clipboard history is empty" else history = list
+          }
+          busy = false
+        }
+      },
+    ) { Text("View PC clipboard history") }
     if (busy) {
       Spacer(Modifier.height(8.dp))
       CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -347,5 +346,35 @@ private fun ClipboardCard() {
       Spacer(Modifier.height(8.dp))
       Note(it)
     }
+  }
+  history?.let { items ->
+    AlertDialog(
+      onDismissRequest = { history = null },
+      title = { Text("PC clipboard history") },
+      text = {
+        LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          items(items) { entry ->
+            NeuCard(
+              onClick = {
+                cm?.setPrimaryClip(ClipData.newPlainText("From PC", entry))
+                Toast.makeText(context, "Copied to phone", Toast.LENGTH_SHORT).show()
+                history = null
+              },
+              modifier = Modifier.fillMaxWidth(),
+            ) {
+              Text(
+                entry,
+                style = MaterialTheme.typography.bodySmall,
+                color = com.pcremote.app.ui.Jn.White,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(12.dp),
+              )
+            }
+          }
+        }
+      },
+      confirmButton = { TextButton(onClick = { history = null }) { Text("Close") } },
+    )
   }
 }

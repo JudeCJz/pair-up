@@ -173,9 +173,8 @@ fun MacrosScreen(onBack: () -> Unit) {
               Row(
                 Modifier
                   .fillMaxWidth()
+                  .neuRaised(Ui.KeyRadius, elevation = 4.dp)
                   .clip(shape)
-                  .background(Jn.Card)
-                  .border(1.dp, Jn.Border, shape)
                   .clickable {
                     val m = Macro(UUID.randomUUID().toString(), tpl.name, tpl.steps, tpl.icon)
                     Macros.save(context, m)

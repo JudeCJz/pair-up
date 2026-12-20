@@ -13,6 +13,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +24,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -66,6 +69,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -248,18 +252,37 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
       )
     },
     bottomBar = {
-      NavigationBar(containerColor = Jn.Card) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .background(Jn.Black)
+          .navigationBarsPadding()
+          .padding(horizontal = 10.dp, vertical = 6.dp)
+          .height(50.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
         Tab.entries.forEach { t ->
-          NavigationBarItem(
-            selected = tab == t.ordinal,
-            onClick = {
-              if (t == Tab.SCREEN) lastTab = tab
-              tab = t.ordinal
-            },
-            icon = { Icon(t.icon, contentDescription = null) },
-            label = { Text(t.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            alwaysShowLabel = false,
-          )
+          val active = tab == t.ordinal
+          val shape = RoundedCornerShape(14.dp)
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .height(46.dp)
+              .then(if (active) Modifier.neuPressed(14.dp) else Modifier.neuRaised(14.dp, elevation = 3.dp))
+              .clip(shape)
+              .clickable {
+                if (t == Tab.SCREEN) lastTab = tab
+                tab = t.ordinal
+              },
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+          ) {
+            Icon(t.icon, contentDescription = t.title, tint = if (active) Jn.Red else Jn.Muted, modifier = Modifier.size(20.dp))
+            if (active) {
+              Text(t.title, fontSize = 10.sp, lineHeight = 11.sp, fontWeight = FontWeight.SemiBold, color = Jn.Red, maxLines = 1)
+            }
+          }
         }
       }
     },
@@ -347,8 +370,11 @@ private fun ConnectionChip(pc: SavedPc, state: LinkState, onClick: () -> Unit) {
   Surface(
     onClick = onClick,
     shape = RoundedCornerShape(50),
-    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-    modifier = Modifier.padding(end = 4.dp).semantics { stateDescription = statusText(state) },
+    color = Color.Transparent,
+    modifier = Modifier
+      .padding(end = 4.dp)
+      .neuRaised(50.dp, elevation = 3.dp, color = Jn.Card)
+      .semantics { stateDescription = statusText(state) },
   ) {
     Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
       StatusDot(state)

@@ -91,5 +91,6 @@ fn main() {
     } else if tray::autostart_enabled() {
         tray::set_autostart(true); // keep the path current if the exe moved
     }
+    clip::start_watcher();
     tray::run(shared, |hwnd| UI_HWND.store(hwnd, Ordering::Release));
 }

@@ -79,6 +79,14 @@ pub const STREAM_READ: u8 = 14;
 pub const STREAM_THUMB: u8 = 15;
 /// Open a file or folder in Windows File Explorer on the PC.
 pub const STREAM_EXPLORER: u8 = 16;
+/// Open or run a file on the PC with its default Windows handler (ShellExecuteW).
+pub const STREAM_LAUNCH: u8 = 17;
+/// PC clipboard text history list.
+pub const STREAM_CLIP_HISTORY: u8 = 18;
+/// Rename a file or folder on the PC.
+pub const STREAM_RENAME: u8 = 19;
+/// Delete a file or folder on the PC.
+pub const STREAM_DELETE: u8 = 20;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

@@ -3,8 +3,10 @@
 package com.pcremote.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -15,8 +17,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -57,10 +61,12 @@ import androidx.compose.ui.unit.sp
 import com.pcremote.app.BuildConfig
 import com.pcremote.app.data.SavedPc
 import com.pcremote.app.data.Settings
+import com.pcremote.app.ui.AppThemes
 import com.pcremote.app.ui.BackTo
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
+import com.pcremote.app.ui.neuPressed
 import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.settings
 import kotlin.math.roundToInt
@@ -105,7 +111,30 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         CompactSwitch("Tilt to steer (Gamepad)", s.tiltSteering) { v -> set { it.copy(tiltSteering = v) } }
       }
 
-      Category("App & Feedback") {
+      Category("App & Theme") {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          Text("Color theme", style = MaterialTheme.typography.bodyMedium, color = Jn.White)
+          FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AppThemes.forEach { t ->
+              val active = s.theme == t.id
+              val shape = RoundedCornerShape(10.dp)
+              Row(
+                Modifier
+                  .then(if (active) Modifier.neuPressed(10.dp, t.pressed) else Modifier.neuRaised(10.dp, elevation = 3.dp))
+                  .clip(shape)
+                  .then(if (active) Modifier.border(1.dp, t.accent, shape) else Modifier)
+                  .clickable { set { it.copy(theme = t.id) } }
+                  .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                Box(Modifier.size(12.dp).background(t.accent, CircleShape).border(1.dp, t.base, CircleShape))
+                Text(t.name, style = MaterialTheme.typography.labelMedium, color = if (active) Jn.White else Jn.Muted)
+              }
+            }
+          }
+        }
+        RowDivider()
         CompactSwitch("Vibrate on press", s.haptics) { v -> set { it.copy(haptics = v) } }
         RowDivider()
         CompactSwitch("Keep screen on while connected", s.keepScreenOn) { v -> set { it.copy(keepScreenOn = v) } }

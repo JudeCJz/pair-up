@@ -69,6 +69,7 @@ import com.pcremote.app.net.Proto
 import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Ui
+import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.dotFamily
 import java.util.Locale
@@ -81,7 +82,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 private const val CONTROLS_OFF = "Turn on 'Allow power controls' in the PC tray menu"
 
-private enum class Sort(val label: String) { CPU("CPU"), RAM("RAM"), NAME("Name") }
+private enum class Sort(val label: String) { CPU("CPU"), RAM("RAM") }
 
 /** JNToolz-style task manager for the PC: list every 2 s, tap a task to end it. */
 @Composable
@@ -98,7 +99,7 @@ fun TaskManagerScreen(onBack: () -> Unit) {
   var controlsOff by remember { mutableStateOf(false) }
   var refreshing by remember { mutableStateOf(false) }
   var sort by rememberSaveable { mutableStateOf(Sort.CPU) }
-  var appsOnly by rememberSaveable { mutableStateOf(true) }
+  var appsOnly by rememberSaveable { mutableStateOf(false) }
   var query by rememberSaveable { mutableStateOf("") }
   var confirm by remember { mutableStateOf<PcTask?>(null) }
   var ending by remember { mutableStateOf<Int?>(null) }
@@ -178,7 +179,6 @@ fun TaskManagerScreen(onBack: () -> Unit) {
         when (sort) {
           Sort.CPU -> compareByDescending<PcTask> { it.cpuTenths }.thenByDescending { it.memMb }
           Sort.RAM -> compareByDescending<PcTask> { it.memMb }.thenByDescending { it.cpuTenths }
-          Sort.NAME -> compareBy<PcTask, String>(String.CASE_INSENSITIVE_ORDER) { it.name }.thenBy { it.pid }
         },
       )
       .toList()
@@ -335,9 +335,8 @@ private fun TaskRow(t: PcTask, barFraction: Float, ending: Boolean, onClick: () 
   Column(
     Modifier
       .fillMaxWidth()
+      .neuRaised(Ui.KeyRadius, elevation = 4.dp)
       .clip(shape)
-      .background(Jn.Card)
-      .border(1.dp, Jn.Border, shape)
       .clickable(onClick = onClick)
       .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp),
   ) {

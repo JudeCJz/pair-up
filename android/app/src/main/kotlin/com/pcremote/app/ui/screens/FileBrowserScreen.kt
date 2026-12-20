@@ -2,9 +2,15 @@
 
 package com.pcremote.app.ui.screens
 
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -29,7 +35,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -37,10 +45,17 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,6 +63,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,12 +71,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,14 +125,42 @@ fun FileBrowserScreen(onBack: () -> Unit) {
   val isStart = currentPath.isEmpty()
 
   var entries by remember { mutableStateOf<List<RemoteEntry>>(emptyList()) }
+  val cachedEntries = remember { HashMap<String, List<RemoteEntry>>() }
+  val scrollPositions = remember { HashMap<String, Pair<Int, Int>>() }
   var loading by remember { mutableStateOf(true) }
   var browsingOff by remember { mutableStateOf(false) }
   var error by remember { mutableStateOf(false) }
   var retryKey by remember { mutableIntStateOf(0) }
+  fun reloadCurrent() {
+    cachedEntries.remove(currentPath)
+    retryKey++
+  }
   var viewing by remember { mutableStateOf<RemoteEntry?>(null) }
   var menuFor by remember { mutableStateOf<RemoteEntry?>(null) }
+  var renameFor by remember { mutableStateOf<RemoteEntry?>(null) }
+  var deleteFor by remember { mutableStateOf<RemoteEntry?>(null) }
+  var uploadTarget by remember { mutableStateOf<String?>(null) }
   val browserPrefs = remember { context.getSharedPreferences("file_browser", Context.MODE_PRIVATE) }
   var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", false)) }
+  val pickUpload = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    val target = uploadTarget
+    uploadTarget = null
+    if (uris.isNotEmpty() && target != null) {
+      scope.launch {
+        if (Transfers.send(context, uris, destDir = target) && target == currentPath) {
+          reloadCurrent()
+        }
+      }
+    }
+  }
+  fun sendToFolder(dirPath: String) {
+    uploadTarget = dirPath
+    pickUpload.launch(arrayOf("*/*"))
+  }
+  fun copyPath(path: String) {
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("PC path", path))
+    Toast.makeText(context, "Copied path", Toast.LENGTH_SHORT).show()
+  }
 
   val transferState by Transfers.state.collectAsState()
   val folderState by Transfers.folder.collectAsState()
@@ -138,11 +184,21 @@ fun FileBrowserScreen(onBack: () -> Unit) {
   BackHandler(onBack = ::goBack)
 
   LaunchedEffect(currentPath, retryKey) {
+    val cached = cachedEntries[currentPath]
+    if (cached != null) {
+      entries = cached
+      loading = false
+      browsingOff = false
+      error = false
+      return@LaunchedEffect
+    }
     loading = true
     browsingOff = false
     error = false
     try {
-      entries = withContext(Dispatchers.IO) { Streams.list(context, currentPath) }
+      val list = withContext(Dispatchers.IO) { Streams.list(context, currentPath) }
+      cachedEntries[currentPath] = list
+      entries = list
     } catch (e: CancellationException) {
       throw e
     } catch (_: Streams.BrowsingOff) {
@@ -211,6 +267,14 @@ fun FileBrowserScreen(onBack: () -> Unit) {
             )
           }
         }
+        if (!isStart) {
+          IconButton(onClick = { copyPath(currentPath) }) {
+            Icon(Icons.Filled.ContentCopy, contentDescription = "Copy folder path", tint = Jn.White)
+          }
+          IconButton(onClick = { sendToFolder(currentPath) }) {
+            Icon(Icons.Filled.UploadFile, contentDescription = "Send file here", tint = Jn.White)
+          }
+        }
         IconButton(onClick = {
           gridView = !gridView
           browserPrefs.edit().putBoolean("grid_view", gridView).apply()
@@ -226,7 +290,14 @@ fun FileBrowserScreen(onBack: () -> Unit) {
       Box(
         modifier = Modifier
           .weight(1f)
-          .fillMaxWidth(),
+          .fillMaxWidth()
+          .then(
+            if (!isStart) Modifier.combinedClickable(
+              onClick = {},
+              onLongClick = { sendToFolder(currentPath) },
+              onLongClickLabel = "Send file here",
+            ) else Modifier,
+          ),
       ) {
         when {
           loading -> {
@@ -257,7 +328,7 @@ fun FileBrowserScreen(onBack: () -> Unit) {
             ) {
               Text(text = "Can't open this folder", style = MaterialTheme.typography.bodyMedium, color = Jn.Muted)
               Spacer(Modifier.height(8.dp))
-              TextButton(onClick = { retryKey++ }) { Text("Retry", color = Jn.Red) }
+              TextButton(onClick = { reloadCurrent() }) { Text("Retry", color = Jn.Red) }
             }
           }
           entries.isEmpty() -> {
@@ -275,8 +346,17 @@ fun FileBrowserScreen(onBack: () -> Unit) {
               end = Ui.ScreenPadding,
               bottom = 160.dp,
             )
+            val savedScroll = scrollPositions[currentPath] ?: (0 to 0)
             if (gridView) {
+              val gridState = key(currentPath) {
+                rememberLazyGridState(savedScroll.first, savedScroll.second)
+              }
+              LaunchedEffect(currentPath, gridState) {
+                snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
+                  .collect { scrollPositions[currentPath] = it }
+              }
               LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(2),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = contentPad,
@@ -295,7 +375,15 @@ fun FileBrowserScreen(onBack: () -> Unit) {
                 }
               }
             } else {
+              val listState = key(currentPath) {
+                rememberLazyListState(savedScroll.first, savedScroll.second)
+              }
+              LaunchedEffect(currentPath, listState) {
+                snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+                  .collect { scrollPositions[currentPath] = it }
+              }
               LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = contentPad,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -330,7 +418,8 @@ fun FileBrowserScreen(onBack: () -> Unit) {
         (transferState as? TransferState.Done)?.message == m || (transferState as? TransferState.Failed)?.message == m
       } == true
       val showSingle = folderState?.active != true && !sameAsFolder && (
-        transferState is TransferState.Receiving ||
+        transferState is TransferState.Sending ||
+          transferState is TransferState.Receiving ||
           transferState is TransferState.Done ||
           transferState is TransferState.Failed
         )
@@ -373,6 +462,117 @@ fun FileBrowserScreen(onBack: () -> Unit) {
           Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
         }
       },
+      onSendHere = if (entry.dir) ({
+        menuFor = null
+        sendToFolder(entry.path)
+      }) else null,
+      onRunOnPc = if (!entry.dir) ({
+        menuFor = null
+        scope.launch {
+          val msg = try {
+            withContext(Dispatchers.IO) { Streams.launchOnPc(context, entry.path) }
+            "Opened on PC"
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            when (e) {
+              is Streams.BrowsingOff -> "File browsing is turned off on the PC"
+              is Streams.CantOpen -> "Can't open that file on the PC"
+              is java.io.EOFException -> "Update PC Remote on the PC to run files"
+              else -> "Couldn't reach the PC"
+            }
+          }
+          Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+      }) else null,
+      onCopyPath = {
+        menuFor = null
+        copyPath(entry.path)
+      },
+      onRename = if (!isStart) ({
+        menuFor = null
+        renameFor = entry
+      }) else null,
+      onDelete = if (!isStart) ({
+        menuFor = null
+        deleteFor = entry
+      }) else null,
+    )
+  }
+
+  renameFor?.let { entry ->
+    var newName by remember(entry.path) { mutableStateOf(entry.name) }
+    AlertDialog(
+      onDismissRequest = { renameFor = null },
+      title = { Text("Rename") },
+      text = {
+        OutlinedTextField(
+          value = newName,
+          onValueChange = { newName = it.take(180) },
+          label = { Text("New name") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      },
+      confirmButton = {
+        Button(
+          enabled = newName.isNotBlank() && newName.trim() != entry.name,
+          onClick = {
+            val targetName = newName.trim()
+            renameFor = null
+            scope.launch {
+              val msg = try {
+                withContext(Dispatchers.IO) { Streams.renamePcEntry(context, entry.path, targetName) }
+                reloadCurrent()
+                "Renamed"
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                when (e) {
+                  is Streams.BrowsingOff -> "File browsing is turned off on the PC"
+                  is Streams.CantOpen -> "Can't rename (name may already exist)"
+                  else -> "Couldn't reach the PC"
+                }
+              }
+              Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+          },
+        ) { Text("Rename") }
+      },
+      dismissButton = { TextButton(onClick = { renameFor = null }) { Text("Cancel") } },
+    )
+  }
+
+  deleteFor?.let { entry ->
+    AlertDialog(
+      onDismissRequest = { deleteFor = null },
+      title = { Text("Delete ${if (entry.dir) "folder" else "file"}?") },
+      text = { Text("${entry.name} will be permanently deleted on the PC.") },
+      confirmButton = {
+        Button(
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+          onClick = {
+            deleteFor = null
+            scope.launch {
+              val msg = try {
+                withContext(Dispatchers.IO) { Streams.deletePcEntry(context, entry.path) }
+                reloadCurrent()
+                "Deleted"
+              } catch (e: CancellationException) {
+                throw e
+              } catch (e: Exception) {
+                when (e) {
+                  is Streams.BrowsingOff -> "File browsing is turned off on the PC"
+                  is Streams.CantOpen -> "Can't delete on the PC"
+                  else -> "Couldn't reach the PC"
+                }
+              }
+              Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+          },
+        ) { Text("Delete") }
+      },
+      dismissButton = { TextButton(onClick = { deleteFor = null }) { Text("Cancel") } },
     )
   }
 
@@ -514,7 +714,9 @@ private fun EntryGridCard(
   }
 }
 
-/** Long-press sheet: Open (files), Open in Explorer, and Download (files and whole folders). */
+private data class SheetAction(val icon: ImageVector, val label: String, val danger: Boolean = false, val onClick: () -> Unit)
+
+/** Compact 2-column Neumorphic long-press sheet. */
 @Composable
 private fun EntryMenu(
   entry: RemoteEntry,
@@ -522,19 +724,44 @@ private fun EntryMenu(
   onOpen: () -> Unit,
   onDownload: () -> Unit,
   onOpenInExplorer: () -> Unit,
+  onSendHere: (() -> Unit)? = null,
+  onRunOnPc: (() -> Unit)? = null,
+  onCopyPath: () -> Unit,
+  onRename: (() -> Unit)? = null,
+  onDelete: (() -> Unit)? = null,
 ) {
-  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Jn.Card, contentColor = Jn.White) {
+  val actions = buildList {
+    if (!entry.dir) {
+      val what = when (FileKinds.kindOf(entry)) {
+        FileKind.VIDEO, FileKind.AUDIO -> "Play"
+        FileKind.OTHER -> "Open"
+        else -> "View"
+      }
+      add(SheetAction(Icons.AutoMirrored.Filled.OpenInNew, what, onClick = onOpen))
+    }
+    if (onRunOnPc != null) add(SheetAction(Icons.Filled.PlayArrow, "Run on PC", onClick = onRunOnPc))
+    if (onSendHere != null) add(SheetAction(Icons.Filled.UploadFile, "Send here", onClick = onSendHere))
+    add(SheetAction(Icons.Filled.Download, if (entry.dir) "Download dir" else "Download", onClick = onDownload))
+    add(SheetAction(Icons.Filled.FolderOpen, "Explorer", onClick = onOpenInExplorer))
+    add(SheetAction(Icons.Filled.ContentCopy, "Copy path", onClick = onCopyPath))
+    if (onRename != null) add(SheetAction(Icons.Filled.Edit, "Rename", onClick = onRename))
+    if (onDelete != null) add(SheetAction(Icons.Filled.Delete, "Delete", danger = true, onClick = onDelete))
+  }
+
+  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Jn.Black, contentColor = Jn.White) {
     Column(
       Modifier
         .fillMaxWidth()
         .navigationBarsPadding()
+        .padding(horizontal = 16.dp, vertical = 4.dp)
         .padding(bottom = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      Row(Modifier.padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(FileKinds.icon(entry, false), null, tint = Jn.White, modifier = Modifier.size(24.dp))
-        Spacer(Modifier.width(14.dp))
+      Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(FileKinds.icon(entry, false), null, tint = Jn.White, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-          Text(entry.name, style = MaterialTheme.typography.titleMedium, color = Jn.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+          Text(entry.name, style = MaterialTheme.typography.titleSmall, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
           Text(
             if (entry.dir) entry.path else buildFileMeta(entry.size, entry.modified),
             style = MaterialTheme.typography.labelSmall,
@@ -544,45 +771,33 @@ private fun EntryMenu(
           )
         }
       }
-      Spacer(Modifier.height(12.dp))
-      if (!entry.dir) {
-        val what = when (FileKinds.kindOf(entry)) {
-          FileKind.VIDEO, FileKind.AUDIO -> "Play"
-          FileKind.OTHER -> "Open"
-          else -> "View"
+      actions.chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          pair.forEach { act ->
+            val shape = RoundedCornerShape(12.dp)
+            Row(
+              Modifier
+                .weight(1f)
+                .neuRaised(12.dp, elevation = 3.dp)
+                .clip(shape)
+                .clickable(onClick = act.onClick)
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(act.icon, null, tint = if (act.danger) Jn.Red else Jn.White, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(10.dp))
+              Text(
+                act.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (act.danger) Jn.Red else Jn.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          if (pair.size == 1) Spacer(Modifier.weight(1f))
         }
-        MenuItem(Icons.AutoMirrored.Filled.OpenInNew, what, "Straight from the PC, nothing saved", onOpen)
       }
-      MenuItem(
-        Icons.Filled.Download,
-        if (entry.dir) "Download folder" else "Download",
-        if (entry.dir) "Everything inside, to Downloads/PC Remote/${entry.name}" else "To Downloads/PC Remote",
-        onDownload,
-      )
-      MenuItem(
-        Icons.Filled.FolderOpen,
-        "Open in Explorer",
-        if (entry.dir) "Open this folder on the PC" else "Select this file in Explorer on the PC",
-        onOpenInExplorer,
-      )
-    }
-  }
-}
-
-@Composable
-private fun MenuItem(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-  Row(
-    Modifier
-      .fillMaxWidth()
-      .clickable(onClick = onClick)
-      .padding(horizontal = 24.dp, vertical = 12.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Icon(icon, null, tint = Jn.Red, modifier = Modifier.size(22.dp))
-    Spacer(Modifier.width(16.dp))
-    Column {
-      Text(title, style = MaterialTheme.typography.bodyLarge, color = Jn.White)
-      Text(subtitle, style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
   }
 }
@@ -595,9 +810,8 @@ private fun FolderCard(f: FolderDownload) {
   Column(
     Modifier
       .fillMaxWidth()
+      .neuRaised(Ui.KeyRadius, elevation = 5.dp)
       .clip(shape)
-      .background(Jn.Card)
-      .border(1.dp, Jn.Border, shape)
       .padding(horizontal = 14.dp, vertical = 10.dp),
   ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -621,6 +835,10 @@ private fun FolderCard(f: FolderDownload) {
       if (f.active) {
         TextButton(onClick = { Transfers.cancelFolder() }) { Text("Cancel", color = Jn.Red) }
       } else {
+        if (f.phase == FolderDownload.Phase.DONE) {
+          val context = LocalContext.current
+          TextButton(onClick = { openPhoneDownloads(context) }) { Text("Open", color = Jn.Red) }
+        }
         TextButton(onClick = { Transfers.dismissFolder() }) { Text("Close", color = Jn.Muted) }
       }
     }
@@ -695,12 +913,27 @@ private fun TransferOverlay(
   val shape = RoundedCornerShape(Ui.KeyRadius)
   Column(
     modifier = modifier
+      .neuRaised(Ui.KeyRadius, elevation = 5.dp)
       .clip(shape)
-      .background(Jn.Card)
-      .border(1.dp, Jn.Border, shape)
       .padding(horizontal = 14.dp, vertical = 10.dp),
   ) {
     when (state) {
+      is TransferState.Sending -> {
+        Text(
+          text = "Sending ${state.name} (${state.index}/${state.count})",
+          style = MaterialTheme.typography.bodySmall,
+          color = Jn.White,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(6.dp))
+        LinearProgressIndicator(
+          progress = { state.progress },
+          modifier = Modifier.fillMaxWidth(),
+          color = Jn.Red,
+          trackColor = Jn.Border,
+        )
+      }
       is TransferState.Receiving -> {
         Text(
           text = state.name,
@@ -718,13 +951,25 @@ private fun TransferOverlay(
         )
       }
       is TransferState.Done -> {
-        Text(text = state.message, style = MaterialTheme.typography.bodySmall, color = Jn.White)
+        val context = LocalContext.current
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+          Text(text = state.message, style = MaterialTheme.typography.bodySmall, color = Jn.White, modifier = Modifier.weight(1f))
+          TextButton(onClick = { openPhoneDownloads(context) }) { Text("Open", color = Jn.Red) }
+        }
       }
       is TransferState.Failed -> {
         Text(text = state.message, style = MaterialTheme.typography.bodySmall, color = Jn.Red)
       }
       else -> {}
     }
+  }
+}
+
+private fun openPhoneDownloads(context: Context) {
+  runCatching {
+    context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+  }.onFailure {
+    Toast.makeText(context, "Saved in Downloads/PC Remote", Toast.LENGTH_SHORT).show()
   }
 }
 
