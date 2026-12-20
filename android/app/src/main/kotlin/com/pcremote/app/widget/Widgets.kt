@@ -60,6 +60,45 @@ object Widgets {
     return mgr.requestPinAppWidget(ComponentName(context, cls), null, null)
   }
 
+  @Volatile private var lastProbeMs = 0L
+
+  fun isConnected(context: Context): Boolean {
+    val app = context.applicationContext as? App ?: return false
+    return app.conn.state.value is LinkState.Online || app.pcReachable
+  }
+
+  /**
+   * Probes PC reachability off the main thread when the live foreground link is stopped
+   * (e.g. while on the home screen), updating widgets only if reachability changed.
+   */
+  fun probe(context: Context, force: Boolean = false) {
+    val app = context.applicationContext as? App ?: return
+    if (app.conn.state.value is LinkState.Online) {
+      if (!app.pcReachable) {
+        app.pcReachable = true
+        updateAll(app)
+      }
+      return
+    }
+    if (app.prefs.pc.value == null) {
+      if (app.pcReachable) {
+        app.pcReachable = false
+        updateAll(app)
+      }
+      return
+    }
+    val now = android.os.SystemClock.elapsedRealtime()
+    if (!force && now - lastProbeMs < 5000L) return
+    lastProbeMs = now
+    Thread {
+      val ok = com.pcremote.app.net.OneShot.ping(app, 600)
+      if (app.pcReachable != ok) {
+        app.pcReachable = ok
+        android.os.Handler(android.os.Looper.getMainLooper()).post { updateAll(app) }
+      }
+    }.start()
+  }
+
   fun updateAll(context: Context) {
     SpeakerWidget.update(context)
     ActionsWidget.update(context)
@@ -118,7 +157,10 @@ data class WidgetLook(
 
 /** One tap: PC sound on this phone, on/off. Red when playing. */
 class SpeakerWidget : AppWidgetProvider() {
-  override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) = update(context)
+  override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    update(context)
+    Widgets.probe(context)
+  }
 
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action == ACTION) {
@@ -137,7 +179,7 @@ class SpeakerWidget : AppWidgetProvider() {
     fun update(context: Context) {
       val ids = Widgets.ids(context, SpeakerWidget::class.java)
       if (ids.isEmpty()) return
-      val online = (context.applicationContext as? App)?.conn?.state?.value is LinkState.Online
+      val online = Widgets.isConnected(context)
       val on = isOn()
       val v = RemoteViews(context.packageName, R.layout.widget_speaker)
       if (!online) {

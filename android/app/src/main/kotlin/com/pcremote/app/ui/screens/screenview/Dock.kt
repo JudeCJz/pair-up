@@ -195,17 +195,17 @@ internal fun ScreenDock(
       Box(
         Modifier
           .layoutId("dock")
-          .neuRaised(24.dp, elevation = 6.dp, color = Jn.Card.copy(alpha = 0.96f))
+          .neuRaised(24.dp, elevation = 5.dp, color = Jn.Card)
           .then(if (open || drawMode) Modifier.border(1.dp, Jn.Red, pillShape) else Modifier),
       ) {
         AnimatedContent(
           targetState = dockMode,
           transitionSpec = {
             (fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
-              scaleIn(initialScale = 0.84f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)))
-              .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessHigh)) + scaleOut(targetScale = 0.84f))
+              scaleIn(initialScale = 0.92f, animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)))
+              .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessHigh)) + scaleOut(targetScale = 0.92f))
               .using(SizeTransform(clip = false) { _, _ ->
-                spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+                spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)
               })
           },
           label = "dock-morph",
@@ -358,13 +358,13 @@ internal fun ScreenDock(
         visible = showPalette && colorsOpen,
         modifier = Modifier.layoutId("colors"),
         enter = fadeIn(spring(stiffness = Spring.StiffnessMedium)) +
-          scaleIn(initialScale = 0.85f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)),
-        exit = fadeOut(spring(stiffness = Spring.StiffnessHigh)) + scaleOut(targetScale = 0.85f),
+          scaleIn(initialScale = 0.92f, animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium)),
+        exit = fadeOut(spring(stiffness = Spring.StiffnessHigh)) + scaleOut(targetScale = 0.92f),
       ) {
         Row(
           Modifier
             .claimTouches()
-            .neuRaised(22.dp, elevation = 5.dp, color = Jn.Card.copy(alpha = 0.96f))
+            .neuRaised(22.dp, elevation = 5.dp, color = Jn.Card)
             .padding(PanelPad),
           verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -448,8 +448,8 @@ private fun DockButton(description: String, selected: Boolean = false, onClick: 
   val click by rememberUpdatedState(onClick)
   var pressed by remember { mutableStateOf(false) }
   val scale by animateFloatAsState(
-    targetValue = if (pressed) 0.85f else 1f,
-    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+    targetValue = if (pressed) 0.92f else 1f,
+    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
     label = "dock-btn-scale",
   )
   Box(

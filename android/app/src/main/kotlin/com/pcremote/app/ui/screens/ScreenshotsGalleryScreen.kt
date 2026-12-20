@@ -3,8 +3,11 @@ package com.pcremote.app.ui.screens
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,14 +24,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Screenshot
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -53,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -69,9 +77,11 @@ import com.pcremote.app.data.GalleryItem
 import com.pcremote.app.data.Transfers
 import com.pcremote.app.projector.PhotoProjector
 import com.pcremote.app.ui.Jn
-import com.pcremote.app.ui.NeuCard
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
+import com.pcremote.app.ui.neuPressed
+import com.pcremote.app.ui.neuRaised
+import com.pcremote.app.ui.rememberHaptic
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,20 +90,33 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Built-in gallery for screenshots & PC photos saved in Pictures/PC Remote. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val haptic = rememberHaptic()
   var items by remember { mutableStateOf<List<GalleryItem>>(emptyList()) }
   var loading by remember { mutableStateOf(true) }
   var reloadKey by remember { mutableIntStateOf(0) }
   var viewerIdx by remember { mutableStateOf<Int?>(null) }
+  var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var confirmDeleteSelected by remember { mutableStateOf(false) }
+  val selecting = selected.isNotEmpty()
 
-  BackHandler(onBack = onBack)
+  BackHandler(enabled = selecting) { selected = emptySet() }
+  BackHandler(enabled = !selecting, onBack = onBack)
+
+  fun toggle(item: GalleryItem) {
+    val k = item.uri.toString()
+    selected = if (k in selected) selected - k else selected + k
+  }
 
   LaunchedEffect(reloadKey) {
     loading = true
     items = withContext(Dispatchers.IO) { Gallery.list(context) }
+    val valid = items.mapTo(HashSet()) { it.uri.toString() }
+    selected = selected.filterTo(HashSet()) { it in valid }
     loading = false
   }
 
@@ -102,18 +125,57 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
       Modifier.fillMaxWidth().padding(top = 8.dp, end = Ui.ScreenPadding),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
-      Column(Modifier.weight(1f)) {
-        Text("Screenshots", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
-        Text("${items.size} saved in ${Gallery.FOLDER}", style = MaterialTheme.typography.labelSmall, color = Jn.Muted)
-      }
-      IconButton(onClick = {
-        scope.launch {
-          Transfers.screenshot(context)
-          reloadKey++
+      if (selecting) {
+        IconButton(onClick = { selected = emptySet() }) {
+          Icon(Icons.Filled.Close, "Clear selection", tint = Jn.White)
         }
-      }) {
-        Icon(Icons.Filled.Screenshot, contentDescription = "Take screenshot", tint = Jn.Red)
+        Column(Modifier.weight(1f)) {
+          Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
+          Text("Tap items to select", style = MaterialTheme.typography.labelSmall, color = Jn.Muted)
+        }
+        IconButton(onClick = {
+          selected = if (selected.size == items.size) emptySet() else items.mapTo(HashSet()) { it.uri.toString() }
+        }) {
+          Icon(Icons.Filled.SelectAll, "Select all", tint = Jn.White)
+        }
+        IconButton(onClick = {
+          val uris = ArrayList(items.filter { it.uri.toString() in selected }.map { it.uri })
+          if (uris.isNotEmpty()) {
+            val intent = if (uris.size == 1) {
+              Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              }
+            } else {
+              Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/png"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              }
+            }
+            context.startActivity(Intent.createChooser(intent, "Share screenshots"))
+          }
+        }) {
+          Icon(Icons.Filled.Share, "Share selected", tint = Jn.White)
+        }
+        IconButton(onClick = { confirmDeleteSelected = true }) {
+          Icon(Icons.Filled.Delete, "Delete selected", tint = Jn.Red)
+        }
+      } else {
+        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
+        Column(Modifier.weight(1f)) {
+          Text("Screenshots", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
+          Text("${items.size} saved in ${Gallery.FOLDER}", style = MaterialTheme.typography.labelSmall, color = Jn.Muted)
+        }
+        IconButton(onClick = {
+          scope.launch {
+            Transfers.screenshot(context)
+            reloadKey++
+          }
+        }) {
+          Icon(Icons.Filled.Screenshot, contentDescription = "Take screenshot", tint = Jn.Red)
+        }
       }
     }
 
@@ -145,11 +207,45 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           itemsIndexed(items, key = { _, it -> it.uri.toString() }) { idx, item ->
-            GalleryCard(item) { viewerIdx = idx }
+            val isSel = item.uri.toString() in selected
+            GalleryCard(
+              item = item,
+              selecting = selecting,
+              isSelected = isSel,
+              onClick = { if (selecting) toggle(item) else viewerIdx = idx },
+              onLongClick = { haptic(); toggle(item) },
+            )
           }
         }
       }
     }
+  }
+
+  if (confirmDeleteSelected) {
+    val count = selected.size
+    AlertDialog(
+      onDismissRequest = { confirmDeleteSelected = false },
+      title = { Text("Delete $count ${if (count == 1) "screenshot" else "screenshots"}?") },
+      text = { Text("These files will be removed from ${Gallery.FOLDER}.") },
+      confirmButton = {
+        Button(
+          onClick = {
+            confirmDeleteSelected = false
+            val targets = items.filter { it.uri.toString() in selected }
+            scope.launch {
+              val deleted = withContext(Dispatchers.IO) {
+                targets.count { Gallery.delete(context, it) }
+              }
+              selected = emptySet()
+              reloadKey++
+              Toast.makeText(context, "Deleted $deleted", Toast.LENGTH_SHORT).show()
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+        ) { Text("Delete") }
+      },
+      dismissButton = { TextButton(onClick = { confirmDeleteSelected = false }) { Text("Cancel") } },
+    )
   }
 
   viewerIdx?.let { idx ->
@@ -171,8 +267,15 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
   }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GalleryCard(item: GalleryItem, onClick: () -> Unit) {
+private fun GalleryCard(
+  item: GalleryItem,
+  selecting: Boolean,
+  isSelected: Boolean,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+) {
   val context = LocalContext.current
   val thumb by produceState<ImageBitmap?>(null, item.uri) {
     value = withContext(Dispatchers.IO) { Gallery.decode(context, item.uri, 380)?.asImageBitmap() }
@@ -180,7 +283,15 @@ private fun GalleryCard(item: GalleryItem, onClick: () -> Unit) {
   val dateStr = remember(item.dateMs) {
     SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(item.dateMs))
   }
-  NeuCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+  val shape = RoundedCornerShape(Ui.SurfaceRadius)
+  Box(
+    modifier = Modifier
+      .fillMaxWidth()
+      .then(if (isSelected) Modifier.neuPressed(Ui.SurfaceRadius) else Modifier.neuRaised(Ui.SurfaceRadius, elevation = 4.dp))
+      .then(if (isSelected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
+      .clip(shape)
+      .combinedClickable(onClick = onClick, onLongClick = onLongClick),
+  ) {
     Column(Modifier.padding(8.dp)) {
       Box(
         Modifier
@@ -195,6 +306,22 @@ private fun GalleryCard(item: GalleryItem, onClick: () -> Unit) {
           Image(img, contentDescription = item.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         } else {
           CircularProgressIndicator(Modifier.size(20.dp), color = Jn.Red, strokeWidth = 2.dp)
+        }
+        if (selecting) {
+          Box(
+            Modifier
+              .align(Alignment.TopEnd)
+              .padding(6.dp)
+              .size(22.dp)
+              .clip(CircleShape)
+              .background(if (isSelected) Jn.Red else Color.Black.copy(alpha = 0.55f))
+              .border(1.5.dp, if (isSelected) Jn.Red else Jn.White, CircleShape),
+            contentAlignment = Alignment.Center,
+          ) {
+            if (isSelected) {
+              Icon(Icons.Filled.CheckCircle, null, tint = Jn.White, modifier = Modifier.size(18.dp))
+            }
+          }
         }
       }
       Spacer(Modifier.height(6.dp))

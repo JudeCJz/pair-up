@@ -241,10 +241,18 @@ object Transfers {
       _state.value = TransferState.Receiving("Screenshot", 0f)
       val png = Streams.screenshot(context)
       Gallery.savePng(context, Gallery.pngName("PC"), png)
-      _state.value = TransferState.Done("Screenshot saved in Pictures/PC Remote")
+      val msg = "Screenshot saved in Pictures/PC Remote"
+      _state.value = TransferState.Done(msg)
+      withContext(Dispatchers.Main) {
+        android.widget.Toast.makeText(context.applicationContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+      }
       true
     } catch (e: Exception) {
-      _state.value = TransferState.Failed(failText(e, "the screenshot"))
+      val msg = failText(e, "the screenshot")
+      _state.value = TransferState.Failed(msg)
+      withContext(Dispatchers.Main) {
+        android.widget.Toast.makeText(context.applicationContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+      }
       false
     }
   }

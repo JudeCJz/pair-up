@@ -23,7 +23,7 @@ const MAX_H: u32 = 1080;
 const MSG_BLOCKED: &str = "Windows is blocking the camera. On the PC open Settings > Privacy & security > Camera \
                            and turn on \"Camera access\" and \"Let desktop apps access your camera\".";
 const MSG_IN_USE: &str = "The PC's camera is being used by another app. Close it and try again.";
-const MSG_NONE: &str = "No camera found on the PC.";
+const MSG_NONE: &str = "No camera found on the PC. If your laptop has a camera switch/shutter or Fn camera key, turn it on and try again.";
 
 /// Takes a photo within `deadline`. Ok = PNG bytes (also saved on the PC); Err = a short message
 /// for the phone to show.

@@ -1,11 +1,25 @@
 package com.pcremote.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Bedtime
@@ -59,6 +73,117 @@ private val actions = listOf(
   PowerAction("Restart", "Restart", Icons.Filled.RestartAlt, SystemAction.RESTART, true, "Restart the PC in 20 seconds?"),
   PowerAction("Off", "Shut down", Icons.Filled.PowerSettingsNew, SystemAction.SHUTDOWN, true, "Shut down the PC in 20 seconds?"),
 )
+
+/** Expandable horizontal power bar placed under the top bar, with proper labels. */
+@Composable
+fun PowerBar(
+  expanded: Boolean,
+  onDismiss: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  val conn = app.conn
+  val caps by conn.caps.collectAsState()
+  val state by conn.state.collectAsState()
+  val online = state is LinkState.Online
+  val allowed = caps and Proto.CAP_POWER != 0
+  var confirm by remember { mutableStateOf<PowerAction?>(null) }
+  var notAllowed by remember { mutableStateOf(false) }
+  var secondsLeft by remember { mutableIntStateOf(0) }
+
+  LaunchedEffect(secondsLeft > 0) {
+    while (secondsLeft > 0) {
+      delay(1000)
+      secondsLeft--
+    }
+  }
+
+  Column(modifier.fillMaxWidth()) {
+    if (secondsLeft > 0) {
+      OutlinedButton(
+        onClick = { conn.system(SystemAction.CANCEL_SHUTDOWN); secondsLeft = 0 },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding, vertical = 4.dp),
+      ) { Text("Cancel ($secondsLeft s)") }
+    }
+    AnimatedVisibility(
+      visible = expanded,
+      enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+      exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+    ) {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState())
+          .padding(horizontal = Ui.ScreenPadding, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        actions.forEach { a ->
+          val dim = a.gated && !allowed
+          val enabled = online
+          val tint = if (!enabled || dim) Jn.Muted.copy(alpha = 0.45f) else Jn.White
+          val shape = RoundedCornerShape(12.dp)
+          Row(
+            modifier = Modifier
+              .height(38.dp)
+              .neuRaised(12.dp, elevation = 3.dp)
+              .clip(shape)
+              .clickable(enabled = enabled) {
+                when {
+                  dim -> notAllowed = true
+                  a.confirm == null -> {
+                    conn.system(a.action)
+                    onDismiss()
+                  }
+                  else -> confirm = a
+                }
+              }
+              .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Icon(a.icon, contentDescription = a.name, tint = tint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(
+              a.name,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Medium,
+              color = tint,
+              maxLines = 1,
+            )
+          }
+        }
+      }
+    }
+  }
+
+  confirm?.let { a ->
+    AlertDialog(
+      onDismissRequest = { confirm = null },
+      icon = { Icon(a.icon, null) },
+      title = { Text(a.name) },
+      text = { Text(a.confirm ?: "") },
+      confirmButton = {
+        Button(
+          onClick = {
+            conn.system(a.action)
+            if (a.action == SystemAction.RESTART || a.action == SystemAction.SHUTDOWN) secondsLeft = 20
+            confirm = null
+            onDismiss()
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+        ) { Text(a.name) }
+      },
+      dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+    )
+  }
+  if (notAllowed) {
+    AlertDialog(
+      onDismissRequest = { notAllowed = false },
+      title = { Text("Turned off on the PC") },
+      text = { Text("Right-click the PC Remote tray icon and tick \"Allow power controls\".") },
+      confirmButton = { TextButton(onClick = { notAllowed = false }) { Text("OK") } },
+    )
+  }
+}
 
 /** Compact power controls: one row of small icon buttons. */
 @Composable

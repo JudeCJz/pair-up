@@ -713,9 +713,6 @@ fn show_menu(hwnd: HWND) {
             add(sub, MF_SEPARATOR, 0, "");
             add(sub, MF_STRING, ID_GAMEPAD, "Install gamepad driver…");
         }
-        if !is_admin() {
-            add(sub, MF_STRING, ID_ADMIN, "Restart as admin…");
-        }
         add(sub, MF_STRING, ID_FIREWALL, "Fix firewall…");
         AppendMenuW(m, MF_POPUP, sub as usize, w("Settings").as_ptr());
 

@@ -454,6 +454,9 @@ class Connection(private val context: Context) {
  * used by home-screen widgets (the app may not be open). Blocking: call off the main thread.
  */
 object OneShot {
+  fun ping(context: Context, timeoutMs: Int = 600): Boolean =
+    request(context, Proto.PING, answer = Proto.PONG, timeoutMs = timeoutMs) != null
+
   fun request(context: Context, type: Int, payload: ByteArray = ByteArray(0), answer: Int = Proto.ACK, timeoutMs: Int = 1500): ByteArray? {
     val pc = com.pcremote.app.App.instance.prefs.pc.value ?: return null
     val key = pc.key ?: return null

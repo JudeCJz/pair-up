@@ -20,7 +20,10 @@ import com.pcremote.app.net.LinkState
  * One row up to 4 slots; two rows for 5-8 (or for 3-4 on a tall, narrow widget) when it is tall enough.
  */
 class ActionsWidget : AppWidgetProvider() {
-  override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) = update(context)
+  override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+    update(context)
+    Widgets.probe(context)
+  }
 
   override fun onAppWidgetOptionsChanged(context: Context, mgr: AppWidgetManager, id: Int, options: Bundle) = update(context)
 
@@ -48,7 +51,7 @@ class ActionsWidget : AppWidgetProvider() {
     /** [clicks] = false for the configure screen's preview, so tapping it does nothing. */
     fun views(context: Context, id: Int, look: WidgetLook, slots: List<WidgetSlot>, wDp: Int, hDp: Int, clicks: Boolean = true): RemoteViews {
       val v = RemoteViews(context.packageName, R.layout.widget_actions)
-      val visible = !clicks || ((context.applicationContext as? App)?.conn?.state?.value is LinkState.Online)
+      val visible = !clicks || Widgets.isConnected(context)
       v.setInt(R.id.w_root, "setBackgroundResource", if (visible) look.cardRes else R.drawable.widget_card_none)
       val list = slots.take(WidgetSlots.MAX).ifEmpty { WidgetSlots.DEFAULT_ACTIONS }
       val rows = rows(list.size, wDp, hDp)

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
@@ -185,6 +186,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
   if (lastTab !in Tab.entries.indices || lastTab == Tab.SCREEN.ordinal) lastTab = Tab.TOUCHPAD.ordinal
   var showSettings by rememberSaveable { mutableStateOf(false) }
   var showSheet by rememberSaveable { mutableStateOf(false) }
+  var showPowerBar by rememberSaveable { mutableStateOf(false) }
   var showGamepad by rememberSaveable { mutableStateOf(false) }
   val state by app.conn.state.collectAsState()
   val caps by app.conn.caps.collectAsState()
@@ -242,9 +244,16 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
       TopAppBar(
         expandedHeight = 52.dp,
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
-        title = { Wordmark() },
+        title = { TabHeader(Tab.entries[tab]) },
         actions = {
           ConnectionChip(pc, state, onClick = { showSheet = true })
+          IconButton(onClick = { showPowerBar = !showPowerBar }) {
+            Icon(
+              Icons.Filled.PowerSettingsNew,
+              contentDescription = "Power options",
+              tint = if (showPowerBar) Jn.Red else MaterialTheme.colorScheme.onSurface,
+            )
+          }
           IconButton(onClick = { showSettings = true }) {
             Icon(Icons.Filled.Settings, contentDescription = "Settings")
           }
@@ -288,6 +297,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     },
   ) { padding ->
     Column(Modifier.padding(padding).fillMaxSize()) {
+      PowerBar(expanded = showPowerBar, onDismiss = { showPowerBar = false })
       ConnectionBanner(pc, state, onChangePc)
       Box(Modifier.weight(1f).fillMaxWidth()) {
         AnimatedContent(
@@ -321,22 +331,16 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 }
 
 @Composable
-private fun Wordmark() {
-  Row(verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(28.dp).clip(RoundedCornerShape(8.dp))) {
-      androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.pcremote.app.R.drawable.ic_launcher_background), null)
-      androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(com.pcremote.app.R.drawable.ic_launcher_foreground), null)
-    }
-    Spacer(Modifier.size(10.dp))
-    Text(
-      "PC REMOTE",
-      fontSize = 15.sp,
-      fontWeight = FontWeight.Bold,
-      fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-      letterSpacing = 2.sp,
-      color = Jn.White,
-    )
-  }
+private fun TabHeader(current: Tab) {
+  Text(
+    current.title.uppercase(),
+    fontSize = 15.sp,
+    fontWeight = FontWeight.Bold,
+    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+    letterSpacing = 1.5.sp,
+    color = Jn.White,
+    maxLines = 1,
+  )
 }
 
 /** Shows progress / result of pairing started by scanning the PC's QR code. */

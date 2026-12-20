@@ -316,7 +316,7 @@ fun KeyboardScreen() {
   val kb = remember { KeyboardModel(conn) }
   val state by conn.state.collectAsState()
   var tab by rememberSaveable { mutableIntStateOf(0) } // 0 = Keys, 1 = Function keys
-  var wideLandscape by rememberSaveable { mutableStateOf(false) }
+  var wideLandscape by rememberSaveable { mutableStateOf(true) }
   val activity = LocalActivity.current
 
   DisposableEffect(wideLandscape) {

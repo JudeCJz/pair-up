@@ -56,7 +56,7 @@ import kotlin.math.roundToInt
 /** v1.4 A entries of the More tab (called from MoreScreen's `// v1.4 A entries` block). */
 @Composable
 fun V14aMoreEntries() {
-  ExtraOpenCard(Icons.AutoMirrored.Filled.PlaylistPlay, "Macros", "Several steps in one tap") { MoreNav.macros = true }
+  ExtraOpenCard(Icons.AutoMirrored.Filled.PlaylistPlay, "Macros", "") { MoreNav.macros = true }
   PcPhotoCard()
 }
 
@@ -68,7 +68,9 @@ private fun ExtraOpenCard(icon: ImageVector, title: String, subtitle: String, on
       Spacer(Modifier.size(16.dp))
       Column(Modifier.weight(1f)) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (subtitle.isNotEmpty()) {
+          Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
       }
       Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
     }
@@ -95,14 +97,12 @@ private fun PcPhotoCard() {
         Spacer(Modifier.size(16.dp))
         Column(Modifier.weight(1f)) {
           Text("PC camera photo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-          Text("Saved to Pictures/PC Remote", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
       }
-      Spacer(Modifier.height(8.dp))
-      Note(
-        if (turnedOff) "Turned off on the PC. Tick \"Allow phones to take camera photos\" in its tray menu."
-        else "Uses the laptop's camera. The photo is also saved on the PC.",
-      )
+      if (turnedOff) {
+        Spacer(Modifier.height(8.dp))
+        Note("Turned off on the PC. Tick \"Allow camera photos\" in its tray menu.")
+      }
       Spacer(Modifier.height(12.dp))
       Button(
         enabled = !busy,

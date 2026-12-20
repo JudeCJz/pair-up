@@ -121,19 +121,18 @@ fun MoreScreen(onGamepad: () -> Unit) {
         ) { Text("Gallery", maxLines = 1) }
       }
     }
-    WidgetsCard()
-    OpenCard(Icons.Filled.SportsEsports, "Gamepad", "Xbox controller", onGamepad)
-    OpenCard(Icons.Filled.Slideshow, "Slides", "Next, previous, black screen; volume keys turn slides") { showSlides = true }
+    OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
+    OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
     SpeakerCard()
     ClipboardCard()
     // v1.4 A entries
     V14aMoreEntries()
     // /v1.4 A entries
     // v1.4 B entries
-    OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "See and end PC tasks") {
+    OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "") {
       com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TASKS)
     }
-    OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Show on PC", "Phone screen, camera or a photo") {
+    OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Show on PC", "") {
       com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.PROJECTOR)
     }
     // /v1.4 B entries
@@ -141,68 +140,18 @@ fun MoreScreen(onGamepad: () -> Unit) {
 }
 
 @Composable
-private fun OpenCard(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+private fun OpenCard(icon: ImageVector, title: String, subtitle: String = "", onClick: () -> Unit) {
   NeuCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
       Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
       Spacer(Modifier.size(16.dp))
       Column(Modifier.weight(1f)) {
         Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (subtitle.isNotEmpty()) {
+          Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
       }
       Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
-    }
-  }
-}
-
-/**
- * "Add widgets": the launcher shows one pin dialog at a time, so the user picks which widget.
- * PC sound has a fixed look; PC actions' buttons and look are on the widget: long-press, Reconfigure.
- */
-@Composable
-private fun WidgetsCard() {
-  val context = LocalContext.current
-  var open by rememberSaveable { mutableStateOf(false) }
-  NeuCard(onClick = { open = !open }, modifier = Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.GridView, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-        Spacer(Modifier.size(16.dp))
-        Column(Modifier.weight(1f)) {
-          Text("Add widgets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-          Text("PC sound and PC actions", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null)
-      }
-      if (open) {
-        Spacer(Modifier.height(12.dp))
-        val choices = listOf(
-          "PC sound" to com.pcremote.app.widget.SpeakerWidget::class.java,
-          "PC actions" to com.pcremote.app.widget.ActionsWidget::class.java,
-        )
-        for (row in choices.chunked(2)) {
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            for ((name, cls) in row) {
-              OutlinedButton(
-                onClick = {
-                  if (!com.pcremote.app.widget.Widgets.requestPin(context, cls)) {
-                    Toast.makeText(context, "Long-press your home screen, Widgets, PC Remote", Toast.LENGTH_LONG).show()
-                  }
-                },
-                modifier = Modifier.weight(1f),
-              ) { Text(name, maxLines = 1) }
-            }
-            // An odd last button keeps half width, in line with the grid above.
-            if (row.size == 1) Spacer(Modifier.weight(1f))
-          }
-        }
-        Text(
-          "PC actions: 1 to 8 buttons of your choice (power, media, slides, macros...). Long-press the widget, Reconfigure, to pick them.",
-          style = MaterialTheme.typography.bodySmall,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.padding(top = 10.dp),
-        )
-      }
     }
   }
 }
@@ -237,7 +186,7 @@ private fun SpeakerCard() {
     ) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else SpeakerService.start(context)
   }
   val sub = when (val s = state) {
-    SpeakerState.Off -> "PC sound on this phone"
+    SpeakerState.Off -> null
     SpeakerState.Connecting -> "Connecting…"
     is SpeakerState.Playing -> "Playing"
     is SpeakerState.Error -> s.message
@@ -249,13 +198,15 @@ private fun SpeakerCard() {
         Spacer(Modifier.size(12.dp))
         Column(Modifier.weight(1f)) {
           Text("Phone as speaker", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-          Text(
-            sub,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+          if (sub != null) {
+            Text(
+              sub,
+              style = MaterialTheme.typography.bodySmall,
+              color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis,
+            )
+          }
         }
         Switch(checked = on, onCheckedChange = ::toggle)
       }

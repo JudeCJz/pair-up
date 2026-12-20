@@ -350,6 +350,7 @@ private fun GamepadContent(onExit: () -> Unit) {
         val cur = spotOf(p)
         spots = spots + (p.id to clampSpot(p, PieceSpot(cur.x + pan.x / w, cur.y + pan.y / h, cur.size * zoom), w, h, minPx))
       }
+      val spotOfNow by rememberUpdatedState(::spotOf)
       val changeNow by rememberUpdatedState(::change)
       val persistNow by rememberUpdatedState(::persist)
 
@@ -386,13 +387,13 @@ private fun GamepadContent(onExit: () -> Unit) {
         val handleRadiusPx = with(density) { 22.dp.toPx() }
         val hitSlopPx = with(density) { 8.dp.toPx() }
         Box(
-          Modifier.fillMaxSize().pointerInput(w, h) {
+          Modifier.fillMaxSize().pointerInput(w, h, profile.id) {
             val slop = viewConfiguration.touchSlop
             fun hitPiece(pos: Offset): Piece? {
               var best: Piece? = null
               var bestDist = Float.MAX_VALUE
               for (p in Piece.entries) {
-                val s = spotOf(p)
+                val s = spotOfNow(p)
                 val pw = s.size * h * p.aspect
                 val ph = s.size * h
                 val cx = s.x * w
@@ -410,12 +411,26 @@ private fun GamepadContent(onExit: () -> Unit) {
               return best
             }
 
+            fun centroidOf(changes: List<androidx.compose.ui.input.pointer.PointerInputChange>): Offset {
+              var sx = 0f
+              var sy = 0f
+              for (c in changes) { sx += c.position.x; sy += c.position.y }
+              return Offset(sx / changes.size, sy / changes.size)
+            }
+
+            fun spanOf(changes: List<androidx.compose.ui.input.pointer.PointerInputChange>, center: Offset): Float {
+              if (changes.size < 2) return 0f
+              var sum = 0f
+              for (c in changes) sum += (c.position - center).getDistance()
+              return sum / changes.size
+            }
+
             awaitEachGesture {
               val down = awaitFirstDown(requireUnconsumed = false)
               down.consume()
               val curSel = selected
               val resizingHandle = curSel?.let { p ->
-                val s = spotOf(p)
+                val s = spotOfNow(p)
                 val pw = s.size * h * p.aspect
                 val ph = s.size * h
                 val corner = Offset(s.x * w + pw / 2f, s.y * h + ph / 2f)
@@ -423,7 +438,7 @@ private fun GamepadContent(onExit: () -> Unit) {
               } ?: false
 
               if (resizingHandle && curSel != null) {
-                val s0 = spotOf(curSel)
+                val s0 = spotOfNow(curSel)
                 val center = Offset(s0.x * w, s0.y * h)
                 val startDist = (down.position - center).getDistance().coerceAtLeast(1f)
                 var changed = false
@@ -446,11 +461,29 @@ private fun GamepadContent(onExit: () -> Unit) {
                 var panAcc = Offset.Zero
                 var zoomAcc = 1f
                 var changed = false
+                var prevCount = 1
+                var prevCentroid = down.position
+                var prevSpan = 0f
                 while (true) {
                   val ev = awaitPointerEvent()
-                  if (ev.changes.none { it.pressed }) break
-                  val pan = ev.calculatePan()
-                  val zoom = ev.calculateZoom().takeIf { it.isFinite() && it > 0f } ?: 1f
+                  val pressed = ev.changes.filter { it.pressed }
+                  if (pressed.isEmpty()) break
+                  val curCentroid = centroidOf(pressed)
+                  val curSpan = spanOf(pressed, curCentroid)
+                  if (pressed.size != prevCount) {
+                    // Pointer added/lifted: rebase centroid & span so there is never a jump.
+                    prevCount = pressed.size
+                    prevCentroid = curCentroid
+                    prevSpan = curSpan
+                    ev.changes.forEach { it.consume() }
+                    continue
+                  }
+                  val pan = curCentroid - prevCentroid
+                  val zoom = if (pressed.size >= 2 && prevSpan > 1f && curSpan > 1f) {
+                    (curSpan / prevSpan).coerceIn(0.5f, 2f)
+                  } else 1f
+                  prevCentroid = curCentroid
+                  prevSpan = curSpan
                   val target = hit ?: selected
                   if (!started) {
                     panAcc += pan

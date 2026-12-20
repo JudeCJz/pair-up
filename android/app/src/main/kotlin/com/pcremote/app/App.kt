@@ -13,6 +13,8 @@ class App : Application() {
   lateinit var conn: Connection
     private set
 
+  @Volatile var pcReachable: Boolean = false
+
   override fun onCreate() {
     super.onCreate()
     instance = this
@@ -24,12 +26,19 @@ class App : Application() {
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
     scope.launch { SpeakerService.state.collect { com.pcremote.app.widget.SpeakerWidget.update(this@App) } }
     // Keep all home-screen widgets hidden (transparent) when disconnected, visible when connected.
+    // Preserve reachability across LinkState.Idle caused by MainActivity.onStop() when leaving the app.
     scope.launch {
-      var wasOnline: Boolean? = null
+      var wasConnected: Boolean? = null
       conn.state.collect { st ->
-        val online = st is LinkState.Online
-        if (wasOnline != online) {
-          wasOnline = online
+        val connected = when (st) {
+          is LinkState.Online -> true
+          is LinkState.Lost, is LinkState.Unauthorized -> false
+          is LinkState.Idle, is LinkState.Connecting ->
+            if (prefs.pc.value == null) false else pcReachable
+        }
+        pcReachable = connected
+        if (wasConnected != connected) {
+          wasConnected = connected
           com.pcremote.app.widget.Widgets.updateAll(this@App)
         }
       }

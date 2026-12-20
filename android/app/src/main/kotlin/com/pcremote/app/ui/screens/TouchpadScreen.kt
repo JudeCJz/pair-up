@@ -48,14 +48,15 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
 import com.pcremote.app.net.Mouse
 import androidx.compose.material3.Surface
 import com.pcremote.app.ui.HoldButton
 import com.pcremote.app.ui.Jn
-import com.pcremote.app.ui.PowerRow
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
@@ -88,8 +89,9 @@ fun TouchpadScreen() {
   Column(Modifier.fillMaxSize().padding(Ui.ScreenPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
       Pad(Modifier.weight(1f).fillMaxHeight(), airMouseOn = airMouseOn, airMouseState = airMouseState)
-      // Side strip: air-mouse toggle on top, scroll wheel below (no separate row needed).
+      // Side strip: scroll wheel on top, air-cursor toggle below for easy thumb access.
       Column(Modifier.width(52.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ScrollStrip(Modifier.fillMaxWidth().weight(1f))
         if (hasGyro) {
           val cs = MaterialTheme.colorScheme
           Surface(
@@ -98,23 +100,34 @@ fun TouchpadScreen() {
             color = Color.Transparent,
             modifier = Modifier
               .fillMaxWidth()
-              .height(52.dp)
+              .height(54.dp)
               .neuSurface(pressed = airMouseOn, cornerRadius = Ui.KeyRadius, color = Jn.Card, pressedColor = cs.primary),
           ) {
-            Box(contentAlignment = Alignment.Center) {
+            Column(
+              Modifier.fillMaxSize().padding(horizontal = 2.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.Center,
+            ) {
               Icon(
                 Icons.Filled.ScreenRotation,
-                if (airMouseOn) "Air mouse on" else "Air mouse off",
+                if (airMouseOn) "Air cursor on" else "Air cursor off",
                 tint = if (airMouseOn) cs.onPrimary else cs.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                "Air",
+                fontSize = 10.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (airMouseOn) cs.onPrimary else cs.onSurfaceVariant,
+                maxLines = 1,
               )
             }
           }
         }
-        ScrollStrip(Modifier.fillMaxWidth().weight(1f))
       }
     }
     MouseButtons()
-    PowerRow()
   }
 }
 
