@@ -147,25 +147,3 @@ private fun thumbnail(png: ByteArray): ImageBitmap? = runCatching {
   while (bounds.outWidth / (sample * 2) >= 640) sample *= 2
   BitmapFactory.decodeByteArray(png, 0, png.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
 }.getOrNull()
-
-/**
- * "Boost" slider for the Speaker card (v1.4 A): LoudnessEnhancer gain 0..+12 dB on the phone's
- * playback of PC sound; SpeakerService picks up changes live.
- */
-@Composable
-fun SpeakerBoost() {
-  val db by app.prefs.speakerBoostDb.collectAsState()
-  Spacer(Modifier.height(8.dp))
-  Row(verticalAlignment = Alignment.CenterVertically) {
-    Text("Boost", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-    Text(if (db == 0) "Off" else "+$db dB", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-  }
-  Slider(
-    value = db.toFloat(),
-    onValueChange = { app.prefs.setSpeakerBoostDb(it.roundToInt()) },
-    valueRange = 0f..12f,
-    steps = 11,
-    modifier = Modifier.semantics { contentDescription = "Speaker boost" },
-  )
-  if (db >= 9) Note("Very loud settings can crackle on small speakers.")
-}

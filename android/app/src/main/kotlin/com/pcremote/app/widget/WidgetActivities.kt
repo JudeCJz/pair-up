@@ -1,10 +1,7 @@
 package com.pcremote.app.widget
 
-import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -26,7 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Sleep / Restart / Shut down from the Power widget: asks first, in a small dialog over the home screen. */
+/**
+ * Sleep / Restart / Shut down from a PC actions widget button: asks first, in a small dialog over
+ * the home screen. Started by [com.pcremote.app.actions.ActionRunner.activityIntent].
+ */
 class PowerConfirmActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -59,20 +59,12 @@ class PowerConfirmActivity : ComponentActivity() {
       }
     }
   }
-
-  companion object {
-    fun intent(context: Context, action: Int): PendingIntent {
-      val i = Intent(context, PowerConfirmActivity::class.java).putExtra("action", action)
-        .setData(android.net.Uri.parse("pcremote://power/$action"))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY)
-      return PendingIntent.getActivity(context, 100 + action, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-    }
-  }
 }
 
 /**
- * Clipboard widget: a see-through activity, because Android only lets the app in front read
- * the clipboard. It reads (or writes) once it has focus, sends, shows a toast and closes.
+ * Clipboard to / from the PC from a PC actions widget button: a see-through activity, because
+ * Android only lets the app in front read the clipboard. It reads (or writes) once it has focus,
+ * sends, shows a toast and closes. Started by [com.pcremote.app.actions.ActionRunner.activityIntent].
  */
 class ClipActivity : ComponentActivity() {
   private var done = false
@@ -107,15 +99,6 @@ class ClipActivity : ComponentActivity() {
       }
       msg?.let { Toast.makeText(this@ClipActivity, it, Toast.LENGTH_SHORT).show() }
       finish()
-    }
-  }
-
-  companion object {
-    fun intent(context: Context, toPc: Boolean): PendingIntent {
-      val i = Intent(context, ClipActivity::class.java).putExtra("toPc", toPc)
-        .setData(android.net.Uri.parse("pcremote://clip/$toPc"))
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
-      return PendingIntent.getActivity(context, if (toPc) 201 else 202, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
   }
 }

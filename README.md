@@ -2,8 +2,9 @@
 
 # PC Remote
 
-Control a Windows PC from an Android phone over Wi-Fi: touchpad, keyboard, Xbox gamepad,
-media, slides, browser and power controls, plus your own button layouts.
+Control a Windows PC from an Android phone over Wi-Fi or a USB cable: touchpad, keyboard,
+live screen, Xbox gamepad, slides, files, task manager and power controls, also on the lock screen
+and on the sign-in screen right after the PC starts.
 
 No ads, no account, no tracking. Everything stays on your local network.
 
@@ -41,15 +42,22 @@ encryption, so v1.3.0 cannot talk to v1.2.1 or older. After updating, pair each 
 
 | Tab | What it does |
 |---|---|
-| Touchpad | Move, tap to click, two-finger tap to right-click, two-finger scroll, tap then touch again to drag, scroll strip, left/middle/right buttons, **air mouse** (point the phone like a TV remote) |
+| Touchpad | Move, tap to click, two-finger tap to right-click, two-finger scroll, tap then touch again to drag, scroll strip, left/middle/right buttons, **air mouse** (point the phone like a TV remote), power row (lock, screen off, sleep, sign out, restart, shut down, with confirmation and cancel) |
 | Keyboard | Live typing (corrections included), Ctrl/Alt/Shift/Win (tap = next key, double-tap = hold), special keys with auto-repeat, F1-F12, 27 labelled Windows shortcuts |
-| Screen | **The PC screen live on the phone** (hardware H.264, Sharp or Smooth). Tap = click, hold = right-click, drag = drag, pinch = zoom, two fingers = scroll, built-in typing bar, **screenshot to the phone** (saved in Pictures/PC Remote) |
-| Controls | Media (what's playing, a real volume slider, play/pause, tracks), Slides (next/prev, black screen, phone volume keys turn slides, start in PowerPoint or Google Slides), Browser (back, tabs, zoom), Power (lock, screen off, sleep, sign out, restart, shut down, with confirmation and cancel) |
-| More | **Gamepad** (Xbox 360 controller, needs the free [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, up to 4 phones at once as P1-P4, editable layout), **Phone as speaker** (PC sound plays on the phone, also with the screen off), **Files** (phone to PC, PC to phone, **browse the PC and download files**, plus Share → PC Remote from any app), **Clipboard** (both ways), **PC status** (CPU, RAM, battery, NVIDIA GPU load and temperature), **My layouts** (your own button pads) |
+| Screen | **The PC screen live on the phone** (hardware H.264, Sharp or Smooth; a glowing **HD** badge at Sharp). The cursor moves with your finger like a touchpad (it never jumps to the finger): tap = click, hold = right-click, drag = drag. Touch mode sends real multi-touch. Pinch = zoom, two fingers = scroll, typing bar, **screenshot to the phone** (Pictures/PC Remote) |
+| More | **Files** (send phone to PC, PC to phone, **browse the PC and download**, Share → PC Remote from any app), **Gamepad** (Xbox 360 controller, needs the free [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, up to 4 phones as P1-P4; drag and resize every button, stick, trigger and bumper on its own and keep **named layout profiles**), **Slides** (next/prev, black screen, phone volume keys turn slides, start PowerPoint or Google Slides), **Phone as speaker** (PC sound on the phone, boost up to 400% with a soft limiter), **Clipboard** (both ways), **Macros**, **PC camera photo**, **Task manager** (CPU/RAM per app, end tasks), **Show on PC** (phone screen, camera or a photo in a window on the PC), **PC status** |
 
-Home screen widgets in the JNToolz style: **Power**, **Speaker**, **Clipboard** and **PC status**.
-Long-press a widget (Reconfigure) to pick its background (solid, glass or none), labels, and which
-power buttons it shows.
+Two home screen widgets in the JNToolz style: **PC sound** (phone as speaker on/off) and
+**PC actions** (1 to 8 buttons, each any action or macro). Long-press PC actions (Reconfigure) to
+pick its buttons, background (solid, glass or none) and labels.
+
+**Lock screen and sign-in screen:** in the PC tray menu choose **Set up lock screen control…** once
+(Windows asks for admin). The touchpad and keyboard then also work on the Windows lock screen, and
+**Unlock PC** on the phone presses Enter, types the PIN or password saved in the app's Settings and
+presses Enter again. It works on the sign-in screen right after the PC starts too: the phone connects
+by itself (keep the app open), and as soon as you sign in PC Remote starts in the background without
+waiting for Windows' startup delay. On the sign-in screen only the touchpad, keyboard, Unlock and power
+work; phones can't pair, browse files, use the camera or see the screen there.
 The app uses a pure black JNToolz-style theme with Nothing's fonts and one red accent.
 
 The PC side uses about 3 MB of RAM and 0% CPU when idle. While the screen is shown it uses about 10% of one CPU core, because the video is encoded on the GPU.
@@ -60,6 +68,7 @@ The PC side uses about 3 MB of RAM and 0% CPU when idle. While the screen is sho
   resends are ignored, so a key is never typed twice and never stuck down.
 - If the phone goes quiet for 5 seconds, the PC releases every key, button and stick it was holding.
 - The phone connects only while the app is open, so nothing drains the battery in the background.
+  While open it keeps retrying, so it reconnects by itself when the PC comes back or restarts.
 - **Encrypted:** pairing (PIN or QR) does a P-256 ECDH key exchange, so the key never crosses the
   network. Everything after that (keys, mouse, screen, sound, files, clipboard, PC status) is sealed
   with AES-256-GCM and cannot be read or altered in transit.

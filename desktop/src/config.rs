@@ -61,42 +61,77 @@ fn path() -> PathBuf {
 }
 
 impl Config {
-    pub fn load() -> Config {
-        let mut cfg = Config {
+    fn empty() -> Config {
+        Config {
             pin: String::new(),
             power_allowed: true,
             files_allowed: true,
             camera_allowed: true,
             devices: Vec::new(),
             first_run: false,
-        };
-        match std::fs::read_to_string(path()) {
-            Ok(text) => {
-                for line in text.lines() {
-                    let Some((k, v)) = line.split_once('=') else { continue };
-                    match k.trim() {
-                        "pin" if v.len() == 4 && v.bytes().all(|c| c.is_ascii_digit()) => cfg.pin = v.to_string(),
-                        "power" => cfg.power_allowed = v.trim() == "1",
-                        "files" => cfg.files_allowed = v.trim() == "1",
-                        "camera" => cfg.camera_allowed = v.trim() == "1",
-                        // device=<id hex>|<key hex>|<name>. Lines from v1 (no key) are dropped:
-                        // those phones simply pair again.
-                        "device" => {
-                            let mut parts = v.splitn(3, '|');
-                            let (Some(id), Some(key), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
-                            if let (Ok(token), Some(key)) = (u64::from_str_radix(id, 16), crate::crypto::unhex32(key)) {
-                                cfg.devices.push(Device { token, key, name: name.to_string() });
-                            }
-                        }
-                        _ => {}
+        }
+    }
+
+    /// Parses config.txt. Unknown or malformed lines are skipped.
+    pub fn parse(text: &str) -> Config {
+        let mut cfg = Config::empty();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            match k.trim() {
+                "pin" if v.len() == 4 && v.bytes().all(|c| c.is_ascii_digit()) => cfg.pin = v.to_string(),
+                "power" => cfg.power_allowed = v.trim() == "1",
+                "files" => cfg.files_allowed = v.trim() == "1",
+                "camera" => cfg.camera_allowed = v.trim() == "1",
+                // device=<id hex>|<key hex>|<name>. Lines from v1 (no key) are dropped:
+                // those phones simply pair again.
+                "device" => {
+                    let mut parts = v.splitn(3, '|');
+                    let (Some(id), Some(key), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
+                    if let (Ok(token), Some(key)) = (u64::from_str_radix(id, 16), crate::crypto::unhex32(key)) {
+                        cfg.devices.push(Device { token, key, name: name.to_string() });
                     }
                 }
+                _ => {}
             }
-            Err(_) => cfg.first_run = true,
         }
+        cfg
+    }
+
+    pub fn load() -> Config {
+        let mut cfg = match std::fs::read_to_string(path()) {
+            Ok(text) => Config::parse(&text),
+            Err(_) => Config { first_run: true, ..Config::empty() },
+        };
         if cfg.pin.is_empty() {
             cfg.pin = new_pin();
             cfg.save();
+        }
+        cfg
+    }
+
+    /// v1.4.1, sign-in screen receiver (SYSTEM, nobody signed in): the phones paired by every
+    /// Windows user of this PC, read from each profile's config.txt. Never saved, and nothing
+    /// in it can pair: `pin` stays empty. Power actions only if every one of those users
+    /// allows them; files and camera are always off.
+    pub fn load_signin(profiles_dir: &std::path::Path) -> Config {
+        let mut cfg = Config { files_allowed: false, camera_allowed: false, ..Config::empty() };
+        let mut found = false;
+        if let Ok(rd) = std::fs::read_dir(profiles_dir) {
+            for e in rd.flatten() {
+                let p = e.path().join("AppData").join("Roaming").join("PCRemote").join("config.txt");
+                let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                let one = Config::parse(&text);
+                found = true;
+                cfg.power_allowed &= one.power_allowed;
+                for d in one.devices {
+                    if cfg.device(d.token).is_none() {
+                        cfg.devices.push(d);
+                    }
+                }
+            }
+        }
+        if !found {
+            cfg.power_allowed = false;
         }
         cfg
     }
@@ -122,5 +157,45 @@ impl Config {
 
     pub fn device(&self, token: u64) -> Option<&Device> {
         self.devices.iter().find(|d| d.token == token)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+
+    #[test]
+    fn parse_reads_settings_and_devices() {
+        let c = Config::parse(&format!("pin=1234\npower=0\nfiles=1\ncamera=0\ndevice=00000000000000ff|{KEY}|Pixel\ndevice=bad\n"));
+        assert_eq!(c.pin, "1234");
+        assert!(!c.power_allowed && c.files_allowed && !c.camera_allowed);
+        assert_eq!(c.devices.len(), 1);
+        assert_eq!(c.devices[0].token, 0xff);
+        assert_eq!(c.devices[0].name, "Pixel");
+    }
+
+    #[test]
+    fn signin_merges_profiles_and_never_pairs() {
+        let root = std::env::temp_dir().join(format!("pcremote-signin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (user, body) in [
+            ("alice", format!("pin=1111\npower=1\ndevice=0000000000000001|{KEY}|A\n")),
+            ("bob", format!("pin=2222\npower=0\ndevice=0000000000000002|{KEY}|B\ndevice=0000000000000001|{KEY}|A again\n")),
+        ] {
+            let dir = root.join(user).join("AppData").join("Roaming").join("PCRemote");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("config.txt"), body).unwrap();
+        }
+        std::fs::create_dir_all(root.join("carol")).unwrap(); // no PC Remote
+        let c = Config::load_signin(&root);
+        assert!(c.pin.is_empty(), "the sign-in receiver must have no pairing PIN");
+        assert_eq!(c.devices.len(), 2);
+        assert!(!c.power_allowed, "bob turned power controls off");
+        assert!(!c.files_allowed && !c.camera_allowed);
+        let none = Config::load_signin(&root.join("missing"));
+        assert!(none.devices.is_empty() && !none.power_allowed);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

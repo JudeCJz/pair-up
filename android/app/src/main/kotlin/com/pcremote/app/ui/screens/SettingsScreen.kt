@@ -154,17 +154,13 @@ private val helpTopics = listOf(
     "Touch mode: your fingers act as a real touchscreen on the PC (pinch, swipe and scroll inside apps)",
     "Top bar: exit, mouse / touch mode, PC sound on the phone, HD / SD quality, keyboard, fit to screen",
   ),
-  "Controls" to listOf(
-    "Media: what's playing, play/pause, previous/next, stop, volume slider and buttons",
-    "Slides: previous/next, black screen, end show; start in PowerPoint (from the start or from here) or Google Slides; phone volume keys can turn slides",
-    "Browser: back, forward, reload, home, address bar, full screen, tabs, zoom, page up/down, find",
-  ),
   "More" to listOf(
+    "Files: send phone files to the PC's Downloads\\PC Remote, or browse the PC's folders and download (tray menu → Allow phones to browse and download files). Also Share → PC Remote in any app. From the PC: tray menu → Send a file to the phone",
     "Gamepad: Xbox controller. Double-tap and hold a stick to click it; tilt to steer. Needs the free ViGEmBus driver on the PC (tray menu → Gamepad)",
+    "Slides: previous/next, black screen, end show; start in PowerPoint (from the start or from here) or Google Slides; phone volume keys can turn slides while the Slides page is open",
     "Phone as speaker: the PC's sound plays on this phone, also with the screen off",
-    "Files: send files to the PC's Downloads\\PC Remote, or use Share → PC Remote in any app. From the PC: tray menu → Send a file to the phone",
     "Clipboard: copy on one device, paste on the other",
-    "My layouts: build your own pads of shortcut, text or mouse buttons",
+    "Widgets: PC sound (on / off) and PC actions (1 to 8 buttons of your choice)",
   ),
   "PC tray icon" to listOf(
     "Click: pairing PIN and the PC's address",

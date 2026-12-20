@@ -58,6 +58,9 @@ pub const CAP_FILE_BROWSE: u8 = 8;
 pub const CAP_CAMERA: u8 = 16;
 pub const CAP_TASKS: u8 = 32;
 pub const CAP_UNLOCK: u8 = 64;
+/// v1.4.1: answered by the sign-in screen receiver (PC just started, nobody signed in yet).
+/// Only the touchpad, mouse buttons, scroll, keyboard, Unlock and power actions work.
+pub const CAP_SIGNIN: u8 = 128;
 
 // TCP streams (same port). Hello: "PR" 2 kind id u64 | seal(aad = those 12 bytes, "hello").
 // Then every message both ways is one frame: len u32 | seal(aad = [direction, kind], data).

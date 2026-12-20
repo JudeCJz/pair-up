@@ -266,9 +266,12 @@ fun statusColor(state: LinkState): Color {
   }
 }
 
-fun statusText(state: LinkState): String = when (state) {
+fun statusText(state: LinkState, caps: Int = 0): String = when (state) {
   // v1.4 B: " · USB" while the saved PC is reached over the USB cable.
-  is LinkState.Online -> "Connected · ${state.rttMs} ms" + if (com.pcremote.app.net.Discovery.viaUsb) " · USB" else ""
+  // v1.4.1: " · Sign-in screen" while the PC has just started and nobody is signed in.
+  is LinkState.Online -> "Connected · ${state.rttMs} ms" +
+    (if (com.pcremote.app.net.Discovery.viaUsb) " · USB" else "") +
+    (if (caps and com.pcremote.app.net.Proto.CAP_SIGNIN != 0) " · Sign-in screen" else "")
   LinkState.Connecting, LinkState.Idle -> "Connecting…"
   LinkState.Lost -> "Not reachable"
   LinkState.Unauthorized -> "Needs pairing"

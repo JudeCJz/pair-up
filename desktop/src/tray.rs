@@ -36,10 +36,13 @@ const ID_LOCKSCREEN_REMOVE: usize = 17;
 /// Same wording is quoted by the phone app; keep them in sync.
 const POWER_LABEL: &str = "Allow power controls (sleep, sign out, restart, shut down)";
 
-const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+pub const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Where Task Manager's Startup tab records "Disabled" for Run entries.
-const APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
-const RUN_VALUE: &str = "PCRemote";
+pub const APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+pub const RUN_VALUE: &str = "PCRemote";
+/// Started by Windows at sign-in (Run key) or by the lock screen service right after sign-in.
+/// Both can happen; the later copy exits quietly instead of saying "already running".
+pub const ARG_AUTOSTART: &str = "--autostart";
 const VIGEM_URL: &str = "https://github.com/nefarius/ViGEmBus/releases/latest";
 
 struct Ui {
@@ -97,6 +100,9 @@ pub fn single_instance() -> bool {
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
+        if std::env::args().any(|a| a == ARG_AUTOSTART) {
+            return false;
+        }
         message(
             std::ptr::null_mut(),
             "PC Remote",
@@ -153,7 +159,7 @@ pub fn autostart_enabled() -> bool {
 
 /// Run-key command for this exe: always quoted (most install paths have spaces).
 pub fn run_command(exe: &std::path::Path) -> String {
-    format!("\"{}\"", exe.display())
+    format!("\"{}\" {ARG_AUTOSTART}", exe.display())
 }
 
 pub fn set_autostart(on: bool) {
@@ -526,9 +532,12 @@ fn run_elevated(hwnd: HWND, arg: &str) -> Option<u32> {
 fn setup_lockscreen(hwnd: HWND) {
     let text = "Lock screen control lets your paired phones use the touchpad, mouse buttons and keyboard \
                 on the Windows lock screen, and type your PIN or password with one tap (\"Unlock PC\" on the phone).\n\n\
+                It also works on the sign-in screen right after the PC starts, before anyone has signed in: \
+                phones connect by themselves, and PC Remote starts as soon as you sign in.\n\n\
                 How it works: a small Windows service (PCRemoteUnlock) is installed in Program Files. It does \
-                nothing while the PC is unlocked, and it only ever sends input to the lock screen itself, never \
-                to your desktop, admin windows or permission prompts.\n\n\
+                nothing while you're signed in and the PC is unlocked, and it only ever sends input to the lock \
+                and sign-in screens, never to your desktop, admin windows or permission prompts. On the sign-in \
+                screen phones can't pair, browse files, use the camera or see the screen.\n\n\
                 Your PIN or password is stored only on the phone and is sent encrypted, only when you tap Unlock.\n\n\
                 Set it up now? Windows will ask for permission.";
     if message(hwnd, "PC Remote: lock screen control", text, MB_YESNO | MB_ICONQUESTION) != IDYES {
@@ -538,7 +547,7 @@ fn setup_lockscreen(hwnd: HWND) {
     let (msg, icon) = match code {
         crate::unlock::EXIT_OK => (
             "Lock screen control is ready. Lock the PC (Windows key + L) and use the phone's touchpad or keyboard, \
-             or tap Unlock PC on the phone."
+             or tap Unlock PC on the phone. After a restart it works on the sign-in screen too."
                 .to_string(),
             MB_ICONINFORMATION,
         ),
@@ -987,7 +996,7 @@ mod tests {
     }
     #[test]
     fn autostart_helpers() {
-        assert_eq!(super::run_command(std::path::Path::new(r"C:\Program Files\PC Remote\PCRemote.exe")), r#""C:\Program Files\PC Remote\PCRemote.exe""#);
+        assert_eq!(super::run_command(std::path::Path::new(r"C:\Program Files\PC Remote\PCRemote.exe")), r#""C:\Program Files\PC Remote\PCRemote.exe" --autostart"#);
         assert!(super::approved_bytes_say_disabled(&[3, 0, 0, 0]));
         assert!(!super::approved_bytes_say_disabled(&[2, 0, 0, 0]));
         assert!(!super::approved_bytes_say_disabled(&[]));

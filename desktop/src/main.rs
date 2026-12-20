@@ -73,6 +73,7 @@ fn main() {
         match mode.as_str() {
             unlock::ARG_SERVICE => return unlock::run_service(),
             unlock::ARG_HELPER => std::process::exit(unlock::run_helper() as i32),
+            unlock::ARG_SIGNIN => std::process::exit(unlock::run_signin() as i32),
             unlock::ARG_INSTALL => std::process::exit(unlock::install() as i32),
             unlock::ARG_REMOVE => std::process::exit(unlock::remove() as i32),
             _ => {}

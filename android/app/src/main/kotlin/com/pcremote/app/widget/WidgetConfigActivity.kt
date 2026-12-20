@@ -69,22 +69,12 @@ import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.PcRemoteTheme
 
 /**
- * Options for every widget but Speaker: background, labels, Power's buttons, the Actions widget's
- * buttons (1 to 8, any action or macro) and the One action widget's action. Opens when a widget is
- * placed (older launchers) or from long-press, "Reconfigure". The Speaker widget has no options on
- * purpose: it already is the look the others follow.
+ * Options of the PC actions widget: its buttons (1 to 8, any action or macro), background and
+ * labels. Opens when the widget is placed (older launchers) or from long-press, "Reconfigure".
+ * The PC sound widget has no options on purpose: it already is the look the other follows.
  */
 class WidgetConfigActivity : ComponentActivity() {
-  private enum class Kind(val title: String, val fw: Int, val fh: Int) {
-    POWER("Power widget", 250, 60),
-    CLIPBOARD("Clipboard widget", 110, 60),
-    STATS("PC status widget", 250, 110),
-    ACTIONS("Actions widget", 250, 60),
-    ONE("One action widget", 70, 70),
-    NOW("Now playing widget", 250, 140),
-  }
-
-  /** What the action picker is choosing for: a new Actions button, or replacing button [index]. */
+  /** What the action picker is choosing for: a new button, or replacing button [index]. */
   private sealed interface Pick {
     data object Add : Pick
     data class Replace(val index: Int) : Pick
@@ -99,84 +89,53 @@ class WidgetConfigActivity : ComponentActivity() {
     val result = Intent().putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
     setResult(RESULT_OK, result)
 
-    val kind = when (AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.provider?.className) {
-      ClipboardWidget::class.java.name -> Kind.CLIPBOARD
-      StatsWidget::class.java.name -> Kind.STATS
-      PowerWidget::class.java.name -> Kind.POWER
-      ActionsWidget::class.java.name -> Kind.ACTIONS
-      OneActionWidget::class.java.name -> Kind.ONE
-      NowPlayingWidget::class.java.name -> Kind.NOW
-      else -> { finish(); return }
+    // Only the PC actions widget has options (a removed widget kind, or an unknown id, just closes).
+    if (AppWidgetManager.getInstance(this).getAppWidgetInfo(id)?.provider?.className != ActionsWidget::class.java.name) {
+      finish(); return
     }
-    val (wDp, hDp) = Widgets.sizeDp(this, id, kind.fw, kind.fh)
-    val defaultSlots = if (kind == Kind.ONE) WidgetSlots.DEFAULT_ONE else WidgetSlots.DEFAULT_ACTIONS
+    val (wDp, hDp) = Widgets.sizeDp(this, id, 250, 60)
     val ctx = this
 
     enableEdgeToEdge()
     setContent {
       PcRemoteTheme {
         var look by remember { mutableStateOf(WidgetLook.load(ctx, id)) }
-        val slots = remember { mutableStateListOf<WidgetSlot>().apply { addAll(WidgetSlots.load(ctx, id, defaultSlots)) } }
+        val slots = remember { mutableStateListOf<WidgetSlot>().apply { addAll(WidgetSlots.load(ctx, id, WidgetSlots.DEFAULT_ACTIONS)) } }
         var pick by remember { mutableStateOf<Pick?>(null) }
         // Live list, so a macro renamed in the app while this is open shows its new name.
         val macros by remember { Macros.flow(ctx) }.collectAsState()
 
         fun save() {
           WidgetLook.save(ctx, id, look)
-          if (kind == Kind.ACTIONS || kind == Kind.ONE) WidgetSlots.save(ctx, id, slots.toList())
+          WidgetSlots.save(ctx, id, slots.toList())
         }
 
         Column(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding().padding(16.dp)) {
-          Text(kind.title, style = MaterialTheme.typography.titleLarge, color = Jn.White)
+          Text("PC actions widget", style = MaterialTheme.typography.titleLarge, color = Jn.White)
           Text("Long-press the widget later to change this again.", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
           Box(Modifier.height(16.dp))
-          Preview(kind, id, look, slots.toList(), macros, wDp, hDp)
+          Preview(id, look, slots.toList(), macros, wDp, hDp)
           Box(Modifier.height(20.dp))
           Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-            if (kind == Kind.ACTIONS) {
-              Group("BUTTONS  ${slots.size} / ${WidgetSlots.MAX}") {
-                slots.forEachIndexed { i, slot ->
-                  SlotRow(
-                    slot,
-                    onClick = { pick = Pick.Replace(i) },
-                    onUp = if (i > 0) ({ slots.add(i - 1, slots.removeAt(i)) }) else null,
-                    onDown = if (i < slots.lastIndex) ({ slots.add(i + 1, slots.removeAt(i)) }) else null,
-                    onRemove = if (slots.size > 1) ({ slots.removeAt(i) }) else null, // at least one button stays
-                  )
-                }
-                if (slots.size < WidgetSlots.MAX) {
-                  ListRow(icon = Icons.Filled.Add, text = "Add a button", muted = true) { pick = Pick.Add }
-                }
+            Group("BUTTONS  ${slots.size} / ${WidgetSlots.MAX}") {
+              slots.forEachIndexed { i, slot ->
+                SlotRow(
+                  slot,
+                  onClick = { pick = Pick.Replace(i) },
+                  onUp = if (i > 0) ({ slots.add(i - 1, slots.removeAt(i)) }) else null,
+                  onDown = if (i < slots.lastIndex) ({ slots.add(i + 1, slots.removeAt(i)) }) else null,
+                  onRemove = if (slots.size > 1) ({ slots.removeAt(i) }) else null, // at least one button stays
+                )
               }
-            }
-            if (kind == Kind.ONE) {
-              Group("ACTION") {
-                SlotRow(slots.firstOrNull() ?: WidgetSlots.DEFAULT_ONE[0], onClick = { pick = Pick.Replace(0) })
-                Text("Tap to pick another: PC camera photo, Unlock PC, a macro…", color = Jn.Muted, fontSize = 12.sp)
+              if (slots.size < WidgetSlots.MAX) {
+                ListRow(icon = Icons.Filled.Add, text = "Add a button", muted = true) { pick = Pick.Add }
               }
             }
             Group("BACKGROUND") {
               Pills(listOf("Solid", "Glass", "None"), look.bg) { look = look.copy(bg = it) }
             }
-            if (kind != Kind.STATS && kind != Kind.NOW) {
-              Group("LABELS") {
-                Pills(listOf("Auto", "On", "Off"), look.labels) { look = look.copy(labels = it) }
-              }
-            }
-            if (kind == Kind.POWER) {
-              Group("BUTTONS") {
-                val names = listOf("Lock", "Screen", "Sleep", "Restart", "Power")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  names.forEachIndexed { i, name ->
-                    val bit = 1 shl i
-                    val on = look.powerButtons and bit != 0
-                    Pill(name, on, Modifier.weight(1f)) {
-                      val next = look.powerButtons xor bit
-                      if (next != 0) look = look.copy(buttons = next) // at least one button stays
-                    }
-                  }
-                }
-              }
+            Group("LABELS") {
+              Pills(listOf("Auto", "On", "Off"), look.labels) { look = look.copy(labels = it) }
             }
             Group("ALL WIDGETS") {
               OutlinedButton(
@@ -185,15 +144,15 @@ class WidgetConfigActivity : ComponentActivity() {
                   val n = applyLookToAll(id, look)
                   Widgets.updateAll(ctx)
                   val msg = when (n) {
-                    0 -> "No other widgets yet"
+                    0 -> "No other PC actions widgets yet"
                     1 -> "Look applied to 1 more widget"
                     else -> "Look applied to $n more widgets"
                   }
                   Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.fillMaxWidth(),
-              ) { Text("Apply look to all my widgets", color = Jn.White) }
-              Text("Copies the background and labels to every widget except PC sound.", color = Jn.Muted, fontSize = 12.sp)
+              ) { Text("Apply look to all my PC actions widgets", color = Jn.White) }
+              Text("Copies the background and labels to your other PC actions widgets (not their buttons).", color = Jn.Muted, fontSize = 12.sp)
             }
           }
           Button(
@@ -225,13 +184,12 @@ class WidgetConfigActivity : ComponentActivity() {
     }
   }
 
-  /** Copies background + labels from [look] to every placed widget except Speaker. Returns how many others changed. */
+  /** Copies background + labels from [look] to every other placed PC actions widget. Returns how many changed. */
   private fun applyLookToAll(self: Int, look: WidgetLook): Int {
     var n = 0
     for (cls in Widgets.LOOK_KINDS) {
       for (other in Widgets.ids(this, cls)) {
         if (other == self) continue
-        // Keeps each widget's own extras (Power's buttons).
         WidgetLook.save(this, other, WidgetLook.load(this, other).copy(bg = look.bg, labels = look.labels))
         n++
       }
@@ -241,7 +199,7 @@ class WidgetConfigActivity : ComponentActivity() {
 
   /** The real widget, built from the same RemoteViews as on the home screen, over a wallpaper-like backdrop. */
   @Composable
-  private fun Preview(kind: Kind, id: Int, look: WidgetLook, slots: List<WidgetSlot>, macros: List<Macro>, wDp: Int, hDp: Int) {
+  private fun Preview(id: Int, look: WidgetLook, slots: List<WidgetSlot>, macros: List<Macro>, wDp: Int, hDp: Int) {
     val context = LocalContext.current
     val w = wDp.coerceIn(60, 340)
     val h = hDp.coerceIn(48, 220)
@@ -255,14 +213,7 @@ class WidgetConfigActivity : ComponentActivity() {
         update = { frame ->
           // Kept on the view so the block re-runs (with fresh macro names) when the macro list changes.
           frame.tag = macros
-          val rv = when (kind) {
-            Kind.POWER -> PowerWidget.views(context, look, h, clicks = false)
-            Kind.CLIPBOARD -> ClipboardWidget.views(context, look, h, clicks = false)
-            Kind.STATS -> StatsWidget.views(context, look, w, h, clicks = false)
-            Kind.ACTIONS -> ActionsWidget.views(context, id, look, slots, w, h, clicks = false)
-            Kind.ONE -> OneActionWidget.views(context, id, look, slots.firstOrNull() ?: WidgetSlots.DEFAULT_ONE[0], h, clicks = false)
-            Kind.NOW -> NowPlayingWidget.views(context, look, w, h, clicks = false)
-          }
+          val rv = ActionsWidget.views(context, id, look, slots, w, h, clicks = false)
           frame.removeAllViews()
           runCatching {
             frame.addView(rv.apply(context, frame), FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))

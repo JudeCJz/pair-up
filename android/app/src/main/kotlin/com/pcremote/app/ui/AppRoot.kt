@@ -27,7 +27,6 @@ import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -79,7 +78,6 @@ import com.pcremote.app.net.Discovery
 import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.Proto
 import com.pcremote.app.ui.screens.ConnectScreen
-import com.pcremote.app.ui.screens.ControlsScreen
 import com.pcremote.app.ui.screens.GamepadScreen
 import com.pcremote.app.ui.screens.KeyboardScreen
 import com.pcremote.app.data.Transfers
@@ -94,8 +92,14 @@ enum class Tab(val title: String, val icon: ImageVector) {
   TOUCHPAD("Touchpad", Icons.Filled.Mouse),
   KEYBOARD("Keyboard", Icons.Filled.Keyboard),
   SCREEN("Screen", Icons.Filled.DesktopWindows),
-  CONTROLS("Controls", Icons.Filled.Tune),
+  // 1.4.1: the Controls tab is gone (its Slides page lives in More now).
   MORE("More", Icons.Filled.GridView),
+  ;
+
+  companion object {
+    /** The tab at a saved index, or Touchpad when that index no longer exists (e.g. state saved by an older version). */
+    fun at(index: Int): Tab = entries.getOrNull(index) ?: TOUCHPAD
+  }
 }
 
 /** Wording shared with the PC tray menu (desktop/src/tray.rs POWER_LABEL). */
@@ -162,6 +166,9 @@ private fun FollowPcAddress(pc: SavedPc, state: LinkState) {
 private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () -> Unit) {
   var tab by tabState
   var lastTab by rememberSaveable { mutableIntStateOf(Tab.TOUCHPAD.ordinal) }
+  // A saved index from before a tab was removed falls back to Touchpad instead of crashing.
+  if (tab !in Tab.entries.indices) tab = Tab.TOUCHPAD.ordinal
+  if (lastTab !in Tab.entries.indices || lastTab == Tab.SCREEN.ordinal) lastTab = Tab.TOUCHPAD.ordinal
   var showSettings by rememberSaveable { mutableStateOf(false) }
   var showSheet by rememberSaveable { mutableStateOf(false) }
   var showGamepad by rememberSaveable { mutableStateOf(false) }
@@ -250,10 +257,9 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     Column(Modifier.padding(padding).fillMaxSize()) {
       ConnectionBanner(pc, state, onChangePc)
       Box(Modifier.weight(1f).fillMaxWidth()) {
-        when (Tab.entries[tab]) {
+        when (Tab.at(tab)) {
           Tab.TOUCHPAD -> TouchpadScreen()
           Tab.KEYBOARD -> KeyboardScreen()
-          Tab.CONTROLS -> ControlsScreen()
           // v1.4 A: Macros page shows in the More tab's place (opened from its "Macros" card).
           Tab.MORE -> if (com.pcremote.app.ui.screens.MoreNav.macros) {
             com.pcremote.app.ui.screens.MacrosScreen(onBack = { com.pcremote.app.ui.screens.MoreNav.macros = false })
@@ -401,7 +407,11 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
         Row(verticalAlignment = Alignment.CenterVertically) {
           StatusDot(state)
           Spacer(Modifier.size(8.dp))
-          Text(statusText(state), style = MaterialTheme.typography.bodyMedium)
+          Text(statusText(state, caps), style = MaterialTheme.typography.bodyMedium)
+        }
+        if (online && caps and Proto.CAP_SIGNIN != 0) {
+          Gap(4)
+          Note("Nobody is signed in on the PC yet. The touchpad, keyboard, Unlock PC and power work; the rest starts once you sign in.")
         }
         Gap(12)
       }

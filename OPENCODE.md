@@ -1,7 +1,8 @@
 # PC Remote: handoff notes for Claude / any coding agent
 
 Read this before touching the repo. Started by the OpenCode session that took over from Claude
-on 2026-12-19 and shipped v1.3.0; updated by Claude on 2026-12-20 for v1.3.1 (widget rework).
+on 2026-12-19 and shipped v1.3.0; updated by Claude on 2026-12-20 for v1.3.1 (widget rework),
+v1.4.0 and v1.4.1.
 
 ## What this is
 
@@ -17,56 +18,46 @@ User preferences: minimal, low-resource, clean; JNToolz card style (pure black b
 cards with thin borders, one red accent, Nothing's fonts); no emojis; flat UI; user does phone
 testing themselves, the agent builds and publishes.
 
-## Current state (after v1.3.1)
+## Current state (after v1.4.1)
 
-- **Published:** v1.3.1 (2026-12-20), tag `v1.3.1`, assets `PCRemote.apk` then `PCRemote.exe`.
-  v1.3.0 (2026-12-19) was the v2 security release.
+- **Published:** v1.4.1 (2026-12-20), tag `v1.4.1`, assets `PCRemote.apk` then `PCRemote.exe`.
+  v1.4.0 (2026-12-20, commit fbce38d), v1.3.1, v1.3.0 (the v2 security release) before it.
   `release/` holds the same two files and is tracked in git.
-- **Version numbers:** `android/app/build.gradle.kts` `versionCode = 131`, `versionName = "1.3.1"`;
-  `desktop/Cargo.toml` `version = "1.3.1"`. Bump both every release (Claude's 1.1.0-1.2.1 releases
-  forgot this; they all still said 1.0.0).
-- **v2 security cutover:** pairing is P-256 ECDH, everything afterwards is AES-256-GCM. v1.3.0
-  cannot talk to 1.2.1 or older. Every phone must pair once more. The laptop runs the v1.3.0
-  receiver (installed 2026-12-19); 1.3.1 changed only the phone app, so the receiver need not be
-  reinstalled (its exe differs only in the version number).
-- **Tests:** the only checked-in tests are 6 Rust unit tests in the desktop crate (`cd desktop;
-  cargo test --release`): crypto ECDH/AEAD round-trip and tamper check, tray base64, private IP
-  listing, touch injection availability, media-info read, screen encode. All 6 pass on v1.3.1.
-  Claude's 24-check "plays the phone's role" script was in its scratchpad and was never added to
-  the repo. The Android side compiles but has not been run on a real phone as of the v1.3.0 publish.
+- **Version numbers:** `android/app/build.gradle.kts` `versionCode = 141`, `versionName = "1.4.1"`;
+  `desktop/Cargo.toml` `version = "1.4.1"`. Bump both every release.
+- **v2 security:** pairing is P-256 ECDH, everything afterwards is AES-256-GCM. 1.3.x and 1.4.x
+  phones and PCs talk to each other; 1.2.1 and older cannot.
+- **Tests:** 35 Rust unit tests in the desktop crate (`cd desktop; cargo test --release`), all pass
+  on 1.4.1. The Android side compiles and lints clean but has never been run on a phone by an agent.
+  The user tests on the phone.
 
-## Features in v1.3.0
+## Features (1.4.1)
 
-- Tabs: Touchpad (incl. air mouse), Keyboard, Screen (live H.264, touch mode, screenshot), Controls
-  (Media, Slides, Browser, Power), More (Gamepad, Speaker, Files, Clipboard, PC status, My layouts).
-- Encryption end to end on UDP packets and TCP streams.
-- QR pairing from the tray ("Pair with QR code.", single use, 10 min).
-- PC stats: CPU, RAM, battery, NVIDIA GPU load/temp (nvml.dll), uptime.
-- Screenshot to phone (Pictures/PC Remote), PC folder browser + file download (tray toggle
-  "Allow phones to browse and download files").
-- Up to 4 phones as gamepads (P1-P4, player number in PONG), editable gamepad layout with Reset.
-- Home widgets: Power, Speaker, Clipboard, PC stats (dot-matrix font). Reworked in 1.3.1, see below.
-- JNToolz AMOLED theme, light/dark picker removed.
-
-## Widgets (1.3.1)
-
-All in `android/.../widget/`. The **Speaker** widget is the reference look the user likes (one
-`#202121` card, one big white icon, red card when on); do not change it.
-
-- **Power / Clipboard:** one card (`widget_card*`), tap zones are `widget_hit` (a rounded ripple,
-  invisible until pressed). The old `widget_button` oval was deleted: stretched by `weight` it became a
-  squashed ellipse, which is why the user said these looked bad. Icons are a fixed 26dp; labels are
-  `@style/WidgetLabel` (values/widget_styles.xml). Shut down is the only red icon.
-- **PC status:** still a bitmap (`StatsWidget.render`) for the Ndot font. Auto-fit numbers per cell,
-  a load bar per metric (red when hot: >= 85%, >= 85 degrees, battery <= 15% not charging), 2x2 grid
-  when tall and narrow, header/footer dropped on small sizes, dimmed when offline, `NO DATA` before
-  the first reading. Bitmap capped at 200k pixels (binder limit).
-- **Look options** per widget id (`WidgetLook`, prefs `widget_look`): background Solid / Glass / None,
-  labels Auto / On / Off (Auto = height >= 64dp), Power buttons on/off. Set on
-  `WidgetConfigActivity` (launcher opens it on placement on older Android, and from long-press,
-  Reconfigure; `configuration_optional` so Android 12+ places it straight away). The preview there is
-  the real `RemoteViews` built with `clicks = false`, so tapping it never sends anything.
-- More tab, "Add widgets" now lets the user pick one widget (launchers show one pin dialog at a time).
+- Tabs: **Touchpad** (air mouse, power row), **Keyboard**, **Screen** (live H.264; mouse mode moves
+  the cursor relative to the finger, never jumps to it; Touch mode is absolute multi-touch; glowing
+  red HD badge at Sharp), **More**.
+- More: Files (send / receive / browse the PC, one card), Screenshot, widgets, Gamepad, Slides (moved
+  from the removed Controls tab; volume keys turn slides only while the Slides page is open), Phone as
+  speaker (boost 100-400 %, software gain + limiter in `SpeakerService.Booster`), Clipboard, Macros,
+  PC camera photo, Task manager, Show on PC.
+- **Removed in 1.4.1:** Controls tab (Media, Browser, Power sections; power stays on the touchpad row
+  and the PC actions widget), My layouts (`LayoutsScreen.kt`, `data/Layouts.kt`), and the Power,
+  Clipboard, PC status, Screenshot/One action and Now playing widgets.
+- **Widgets:** only **PC sound** (`SpeakerWidget`, the reference look the user likes: one `#202121`
+  card, one big white icon, red card when on; do not change it) and **PC actions** (1-8 buttons, any
+  action or macro, `WidgetConfigActivity`: buttons, background Solid/Glass/None, labels).
+- **Gamepad:** every piece (LT, LB, RB, RT, both sticks, D-pad, A/B/X/Y, View, Xbox, Menu) can be
+  dragged and resized on its own; named profiles (new, copy, rename, delete, switch, remembered) in
+  SharedPreferences `gamepad_profiles` (`data/GamepadProfiles.kt`), positions as fractions of the pad.
+- Wake-on-LAN (MAC in PONG), fingerprint app lock, USB tethering link, encryption end to end, QR pairing.
+- **Lock screen control** (tray: "Set up lock screen control…", admin once): SYSTEM service
+  `PCRemoteUnlock` in Program Files; touchpad / keyboard on the lock screen; one-tap Unlock types
+  Enter, the saved PIN/password, Enter. **1.4.1:** also on the sign-in screen after a restart (the
+  service runs a restricted `--signin-receiver` while nobody is signed in, with the phones every
+  Windows user paired; no pairing/files/camera/screen there; caps bit 128 tells the phone), and it
+  starts the user's PC Remote right at sign-in (`--autostart`). Users of 1.4.0 must click
+  "Update lock screen control…" once so the service copy and its firewall rule are refreshed.
+  Details in `PROTOCOL.md` and the top of `desktop/src/unlock.rs`.
 
 ## Build
 
@@ -77,7 +68,7 @@ cd desktop; cargo build --release --manifest-path Cargo.toml   # or: cargo build
 cd android; .\gradlew.bat assembleRelease --console=plain
 ```
 
-Both were verified building clean for v1.3.1 (only Compose deprecation warnings in GamepadScreen.kt).
+Both were verified building clean for v1.4.1 (only two old Compose deprecation warnings in KeyboardScreen.kt).
 
 ## Release checklist
 
@@ -90,7 +81,7 @@ Both were verified building clean for v1.3.1 (only Compose deprecation warnings 
 5. Commit and push `main`.
 6. `gh release create vX.Y.Z -R JudeCJz/pc-remote --title "PC Remote X.Y.Z" --notes "..."` and upload
    **APK first, then the exe** (user's rule).
-7. Only if the user asks: run `desktop/install.ps1` on the laptop (copies exe to
+7. Run `desktop/install.ps1` on the laptop (the user wants the new PC side installed every release) (copies exe to
    `%LOCALAPPDATA%\Programs\PCRemote`, recreates firewall rules for UDP+TCP 47800, starts it). The
    user does the phone install and pairing test.
 
@@ -115,17 +106,9 @@ APK uploaded first).
 
 ## What is left / known rough edges
 
-1. **On-device testing** was not done by the agent (no phone or emulator attached): pairing (PIN + QR),
-   screen view, speaker, file browser, screenshot, 4-controller slots, and the 1.3.1 widgets and
-   their configure screen. The user tests on the phone.
-2. **More screen** is wired up but rough; stats line is plain (Claude's note).
-3. Narrow Power widgets (2 cells wide) crowd five 26dp icons; the user can hide buttons in the
-   widget's look options. An automatic 2-row layout would be the next step if they complain.
-4. **No automated phone-side tests** in the repo; consider promoting the crypto round-trip script
-   into `desktop/tests/` or a small Python peer test.
-5. **Widget ideas** the user asked about twice (not built): Now playing (song + play/pause/next),
-   Presenter (big prev/next), one-tap Screenshot tile, Quick shortcut (single custom layout
-   button as a tile), PC online dot with Wake/Lock, volume slider, Mini touchpad launcher.
-6. Widgets: `AndroidManifest.xml` declares four receivers; live refresh happens by watching the
-   speaker state and incoming PC stats (`widget/Widgets.kt`, `widget/WidgetActivities.kt`).
-7. `docs/` only has the icon generator (`make_icon.py`) and `icon.png`.
+1. **On-device testing** was not done by the agent (no phone or emulator attached). Most worth a check
+   on the phone: gamepad piece dragging and the default layout on 16:9 / tablet screens, Screen view
+   relative mouse, speaker boost loudness, and lock / sign-in screen control after a restart.
+2. In Screen view Touch mode, touching the toolbar also sends a touch to the PC (as in 1.4.0).
+3. **No automated phone-side tests** in the repo.
+4. `docs/` only has the icon generator (`make_icon.py`) and `icon.png`.

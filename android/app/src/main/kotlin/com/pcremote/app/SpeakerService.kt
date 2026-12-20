@@ -23,6 +23,11 @@ import com.pcremote.app.net.SecureSocket
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.tanh
 
 sealed interface SpeakerState {
   data object Off : SpeakerState
@@ -97,68 +102,104 @@ class SpeakerService : Service() {
       var track: AudioTrack? = null
       var rate = 48000
       var written = 0L
-      // v1.4 A: loudness boost on this track's session, re-read every frame so the slider acts live.
-      var boost: Boost? = null
+      // v1.4.1: software gain + limiter on the PCM itself, re-read every frame so the slider acts live.
+      var boost: Booster? = null
       try {
         while (running) {
           val f = s.recv() // one sealed frame: [type][payload]
           if (f.isEmpty()) continue
           when (f[0].toInt()) {
             1 -> { // FORMAT: rate u32, channels u8
+              if (f.size < 5) continue
               rate = (f[1].toInt() and 0xFF) or ((f[2].toInt() and 0xFF) shl 8) or
                 ((f[3].toInt() and 0xFF) shl 16) or ((f[4].toInt() and 0xFF) shl 24)
-              boost?.release()
-              boost = null
               track?.release()
               track = newTrack(rate).also { it.play() }
-              boost = Boost(track.audioSessionId)
+              boost = Booster(rate)
               written = 0
               _state.value = SpeakerState.Playing(rate)
             }
             2 -> track?.let { t ->
-              boost?.apply(App.instance.prefs.speakerBoostDb.value)
               // Keep delay low: if more than ~200 ms is queued (Wi-Fi hiccup), skip this chunk.
               val queuedFrames = written - (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL)
               if (queuedFrames < rate / 5) {
-                t.write(f, 1, f.size - 1)
-                written += (f.size - 1) / 4
+                val len = (f.size - 1) and 3.inv() // whole stereo frames only
+                if (len > 0) {
+                  // Boost in place (the frame is ours); at 100 % the bytes are left untouched.
+                  boost?.process(f, 1, len, App.instance.prefs.speakerBoostPct.value)
+                  t.write(f, 1, len)
+                  written += len / 4
+                }
               }
             }
           }
         }
       } finally {
-        boost?.release()
         track?.release()
       }
     }
   }
 
   /**
-   * v1.4 A: android.media.audiofx.LoudnessEnhancer on one AudioTrack session ("Boost" slider,
-   * 0..+12 dB, 0 = off). Some phones have no such effect or refuse it: then it silently does nothing.
+   * v1.4.1: "Boost" = real gain on the s16le stereo samples (100 % .. 400 %), followed by a
+   * stereo-linked peak limiter (0.5 ms attack, 120 ms release, ceiling 0.84 of full scale) and a
+   * smooth tanh knee above 0.88, so loud parts get squeezed instead of hard-clipping.
+   * At 100 % (once the gain ramp has settled) the samples are not touched at all: bit-identical.
+   * No allocation per buffer: state lives in a few fields.
    */
-  private class Boost(session: Int) {
-    private val fx: android.media.audiofx.LoudnessEnhancer? =
-      runCatching { android.media.audiofx.LoudnessEnhancer(session) }.getOrNull()
-    private var appliedDb = -1
+  private class Booster(rate: Int) {
+    private val attack = (1.0 - exp(-1.0 / (0.0005 * rate))).toFloat()
+    private val release = (1.0 - exp(-1.0 / (0.120 * rate))).toFloat()
+    // Per-sample gain ramp (~15 ms) so moving the slider never clicks.
+    private val ramp = (1.0 - exp(-1.0 / (0.015 * rate))).toFloat()
+    private var gain = 1f
+    private var reduction = 1f
 
-    fun apply(db: Int) {
-      val e = fx ?: return
-      if (db == appliedDb) return
-      appliedDb = db
-      runCatching {
-        if (db <= 0) {
-          e.enabled = false
-        } else {
-          e.setTargetGain(db * 100) // millibels
-          e.enabled = true
-        }
+    fun process(b: ByteArray, off: Int, len: Int, percent: Int) {
+      val target = percent.coerceIn(MIN_PCT, MAX_PCT) / 100f
+      if (target == 1f && gain == 1f) {
+        reduction = 1f
+        return // fast path: untouched
       }
+      var g = gain
+      var gr = reduction
+      var i = off
+      val end = off + len
+      while (i < end) {
+        g += (target - g) * ramp
+        val l = ((b[i].toInt() and 0xFF) or (b[i + 1].toInt() shl 8)) * (g / 32768f)
+        val r = ((b[i + 2].toInt() and 0xFF) or (b[i + 3].toInt() shl 8)) * (g / 32768f)
+        val peak = max(abs(l), abs(r))
+        val want = if (peak > CEILING) CEILING / peak else 1f
+        gr += (want - gr) * (if (want < gr) attack else release)
+        put(b, i, knee(l * gr))
+        put(b, i + 2, knee(r * gr))
+        i += 4
+      }
+      // Settle exactly on 1 so the fast path takes over again after returning to 100 %.
+      gain = if (abs(target - g) < 0.0005f) target else g
+      reduction = gr
     }
 
-    fun release() {
-      runCatching { fx?.enabled = false }
-      runCatching { fx?.release() }
+    /** Linear up to [KNEE], then a tanh curve that approaches (never reaches) full scale. */
+    private fun knee(v: Float): Float {
+      val a = abs(v)
+      if (a <= KNEE) return v
+      val y = KNEE + (1f - KNEE) * tanh((a - KNEE) / (1f - KNEE))
+      return if (v < 0f) -y else y
+    }
+
+    private fun put(b: ByteArray, i: Int, v: Float) {
+      val s = (v * 32767f).roundToInt().coerceIn(-32768, 32767)
+      b[i] = s.toByte()
+      b[i + 1] = (s shr 8).toByte()
+    }
+
+    companion object {
+      const val MIN_PCT = 100
+      const val MAX_PCT = 400
+      private const val CEILING = 0.84f
+      private const val KNEE = 0.88f
     }
   }
 

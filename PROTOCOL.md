@@ -53,7 +53,7 @@ times; the PC ignores duplicate seqs. Everything else is latest-state-wins.
 | type | R | payload | meaning |
 |---|---|---|---|
 | `0x05` PING | | t u32 | sent every 1 s; PC answers PONG |
-| `0x06` PONG | | t u32, caps u8, player u8, mac[6] | caps bit0 gamepad ready, bit1 power allowed, bit2 files waiting on PC, bit3 file browsing allowed, bit4 (16) camera photos allowed (v1.4), bit5 (32) ending tasks allowed (same switch as power, v1.4), bit6 (64) lock screen control installed (v1.4). player 1-4 = gamepad slot, 0 = none, 5 = all four slots taken. mac (v1.4) = the PC's LAN MAC for Wake-on-LAN, all zero if unknown; older phones ignore it |
+| `0x06` PONG | | t u32, caps u8, player u8, mac[6] | caps bit0 gamepad ready, bit1 power allowed, bit2 files waiting on PC, bit3 file browsing allowed, bit4 (16) camera photos allowed (v1.4), bit5 (32) ending tasks allowed (same switch as power, v1.4), bit6 (64) lock screen control installed (v1.4), bit7 (128) answered by the sign-in screen receiver: the PC just started and nobody is signed in, only touchpad / keyboard / Unlock / power work (v1.4.1). player 1-4 = gamepad slot, 0 = none, 5 = all four slots taken. mac (v1.4) = the PC's LAN MAC for Wake-on-LAN, all zero if unknown; older phones ignore it |
 | `0x07` ACK | | none | PC to phone; the seq field of the sealed header is the seq being acknowledged |
 | `0x09` BYE | R | none | phone disconnects; PC releases everything held |
 | `0x10` MOVE | | dx i16, dy i16 | relative mouse move |
@@ -129,13 +129,35 @@ Input event encoding (`'I'` messages, `desktop/src/lockinput.rs`), any number pe
 `5 vk u16 down u8` key, `6 vk u16` key tap, `7 len u16 UTF-8` text, `8 n u8 n x vk u16` combo.
 Decoding stops at the first malformed event.
 
-UNLOCK types: Space (lifts the lock curtain), ~700 ms wait, Ctrl+A and Backspace (clears a stray Space),
-the secret as Unicode one character at a time, then Enter only if the PC is still locked.
+UNLOCK types (v1.4.1): Enter (lifts the lock curtain), ~700 ms wait, the secret as Unicode one character
+at a time, then Enter. Between every step it checks the PC is still locked, so if a PIN unlocks by itself
+nothing more is typed and the last Enter never reaches the desktop.
 
 Safety: before EVERY batch the helper checks that its session is locked and that the input desktop is
 "Winlogon", and switches to it; otherwise the input is dropped. So it can never type into the user's
 desktop, an elevated window or a UAC prompt. The PIN / password is stored only on the phone, travels
 inside the sealed UDP packet, and is wiped from PC memory after typing.
+
+### Sign-in screen after a restart (v1.4.1)
+
+Right after the PC starts nobody is signed in, so the tray app isn't running yet. While the console session
+has no signed-in user, the service keeps a sign-in receiver (`--signin-receiver`) running as SYSTEM on
+`winsta0\winlogon` in that session, and it answers on UDP 47800 itself:
+
+- It knows the phones every Windows user of this PC paired (each profile's
+  `AppData\Roaming\PCRemote\config.txt`, read only). Phones reconnect to it on their own, with the same keys.
+- PONG caps are `CAP_UNLOCK | CAP_SIGNIN` (+ `CAP_POWER` if every user allows power controls), player 0.
+- It handles only PING, BYE, MOVE, BUTTON, SCROLL, KEY, TEXT, COMBO, UNLOCK and SYSTEM 2-5 (sleep, shut
+  down, restart, cancel). No pairing (PAIR_HELLO is ignored, PAIR gets PAIR_LOCKED), no TCP streams, no
+  files, camera, screen, stats, media or gamepad.
+- Input is injected only while nobody is signed in to its session, that session is the console, and the
+  input desktop is "Winlogon" (checked every 300 ms and before every typed character).
+- Its firewall rule is `PCRemoteUnlock sign-in screen (UDP)` for the Program Files copy (added by the setup).
+
+When someone signs in, the service stops the receiver (closing its stdin frees the port) and starts that
+user's PC Remote right away as that user (`--autostart`, if "Start with Windows" is on and not disabled in
+Task Manager) instead of waiting for Windows' delayed startup apps. The Run entry also passes `--autostart`;
+whichever copy starts second exits quietly. The tray retries binding the port for up to 20 s.
 
 ## Safety rules on the PC
 

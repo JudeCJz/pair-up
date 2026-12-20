@@ -1,16 +1,13 @@
 package com.pcremote.app
 
 import android.app.Application
-import com.pcremote.app.data.LayoutStore
 import com.pcremote.app.data.Prefs
 import com.pcremote.app.net.Connection
 import kotlinx.coroutines.launch
 
-/** App-wide singletons: one connection, one settings store, one layout store. */
+/** App-wide singletons: one connection, one settings store. */
 class App : Application() {
   lateinit var prefs: Prefs
-    private set
-  lateinit var layouts: LayoutStore
     private set
   lateinit var conn: Connection
     private set
@@ -22,27 +19,22 @@ class App : Application() {
     // Load the Nothing fonts off the main thread so the first screen doesn't wait on file IO.
     Thread({ com.pcremote.app.ui.NothingFonts.warm() }, "fonts").start()
     prefs = Prefs(this)
-    layouts = LayoutStore(this)
-    // Keep widgets in step with the app: speaker on/off, and fresh PC stats whenever the app has them.
+    // Keep the PC sound widget in step with the app: red while the phone plays PC sound.
     val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main)
     scope.launch { SpeakerService.state.collect { com.pcremote.app.widget.SpeakerWidget.update(this@App) } }
-    scope.launch {
-      conn.stats.collect { s ->
-        if (s != null) {
-          com.pcremote.app.widget.StatsWidget.save(this@App, s)
-          com.pcremote.app.widget.StatsWidget.update(this@App)
-        }
-      }
-    }
-    // v1.4 W: the Now playing widget follows the media info the app's connection receives.
-    scope.launch {
-      conn.media.collect { m ->
-        if (m != null) {
-          com.pcremote.app.widget.NowPlayingWidget.save(this@App, m)
-          com.pcremote.app.widget.NowPlayingWidget.update(this@App)
-        }
-      }
-    }
+    // 1.4.1 dropped the Power, Clipboard, PC status, Screenshot and Now playing widgets: clear the
+    // cached PC status / song they left behind (once; harmless when already gone).
+    Thread({ forgetRemovedData() }, "cleanup").start()
+  }
+
+  private fun forgetRemovedData() = runCatching {
+    val done = "removedDataCleared141"
+    val sp = getSharedPreferences("pcremote", MODE_PRIVATE)
+    if (sp.getBoolean(done, false)) return@runCatching
+    for (name in listOf("stats_widget", "now_widget")) getSharedPreferences(name, MODE_PRIVATE).edit().clear().apply()
+    // "My layouts" was removed too: its saved pads are no longer used.
+    java.io.File(filesDir, "layouts.json").delete()
+    sp.edit().putBoolean(done, true).apply()
   }
 
   companion object {

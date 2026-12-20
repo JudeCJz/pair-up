@@ -76,24 +76,12 @@
             </intent-filter>
         </activity>
 
-        <!-- Home-screen widgets (JNToolz style). -->
-        <receiver android:name=".widget.PowerWidget" android:exported="false" android:label="PC power">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_power_info" />
-        </receiver>
+        <!-- Home-screen widgets (JNToolz style): PC sound here, PC actions further down. -->
         <receiver android:name=".widget.SpeakerWidget" android:exported="false" android:label="PC sound">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_speaker_info" />
         </receiver>
-        <receiver android:name=".widget.ClipboardWidget" android:exported="false" android:label="PC clipboard">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_clipboard_info" />
-        </receiver>
-        <receiver android:name=".widget.StatsWidget" android:exported="false" android:label="PC status">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_stats_info" />
-        </receiver>
-        <!-- Look options for Power, Clipboard and PC status (opened by the launcher, so exported). -->
+        <!-- Look and buttons of the PC actions widget (opened by the launcher, so exported). -->
         <activity
             android:name=".widget.WidgetConfigActivity"
             android:exported="true"
@@ -102,6 +90,7 @@
             android:theme="@style/Theme.PCRemote">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
         </activity>
+        <!-- Sleep / restart / shut down confirm and the clipboard bridge, for PC actions buttons. -->
         <activity
             android:name=".widget.PowerConfirmActivity"
             android:exported="false"
@@ -147,16 +136,6 @@
         <receiver android:name=".widget.ActionsWidget" android:exported="false" android:label="PC actions">
             <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_actions_info" />
-        </receiver>
-        <!-- One action: a 1x1 tile, PC screenshot by default. -->
-        <receiver android:name=".widget.OneActionWidget" android:exported="false" android:label="PC screenshot">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_one_info" />
-        </receiver>
-        <!-- Now playing: song, play / skip and PC volume. -->
-        <receiver android:name=".widget.NowPlayingWidget" android:exported="false" android:label="Now playing on PC">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_now_info" />
         </receiver>
         <!-- Runs a widget tap that can take a while (screenshot, camera photo, macro) to the end. -->
         <service

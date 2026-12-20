@@ -114,15 +114,23 @@ class Prefs(context: Context) {
   val unlockAskAuth: StateFlow<Boolean> = _unlockAskAuth.asStateFlow()
   fun setUnlockAskAuth(on: Boolean) { _unlockAskAuth.value = on; sp.edit().putBoolean("unlockAskAuth", on).apply() }
 
-  private val _speakerBoostDb = MutableStateFlow(sp.getInt("speakerBoostDb", 0).coerceIn(0, 12))
-  /** Phone-speaker loudness boost in dB, 0 (off) to 12. Read live by SpeakerService. */
-  val speakerBoostDb: StateFlow<Int> = _speakerBoostDb.asStateFlow()
-  fun setSpeakerBoostDb(db: Int) {
-    val v = db.coerceIn(0, 12)
-    if (_speakerBoostDb.value == v) return
-    _speakerBoostDb.value = v
-    sp.edit().putInt("speakerBoostDb", v).apply()
+  // v1.4.1 boost: real software gain in percent (100 = off .. 400), replaces 1.4.0's
+  // "speakerBoostDb" (LoudnessEnhancer). First read migrates that old setting: 6 dB -> 200 %, 12 dB -> 400 %.
+  private val _speakerBoostPct = MutableStateFlow(
+    sp.getInt("speakerBoostPct", -1).let { p ->
+      if (p >= 0) p
+      else (Math.round(Math.pow(10.0, sp.getInt("speakerBoostDb", 0).coerceIn(0, 12) / 20.0) * 10.0) * 10).toInt()
+    }.coerceIn(100, 400),
+  )
+  /** Phone-speaker gain in %, 100 (untouched) to 400. Read live by SpeakerService. */
+  val speakerBoostPct: StateFlow<Int> = _speakerBoostPct.asStateFlow()
+  fun setSpeakerBoostPct(percent: Int) {
+    val v = percent.coerceIn(100, 400)
+    if (_speakerBoostPct.value == v) return
+    _speakerBoostPct.value = v
+    sp.edit().putInt("speakerBoostPct", v).apply()
   }
+  // /v1.4.1 boost
 
   /** Encrypted unlock secret blob (see SecretStore) and the PC name it was saved for. */
   internal fun unlockBlob(): Pair<String, String>? {

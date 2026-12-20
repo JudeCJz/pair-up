@@ -1,7 +1,6 @@
 package com.pcremote.app.widget
 
 import android.app.PendingIntent
-import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
@@ -13,7 +12,7 @@ import com.pcremote.app.data.Macros
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** One button of the Actions widget (or the whole One action widget): an action, plus the macro for MACRO. */
+/** One button of the PC actions widget: an action, plus the macro for MACRO. */
 data class WidgetSlot(val action: PcAction, val macroId: String? = null) {
   /** Short label under the icon. A macro shows its own name; a deleted macro just "Macro". */
   fun label(context: Context): String =
@@ -23,12 +22,12 @@ data class WidgetSlot(val action: PcAction, val macroId: String? = null) {
   fun title(context: Context): String =
     if (action == PcAction.MACRO) macroId?.let { Macros.get(context, it)?.name }?.let { "Macro: $it" } ?: "Macro (deleted)" else action.title
 
-  /** Shut down, restart and sign out get a red icon, like the Power widget's shut down. */
+  /** Shut down, restart and sign out get a red icon (the one red accent). */
   val destructive get() = action == PcAction.SHUTDOWN || action == PcAction.RESTART || action == PcAction.SIGN_OUT
 }
 
 /**
- * Which actions each Actions / One action widget shows, stored by widget id (prefs `widget_slots`,
+ * Which actions each PC actions widget shows, stored by widget id (prefs `widget_slots`,
  * a sibling of [WidgetLook]'s `widget_look`, so older look prefs stay exactly as they were).
  * JSON per widget: `[{"a":"screenshot"},{"a":"macro","m":"<macro id>"}]`. Ids from a newer app
  * version that this one doesn't know are skipped.
@@ -39,7 +38,6 @@ object WidgetSlots {
   val DEFAULT_ACTIONS = listOf(
     WidgetSlot(PcAction.SCREENSHOT), WidgetSlot(PcAction.LOCK), WidgetSlot(PcAction.PLAY_PAUSE), WidgetSlot(PcAction.VOLUME_UP),
   )
-  val DEFAULT_ONE = listOf(WidgetSlot(PcAction.SCREENSHOT))
 
   private fun prefs(c: Context) = c.getSharedPreferences("widget_slots", Context.MODE_PRIVATE)
 
@@ -91,7 +89,7 @@ object ActionGroups {
 }
 
 /**
- * Click routing shared by the Actions and One action widgets.
+ * Click routing of the PC actions widget's buttons.
  *
  * - Actions that need a screen (clipboard, confirm dialogs, fingerprint, opening the app) are a
  *   PendingIntent straight to that Activity.
@@ -107,19 +105,14 @@ object WidgetRun {
   const val ACTION = "com.pcremote.app.widget.RUN"
   private const val EXTRA_ACTION = "pc_action"
   private const val EXTRA_MACRO = "macro"
-  private const val EXTRA_BUSY_ID = "busy_id"
 
-  const val KIND_ACTIONS = 7
-  const val KIND_ONE = 8
+  /** Kept from 1.4.0 (when several widget kinds shared this), so placed widgets keep their request codes. */
+  private const val KIND_ACTIONS = 7
 
-  private fun requestCode(kind: Int, widgetId: Int, slot: Int) = kind * 1_000_000 + widgetId * 16 + slot
+  private fun requestCode(widgetId: Int, slot: Int) = KIND_ACTIONS * 1_000_000 + widgetId * 16 + slot
 
-  /** [busyId]: a One action widget id to turn red while the action runs, or INVALID. */
-  fun pending(
-    context: Context, provider: Class<out AppWidgetProvider>, kind: Int, widgetId: Int, slotIndex: Int, slot: WidgetSlot,
-    busyId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
-  ): PendingIntent {
-    val code = requestCode(kind, widgetId, slotIndex)
+  fun pending(context: Context, provider: Class<out AppWidgetProvider>, widgetId: Int, slotIndex: Int, slot: WidgetSlot): PendingIntent {
+    val code = requestCode(widgetId, slotIndex)
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
     if (ActionRunner.needsActivity(slot.action)) {
       ActionRunner.activityIntent(context, slot.action, slot.macroId)?.let {
@@ -127,9 +120,8 @@ object WidgetRun {
       }
     }
     val i = Intent(context, provider).setAction(ACTION)
-      .setData(Uri.parse("pcremote://widget/run/$kind/$widgetId/$slotIndex"))
+      .setData(Uri.parse("pcremote://widget/run/$KIND_ACTIONS/$widgetId/$slotIndex"))
       .putExtra(EXTRA_ACTION, slot.action.id)
-      .putExtra(EXTRA_BUSY_ID, busyId)
     slot.macroId?.let { i.putExtra(EXTRA_MACRO, it) }
     return PendingIntent.getBroadcast(context, code, i, flags)
   }
@@ -143,7 +135,6 @@ object WidgetRun {
       return true
     }
     val macroId = intent.getStringExtra(EXTRA_MACRO)
-    val busyId = intent.getIntExtra(EXTRA_BUSY_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
     when {
       action == PcAction.SPEAKER_TOGGLE -> {
         // Same as the Speaker widget: a widget tap may start the speaker's foreground service.
@@ -153,7 +144,7 @@ object WidgetRun {
       ActionRunner.needsActivity(action) -> ActionRunner.activityIntent(context, action, macroId)?.let {
         runCatching { context.startActivity(it) }.onFailure { Widgets.toast(context, "Open PC Remote to do that") }
       }
-      !ActionService.start(context, action, macroId, busyId) -> {
+      !ActionService.start(context, action, macroId) -> {
         // Android refused the foreground service (rare): run within the receiver's own time window.
         Widgets.async(receiver) { ActionRunner.run(context, action, macroId)?.let { Widgets.toast(context, it) } }
       }

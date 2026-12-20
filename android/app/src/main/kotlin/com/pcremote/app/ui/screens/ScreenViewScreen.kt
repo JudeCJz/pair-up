@@ -102,6 +102,23 @@ import java.net.Socket
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.pcremote.app.ui.Jn
+import kotlin.math.roundToInt
 
 /**
  * Decodes the PC's H.264 screen stream onto a Surface. Runs on its own thread; reconnects
@@ -222,6 +239,21 @@ private class ScreenPlayer(
   private fun le16(b: ByteArray, i: Int) = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
 }
 
+/** v1.4.1 mouse mode: where our pointer is on the PC (0..65535) and tap timing, across gestures. */
+private class MouseTrack {
+  var x = 0f
+  var y = 0f
+  /** When the last ABS_MOVE was sent; strokes close together continue from [x], [y]. */
+  var at = 0L
+  var lastTapUp = 0L
+  var remX = 0f
+  var remY = 0f
+}
+
+private const val LONG_PRESS_MS = 450L
+private const val DOUBLE_TAP_MS = 300L
+private const val CHAIN_MS = 700L
+
 /** Current fingers in Touch mode, re-sent as a heartbeat while they rest. */
 private class TouchFeed {
   @Volatile var points: List<Triple<Int, Int, Int>> = emptyList()
@@ -246,7 +278,8 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   var status by remember { mutableStateOf<String?>("Connecting…") }
   var half by rememberSaveable { mutableStateOf(false) }
   var typing by rememberSaveable { mutableStateOf(false) }
-  // Mouse mode: tap = click, drag = drag, pinch zooms the picture.
+  // Mouse mode: relative pointer (moves with the finger), tap = click, hold = right click,
+  // tap + touch again and move = drag, pinch zooms the picture.
   // Touch mode: fingers go to Windows as real multi-touch (pinch/scroll/swipe inside PC apps).
   var touchMode by rememberSaveable { mutableStateOf(false) }
   val touchModeNow by rememberUpdatedState(touchMode)
@@ -255,6 +288,7 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   // v1.4 A: the user turned sound on from this screen (so it resumes after a trip to the background).
   var screenSound by rememberSaveable { mutableStateOf(false) }
   val feed = remember { TouchFeed() }
+  val mouse = remember { MouseTrack() }
   var scale by remember { mutableFloatStateOf(1f) }
   var pan by remember { mutableStateOf(Offset.Zero) }
   var area by remember { mutableStateOf(IntSize.Zero) }
@@ -381,28 +415,93 @@ private fun ScreenViewContent(onExit: () -> Unit) {
             }
             return@awaitEachGesture
           }
+          // v1.4.1 mouse mode: relative, like the touchpad. The pointer stays where it is and
+          // follows the finger's movement at the picture's on-screen scale (so it tracks the
+          // finger visually at any zoom). Tap = left click at the pointer, hold = right click,
+          // tap then touch again and move (or hold) = drag, two fingers = zoom / pan / scroll,
+          // two-finger tap = right click.
+          // Started on the toolbar or the typing bar (they claim their touches): not for the PC.
+          if (first.isConsumed) return@awaitEachGesture
           val start = first.position
           val startAt = first.uptimeMillis
-          var mode = 0 // 0 undecided, 1 drag (left button held), 2 two-finger, 3 long-pressed
+          val wantsDrag = startAt - mouse.lastTapUp < DOUBLE_TAP_MS
+          var mode = 0 // 0 undecided, 1 moving, 2 two-finger, 3 long-pressed (right click sent), 4 dragging (left held)
           var scrollAcc = 0f
+          var upAt = startAt
+          var cancelled = false
+          var twoTap = false
+          var twoAt = 0L
+          var twoTravel = 0f
+          var absolute: Boolean? = null // null = not decided yet in this gesture
+          fun moveBy(d: Offset) {
+            if (d == Offset.Zero) return
+            val r = fitted() ?: return
+            val pw = r[2] * scale
+            val ph = r[3] * scale
+            if (pw <= 0f || ph <= 0f) return
+            val now = SystemClock.uptimeMillis()
+            val useAbs = absolute ?: run {
+              val c = cursor
+              when {
+                now - mouse.at < CHAIN_MS -> true // carry on from our own last position (the stream lags)
+                c.x >= 0f -> { mouse.x = c.x * 65535f; mouse.y = c.y * 65535f; true }
+                else -> false // pointer hidden or on another monitor: plain relative moves
+              }
+            }.also { absolute = it }
+            if (useAbs) {
+              // ABS_MOVE from where the pointer is now, so it follows the finger's path exactly
+              // (no Windows pointer acceleration, no guessing the PC's resolution).
+              mouse.x = (mouse.x + d.x / pw * 65535f).coerceIn(0f, 65535f)
+              mouse.y = (mouse.y + d.y / ph * 65535f).coerceIn(0f, 65535f)
+              conn.moveTo(mouse.x.roundToInt(), mouse.y.roundToInt())
+              mouse.at = now
+            } else {
+              // MOVE in PC pixels: video pixels (doubled in Smooth quality) per phone pixel.
+              val v = video ?: return
+              val k = v.width * (if (half) 2f else 1f) / pw
+              mouse.remX += d.x * k
+              mouse.remY += d.y * k
+              val ix = mouse.remX.toInt()
+              val iy = mouse.remY.toInt()
+              mouse.remX -= ix
+              mouse.remY -= iy
+              conn.move(ix, iy)
+            }
+          }
           try {
             while (true) {
-              val ev = awaitPointerEvent()
+              val ev = if (mode == 0) {
+                val left = startAt + LONG_PRESS_MS - SystemClock.uptimeMillis()
+                if (left <= 0) null else withTimeoutOrNull(left) { awaitPointerEvent() }
+              } else {
+                awaitPointerEvent()
+              }
+              if (ev == null) {
+                // Held still: the second touch of a double tap starts a drag, otherwise right click.
+                if (wantsDrag) {
+                  conn.button(Mouse.LEFT, true); mode = 4
+                } else {
+                  conn.click(Mouse.RIGHT); mode = 3
+                }
+                haptic()
+                continue
+              }
               val down = ev.changes.filter { it.pressed }
               if (down.isEmpty()) {
-                val c = ev.changes.first()
-                if (mode == 0 && c.uptimeMillis - startAt < 450 && !ev.changes.all { it.isConsumed }) {
-                  toPc(start)?.let { (x, y) -> conn.moveTo(x, y); conn.click(Mouse.LEFT) }
-                }
+                upAt = ev.changes.maxOf { it.uptimeMillis }
+                // A system gesture or palm rejection took the touch: never click for that.
+                cancelled = ev.changes.all { it.isConsumed }
                 break
               }
-              if (down.size >= 2 && mode != 1) {
+              if (down.size >= 2 && mode != 4) {
                 // Two fingers: pinch to zoom the picture, drag to pan it (or scroll the PC when not zoomed).
+                if (mode != 2) { twoTap = mode == 0; twoAt = ev.changes.maxOf { it.uptimeMillis } }
                 mode = 2
                 val a = down[0]; val b = down[1]
                 val prevSpan = hypot(a.previousPosition.x - b.previousPosition.x, a.previousPosition.y - b.previousPosition.y)
                 val span = hypot(a.position.x - b.position.x, a.position.y - b.position.y)
                 val move = (a.positionChange() + b.positionChange()) / 2f
+                twoTravel += move.getDistance() + abs(span - prevSpan)
                 if (prevSpan > 0f && abs(span - prevSpan) > 1f) {
                   scale = (scale * span / prevSpan).coerceIn(1f, 5f)
                 }
@@ -418,22 +517,33 @@ private fun ScreenViewContent(onExit: () -> Unit) {
                 ev.changes.forEach { it.consume() }
                 continue
               }
-              val c = down[0]
+              if (mode == 2) { ev.changes.forEach { it.consume() }; continue } // one finger left after a pinch
+              val c = down.firstOrNull { it.id == first.id } ?: down[0]
               if (mode == 0) {
                 if ((c.position - start).getDistance() > slop) {
-                  // Touch and drag = press and drag on the PC (select text, move windows).
-                  toPc(start)?.let { (x, y) -> conn.moveTo(x, y); conn.button(Mouse.LEFT, true); mode = 1 }
-                } else if (c.uptimeMillis - startAt > 450) {
-                  // Long press = right click.
-                  toPc(start)?.let { (x, y) -> conn.moveTo(x, y); conn.click(Mouse.RIGHT); haptic() }
-                  mode = 3
+                  if (wantsDrag) {
+                    // Tap, then touch again and move = drag (select text, move windows), like the touchpad.
+                    conn.button(Mouse.LEFT, true); haptic(); mode = 4
+                  } else {
+                    mode = 1
+                  }
+                  moveBy(c.position - start) // include the slop, so no movement is lost
                 }
+              } else {
+                moveBy(c.positionChange())
               }
-              if (mode == 1) toPc(c.position)?.let { (x, y) -> conn.moveTo(x, y) }
               c.consume()
             }
           } finally {
-            if (mode == 1) conn.button(Mouse.LEFT, false)
+            // Also runs if the screen closes mid-drag, so the button can't stay held on the PC.
+            if (mode == 4) conn.button(Mouse.LEFT, false)
+          }
+          when {
+            mode == 0 && !cancelled -> { conn.click(Mouse.LEFT); haptic(); mouse.lastTapUp = upAt }
+            mode == 2 && twoTap && !cancelled && upAt - twoAt < 300 && twoTravel < slop * 2 -> {
+              conn.click(Mouse.RIGHT); haptic(); mouse.lastTapUp = 0L
+            }
+            else -> mouse.lastTapUp = 0L
           }
         }
       },
@@ -510,6 +620,11 @@ private fun ScreenViewContent(onExit: () -> Unit) {
         toast = if (on) "Sound off" else "Sound on phone"
       },
     )
+    // v1.4.1: glowing HD badge while the picture is Sharp (full resolution) and at least 720p.
+    val v = video
+    if (!half && status == null && v != null && (v.width >= 1280 || v.height >= 720)) {
+      HdBadge(Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.displayCutout).padding(top = 16.dp, end = 16.dp))
+    }
     toast?.let {
       Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.7f)) {
         Text(it, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
@@ -518,6 +633,49 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     if (typing) {
       QuickTyping(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.displayCutout))
     }
+  }
+}
+
+/** Small flat "HD" tag in the red accent with a soft, slowly pulsing glow (drawn, so no recomposition per frame). */
+@Composable
+private fun HdBadge(modifier: Modifier) {
+  val pulse = rememberInfiniteTransition(label = "hd")
+  val glow by pulse.animateFloat(
+    initialValue = 0.45f, targetValue = 1f,
+    animationSpec = infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+    label = "hdGlow",
+  )
+  val shape = RoundedCornerShape(6.dp)
+  Box(
+    modifier
+      .semantics { contentDescription = "HD, full resolution" }
+      .drawBehind {
+        // Glow: a few widening, faint red layers behind the tag (works on every Android version).
+        val step = 2.5.dp.toPx()
+        val cr = 6.dp.toPx()
+        for (i in 4 downTo 1) {
+          val g = step * i
+          drawRoundRect(
+            Jn.Red.copy(alpha = 0.075f * glow),
+            topLeft = Offset(-g, -g),
+            size = Size(size.width + 2 * g, size.height + 2 * g),
+            cornerRadius = CornerRadius(cr + g),
+          )
+        }
+      }
+      .background(Color.Black.copy(alpha = 0.6f), shape)
+      .border(1.dp, Jn.Red, shape)
+      .padding(horizontal = 7.dp, vertical = 2.dp),
+  ) {
+    Text(
+      "HD",
+      color = Jn.Red,
+      style = MaterialTheme.typography.labelMedium.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 1.5.sp,
+        shadow = Shadow(Jn.Red.copy(alpha = 0.9f), Offset.Zero, blurRadius = 10f),
+      ),
+    )
   }
 }
 
@@ -547,6 +705,14 @@ private fun VideoSurface(onSurface: (Surface?) -> Unit) {
   )
 }
 
+/**
+ * v1.4.1: marks a touch that starts on this control as taken (after the control has seen it), so the
+ * mouse-mode gesture behind it never clicks, right-clicks or drags on the PC for it.
+ */
+private fun Modifier.claimTouches() = pointerInput(Unit) {
+  awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() }
+}
+
 @Composable
 private fun Toolbar(
   modifier: Modifier,
@@ -564,7 +730,7 @@ private fun Toolbar(
 ) {
   val on = MaterialTheme.colorScheme.primary
   val off = MaterialTheme.colorScheme.onSurface
-  Surface(modifier, shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)) {
+  Surface(modifier.claimTouches(), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)) {
     Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
       IconButton(onClick = onExit) { Icon(Icons.Filled.Close, "Exit screen view") }
       IconButton(onClick = onMode) {
@@ -589,7 +755,7 @@ private fun QuickTyping(modifier: Modifier) {
   val conn = app.conn
   val mark = "​"
   var value by remember { mutableStateOf(TextFieldValue(mark, TextRange(1))) }
-  Surface(modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+  Surface(modifier.fillMaxWidth().claimTouches(), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       OutlinedTextField(
         value = value,

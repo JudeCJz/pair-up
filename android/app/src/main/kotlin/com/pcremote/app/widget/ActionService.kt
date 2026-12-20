@@ -4,7 +4,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -38,7 +37,7 @@ class ActionService : Service() {
   private val running = LinkedHashMap<String, Job>()
   private var lastStartId = 0
 
-  private class Job(val action: PcAction, val label: String, val busyId: Int)
+  private class Job(val action: PcAction, val label: String)
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -46,7 +45,6 @@ class ActionService : Service() {
     lastStartId = startId
     val action = PcAction.byId(intent?.getStringExtra(EXTRA_ACTION))
     val macroId = intent?.getStringExtra(EXTRA_MACRO)
-    val busyId = intent?.getIntExtra(EXTRA_BUSY_ID, NO_WIDGET) ?: NO_WIDGET
     if (action == null) {
       goForeground() // startForegroundService() promised Android a startForeground(): keep it
       stopIfIdle()
@@ -54,11 +52,10 @@ class ActionService : Service() {
     }
     val key = action.id + "/" + (macroId ?: "")
     val fresh = key !in running
-    if (fresh) running[key] = Job(action, WidgetSlot(action, macroId).label(this), busyId)
+    if (fresh) running[key] = Job(action, WidgetSlot(action, macroId).label(this))
     // Always keep the startForeground() promise, even for a repeat tap that is ignored below.
     goForeground()
     if (!fresh) return START_NOT_STICKY // same action still running: one job at a time per action
-    if (busyId != NO_WIDGET) OneActionWidget.setBusy(this, busyId, true)
     val app = applicationContext
     Thread({
       val msg = try {
@@ -72,8 +69,7 @@ class ActionService : Service() {
   }
 
   private fun finished(key: String, msg: String?) {
-    val job = running.remove(key)
-    if (job != null && job.busyId != NO_WIDGET) OneActionWidget.setBusy(applicationContext, job.busyId, false)
+    running.remove(key)
     msg?.let { Toast.makeText(applicationContext, it, Toast.LENGTH_SHORT).show() }
     if (running.isEmpty()) stopIfIdle() else goForeground()
   }
@@ -101,7 +97,7 @@ class ActionService : Service() {
 
   private fun notification(): Notification {
     val nm = getSystemService(NotificationManager::class.java)
-    if (Build.VERSION.SDK_INT >= 26 && nm?.getNotificationChannel(CHANNEL) == null) {
+    if (nm?.getNotificationChannel(CHANNEL) == null) {
       nm?.createNotificationChannel(
         NotificationChannel(CHANNEL, "Widget actions", NotificationManager.IMPORTANCE_LOW).apply {
           description = "Shown while a widget button is still working, for example saving a PC screenshot"
@@ -134,37 +130,21 @@ class ActionService : Service() {
 
   private fun timedOut() {
     if (running.isNotEmpty()) Toast.makeText(applicationContext, "Still working in the background", Toast.LENGTH_SHORT).show()
-    clearBusy()
     running.clear()
     runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
     stopSelf()
   }
 
-  override fun onDestroy() {
-    clearBusy()
-    super.onDestroy()
-  }
-
-  /** A One action widget must never stay red because its job outlived this service. */
-  private fun clearBusy() {
-    for (j in running.values) {
-      if (j.busyId != NO_WIDGET) OneActionWidget.setBusy(applicationContext, j.busyId, false)
-    }
-  }
-
   companion object {
     private const val CHANNEL = "widget_actions"
     private const val NOTIFICATION_ID = 0x5743
-    private const val NO_WIDGET = AppWidgetManager.INVALID_APPWIDGET_ID
     private const val EXTRA_ACTION = "pc_action"
     private const val EXTRA_MACRO = "macro"
-    private const val EXTRA_BUSY_ID = "busy_id"
 
     /** Starts [action] in the service. False when Android refuses a foreground service right now. */
-    fun start(context: Context, action: PcAction, macroId: String?, busyId: Int): Boolean {
+    fun start(context: Context, action: PcAction, macroId: String?): Boolean {
       val i = Intent(context, ActionService::class.java)
         .putExtra(EXTRA_ACTION, action.id)
-        .putExtra(EXTRA_BUSY_ID, busyId)
       macroId?.let { i.putExtra(EXTRA_MACRO, it) }
       return try {
         ContextCompat.startForegroundService(context, i)

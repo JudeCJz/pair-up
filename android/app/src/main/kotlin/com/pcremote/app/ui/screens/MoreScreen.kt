@@ -6,7 +6,6 @@ import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
@@ -29,6 +27,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Screenshot
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Button
@@ -36,7 +35,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -72,21 +70,15 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun MoreScreen(onGamepad: () -> Unit) {
-  var showLayouts by rememberSaveable { mutableStateOf(false) }
-  if (showLayouts) {
-    BackHandler { showLayouts = false }
-    Column(Modifier.fillMaxSize()) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { showLayouts = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to More") }
-        Text("My layouts", style = MaterialTheme.typography.titleMedium)
-      }
-      LayoutsScreen()
-    }
-    return
-  }
+  // Sub-pages drawn in the More tab's place (back arrow / back gesture returns here).
   var showFiles by rememberSaveable { mutableStateOf(false) }
   if (showFiles) {
     FileBrowserScreen(onBack = { showFiles = false })
+    return
+  }
+  var showSlides by rememberSaveable { mutableStateOf(false) }
+  if (showSlides) {
+    SlidesScreen(onBack = { showSlides = false })
     return
   }
   val context = LocalContext.current
@@ -110,16 +102,15 @@ fun MoreScreen(onGamepad: () -> Unit) {
       ).joinToString("   ")
       Text(line, fontFamily = com.pcremote.app.ui.dotFamily(), style = MaterialTheme.typography.titleMedium)
     }
-    OpenCard(Icons.Filled.Folder, "PC files", "Browse and download") { showFiles = true }
+    FilesCard(onBrowse = { showFiles = true })
     OpenCard(Icons.Filled.Screenshot, "Screenshot", "Saved to Pictures/PC Remote") {
       scope.launch { Transfers.screenshot(context) }
     }
     WidgetsCard()
     OpenCard(Icons.Filled.SportsEsports, "Gamepad", "Xbox controller", onGamepad)
+    OpenCard(Icons.Filled.Slideshow, "Slides", "Next, previous, black screen; volume keys turn slides") { showSlides = true }
     SpeakerCard()
-    FilesCard()
     ClipboardCard()
-    OpenCard(Icons.Filled.GridView, "My layouts", "Your button pads") { showLayouts = true }
     // v1.4 A entries
     V14aMoreEntries()
     // /v1.4 A entries
@@ -151,7 +142,7 @@ private fun OpenCard(icon: ImageVector, title: String, subtitle: String, onClick
 
 /**
  * "Add widgets": the launcher shows one pin dialog at a time, so the user picks which widget.
- * Look options (background, labels, power buttons) are on the widget itself: long-press, Reconfigure.
+ * PC sound has a fixed look; PC actions' buttons and look are on the widget: long-press, Reconfigure.
  */
 @Composable
 private fun WidgetsCard() {
@@ -164,21 +155,15 @@ private fun WidgetsCard() {
         Spacer(Modifier.size(16.dp))
         Column(Modifier.weight(1f)) {
           Text("Add widgets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-          Text("Long-press a widget to change its look", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          Text("PC sound and PC actions", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Icon(if (open) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null)
       }
       if (open) {
         Spacer(Modifier.height(12.dp))
         val choices = listOf(
-          "Power" to com.pcremote.app.widget.PowerWidget::class.java,
           "PC sound" to com.pcremote.app.widget.SpeakerWidget::class.java,
-          "Clipboard" to com.pcremote.app.widget.ClipboardWidget::class.java,
-          "PC status" to com.pcremote.app.widget.StatsWidget::class.java,
-          // v1.4 W
-          "Actions" to com.pcremote.app.widget.ActionsWidget::class.java,
-          "Screenshot" to com.pcremote.app.widget.OneActionWidget::class.java,
-          "Now playing" to com.pcremote.app.widget.NowPlayingWidget::class.java,
+          "PC actions" to com.pcremote.app.widget.ActionsWidget::class.java,
         )
         for (row in choices.chunked(2)) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
@@ -197,7 +182,7 @@ private fun WidgetsCard() {
           }
         }
         Text(
-          "Actions and Screenshot: long-press the widget, Reconfigure, to pick its buttons.",
+          "PC actions: 1 to 8 buttons of your choice (power, media, slides, macros...). Long-press the widget, Reconfigure, to pick them.",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
           modifier = Modifier.padding(top = 10.dp),
@@ -250,13 +235,17 @@ private fun SpeakerCard() {
     if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.bodySmall,
       color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
     // v1.4 A boost
-    SpeakerBoost()
+    SpeakerBoostPercent() // v1.4.1: real gain in %, see SpeakerGain.kt
     // /v1.4 A boost
   }
 }
 
+/**
+ * Everything about files in one card (1.4.1 merged "PC files" into it): send phone files to the PC,
+ * browse the PC's folders and download from them, and how files come from the PC by themselves.
+ */
 @Composable
-private fun FilesCard() {
+private fun FilesCard(onBrowse: () -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val state by Transfers.state.collectAsState()
@@ -264,10 +253,23 @@ private fun FilesCard() {
     if (uris.isNotEmpty()) scope.launch { Transfers.send(context, uris) }
   }
   val busy = state is TransferState.Sending || state is TransferState.Receiving
-  FeatureCard(Icons.Filled.Folder, "Files", "Phone ↔ PC") {
+  FeatureCard(Icons.Filled.Folder, "Files", "Send or receive files") {
+    Spacer(Modifier.height(4.dp))
+    Note("Send or receive files between this phone and the PC")
     Spacer(Modifier.height(12.dp))
-    Button(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Send files to the PC") }
-    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      Button(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy, modifier = Modifier.weight(1f)) {
+        Text("Send to PC", maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+      OutlinedButton(onClick = onBrowse, modifier = Modifier.weight(1f)) {
+        Text("Get from PC", maxLines = 1, overflow = TextOverflow.Ellipsis)
+      }
+    }
+    Spacer(Modifier.height(10.dp))
+    Note("Send to PC: pick files on this phone; they land in the PC's Downloads\\PC Remote.")
+    Note("Get from PC: browse the PC's folders and download a file. Needs \"Allow phones to browse and download files\" in the PC's tray menu.")
+    Note("From the PC: tray menu, Send a file to the phone. It arrives in Downloads/PC Remote as soon as the app is open.")
+    Note("From any app: Share, PC Remote.")
 
     when (val s = state) {
       is TransferState.Sending -> {

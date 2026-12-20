@@ -18,12 +18,21 @@
 //! the input desktop is "Winlogon". Otherwise the input is dropped. This keeps it from ever
 //! typing into a UAC prompt or an elevated window, which also live on secure desktops or need
 //! admin rights.
+//!
+//! v1.4.1, sign-in screen after a restart: while NOBODY is signed in on the console, the
+//! service also keeps a sign-in receiver (`--signin-receiver`, SYSTEM, `winsta0\winlogon`)
+//! alive. It answers paired phones on UDP 47800 itself (the tray app isn't running yet), with
+//! the phones every Windows user of this PC paired. It only takes touchpad, mouse buttons,
+//! scroll, keyboard, Unlock and power actions (no pairing, files, camera, screen or gamepad),
+//! and injects input only while nobody is signed in and the input desktop is "Winlogon".
+//! When someone signs in the service stops it (freeing the port) and starts that user's
+//! PC Remote right away (if "Start with Windows" is on) instead of waiting for the Run key.
 
 use crate::lockinput::{self, Ev};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
 use windows_sys::Win32::Security::*;
@@ -36,13 +45,18 @@ use windows_sys::Win32::System::Threading::*;
 
 pub const SERVICE_NAME: &str = "PCRemoteUnlock";
 const SERVICE_DISPLAY: &str = "PC Remote lock screen control";
-const SERVICE_DESC: &str = "Lets phones paired with PC Remote use the touchpad and keyboard on the Windows lock screen. \
-                            Only active while this PC is locked.";
+const SERVICE_DESC: &str = "Lets phones paired with PC Remote use the touchpad and keyboard on the Windows lock screen \
+                            and on the sign-in screen after a restart, and starts PC Remote as soon as you sign in. \
+                            Only sends input while this PC is locked or nobody is signed in.";
+/// Inbound UDP rule for the service copy (the sign-in receiver runs from it). Not named
+/// "PC Remote*": the tray's firewall fix deletes those and re-adds only its own rules.
+const FW_RULE: &str = "PCRemoteUnlock sign-in screen (UDP)";
 pub const PIPE_NAME: &str = r"\\.\pipe\PCRemoteLockScreen";
 pub const EXE_NAME: &str = "PCRemoteUnlock.exe";
 
 pub const ARG_SERVICE: &str = "--unlock-service";
 pub const ARG_HELPER: &str = "--lock-helper";
+pub const ARG_SIGNIN: &str = "--signin-receiver";
 pub const ARG_INSTALL: &str = "--lockscreen-install";
 pub const ARG_REMOVE: &str = "--lockscreen-remove";
 
@@ -100,6 +114,73 @@ pub fn own_session() -> u32 {
     let mut s = u32::MAX;
     unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut s) };
     s
+}
+
+/// True when a user is signed in to `session`. Unknown counts as signed in, so the sign-in
+/// receiver never runs (or types) on a wrong reading.
+pub fn session_has_user(session: u32) -> bool {
+    unsafe {
+        let mut buf: windows_sys::core::PWSTR = std::ptr::null_mut();
+        let mut bytes = 0u32;
+        if WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, session, WTSUserName, &mut buf, &mut bytes) == 0
+            || buf.is_null()
+        {
+            return true;
+        }
+        let has = bytes >= 2 && *buf != 0;
+        WTSFreeMemory(buf as _);
+        has
+    }
+}
+
+/// The console session, or None while Windows is switching sessions.
+fn console_session() -> Option<u32> {
+    let s = unsafe { WTSGetActiveConsoleSessionId() };
+    (s != u32::MAX && s != 0).then_some(s)
+}
+
+/// `session` is the console and nobody is signed in to it (the sign-in screen after a
+/// restart or a sign-out).
+fn signin_state(session: u32) -> bool {
+    console_session() == Some(session) && !session_has_user(session)
+}
+
+fn input_desktop_is_winlogon() -> bool {
+    unsafe {
+        let d = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if d.is_null() {
+            return false;
+        }
+        let ok = desktop_name(d).eq_ignore_ascii_case("Winlogon");
+        CloseDesktop(d);
+        ok
+    }
+}
+
+/// Sign-in receiver only: may input be injected right now? Nobody is signed in on this
+/// (console) session and the sign-in screen has the input. Refreshed every 300 ms.
+pub fn signin_gate_ok() -> bool {
+    static C: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    if let Some((at, v)) = *C.lock().unwrap_or_else(|e| e.into_inner()) {
+        if at.elapsed() < Duration::from_millis(300) {
+            return v;
+        }
+    }
+    let v = signin_state(own_session()) && input_desktop_is_winlogon();
+    *C.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v));
+    v
+}
+
+/// Sign-in receiver only: types the password on the sign-in screen (Enter, wait, the
+/// secret, Enter). Returns an UNLOCK_REPLY status.
+pub fn signin_unlock(secret: &[u8]) -> u8 {
+    let _one = UNLOCKING.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(s) = std::str::from_utf8(secret) else { return ST_FAILED };
+    if s.is_empty() {
+        return ST_FAILED;
+    }
+    let mut gate = Gate { session: own_session(), current: std::ptr::null_mut(), signin: true };
+    type_secret(&mut gate, s)
 }
 
 /// Name of a desktop handle ("Default", "Winlogon", ...).
@@ -169,10 +250,19 @@ pub fn service_pid() -> u32 {
 /// `C:\Program Files\PCRemote` from the known-folder database (not %ProgramFiles%, which the
 /// calling user could change).
 fn install_dir() -> Option<std::path::PathBuf> {
-    use windows_sys::Win32::UI::Shell::{SHGetKnownFolderPath, FOLDERID_ProgramFiles};
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles).map(|p| p.join("PCRemote"))
+}
+
+/// `C:\Users` (where every user's profile folder lives).
+fn profiles_dir() -> Option<std::path::PathBuf> {
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_UserProfiles)
+}
+
+fn known_folder(id: &windows_sys::core::GUID) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Shell::SHGetKnownFolderPath;
     unsafe {
         let mut p: windows_sys::core::PWSTR = std::ptr::null_mut();
-        if SHGetKnownFolderPath(&FOLDERID_ProgramFiles, 0, std::ptr::null_mut(), &mut p) != 0 || p.is_null() {
+        if SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut p) != 0 || p.is_null() {
             return None;
         }
         let mut n = 0;
@@ -181,7 +271,25 @@ fn install_dir() -> Option<std::path::PathBuf> {
         }
         let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
         windows::Win32::System::Com::CoTaskMemFree(Some(p as _));
-        Some(std::path::PathBuf::from(s).join("PCRemote"))
+        Some(std::path::PathBuf::from(s))
+    }
+}
+
+/// netsh with an exact command line (its `name="..."` quoting differs from Rust's).
+fn netsh(args: &str) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("netsh").raw_arg(args).creation_flags(CREATE_NO_WINDOW).status();
+}
+
+fn firewall_rule(program: Option<&std::path::Path>) {
+    netsh(&format!("advfirewall firewall delete rule name=\"{FW_RULE}\""));
+    if let Some(p) = program {
+        netsh(&format!(
+            "advfirewall firewall add rule name=\"{FW_RULE}\" dir=in action=allow program=\"{}\" \
+             protocol=UDP localport={} remoteip=localsubnet profile=any",
+            p.display(),
+            crate::proto::PORT
+        ));
     }
 }
 
@@ -293,6 +401,8 @@ pub fn install() -> u32 {
         let mut desc = w(SERVICE_DESC);
         let d = SERVICE_DESCRIPTIONW { lpDescription: desc.as_mut_ptr() };
         ChangeServiceConfig2W(svc.0, SERVICE_CONFIG_DESCRIPTION, &d as *const _ as *const _);
+        // The sign-in receiver runs from the service copy, so it needs its own firewall rule.
+        firewall_rule(Some(&dst));
         if StartServiceW(svc.0, 0, std::ptr::null()) == 0 && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING {
             return EXIT_START;
         }
@@ -314,6 +424,7 @@ pub fn remove() -> u32 {
             DeleteService(svc.0);
         }
     }
+    firewall_rule(None);
     if let Some(dir) = install_dir() {
         let exe = dir.join(EXE_NAME);
         let mut gone = !exe.exists();
@@ -405,6 +516,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
         WaitForSingleObject(stop, INFINITE);
         WAKE.lock().unwrap_or_else(|e| e.into_inner()).take();
         stop_helper(HELPER.lock().unwrap_or_else(|e| e.into_inner()).take());
+        stop_helper(RECEIVER.lock().unwrap_or_else(|e| e.into_inner()).take());
         set_status(SERVICE_STOPPED, 0);
     }
 }
@@ -438,6 +550,8 @@ impl Helper {
 }
 
 static HELPER: Mutex<Option<Helper>> = Mutex::new(None);
+/// v1.4.1: the sign-in screen receiver (see the module docs).
+static RECEIVER: Mutex<Option<Helper>> = Mutex::new(None);
 /// One unlock at a time.
 static UNLOCKING: Mutex<()> = Mutex::new(());
 
@@ -458,14 +572,180 @@ fn console_locked() -> Option<u32> {
     (s != u32::MAX && session_locked(s)).then_some(s)
 }
 
-/// Keeps exactly one helper alive while the console session is locked.
+/// Keeps exactly one helper alive while the console session is locked, and the sign-in
+/// receiver while nobody is signed in.
 fn monitor(wake: Receiver<()>) {
+    let mut watch = Watch::default();
     loop {
-        match wake.recv_timeout(Duration::from_secs(2)) {
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            _ => {}
+        // Faster while waiting to start PC Remote for someone who just signed in.
+        let wait = if watch.launch.is_some() { Duration::from_millis(500) } else { Duration::from_secs(2) };
+        if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = wake.recv_timeout(wait) {
+            return;
         }
         ensure_helper();
+        ensure_signin(&mut watch);
+    }
+}
+
+#[derive(Default)]
+struct Watch {
+    /// Console session and whether someone was signed in to it, at the last check.
+    last: Option<(u32, bool)>,
+    /// Someone just signed in to this session: start their PC Remote (until this deadline).
+    launch: Option<(u32, Instant)>,
+    /// When the receiver was last started (a receiver that keeps dying, e.g. because the port
+    /// is taken, is restarted at most every 10 s).
+    receiver_started: Option<Instant>,
+}
+
+fn ensure_signin(st: &mut Watch) {
+    let console = console_session();
+    let user = console.is_some_and(session_has_user);
+    {
+        let want = if user { None } else { console };
+        let mut g = RECEIVER.lock().unwrap_or_else(|e| e.into_inner());
+        let keep = matches!((&*g, want), (Some(h), Some(s)) if h.session == s && h.alive());
+        if !keep {
+            let died_here = matches!((&*g, want), (Some(h), Some(s)) if h.session == s);
+            let recent = st.receiver_started.is_some_and(|t| t.elapsed() < Duration::from_secs(10));
+            if !(died_here && recent) {
+                stop_helper(g.take());
+                if let Some(s) = want {
+                    *g = spawn_child(s, ARG_SIGNIN);
+                    st.receiver_started = Some(Instant::now());
+                }
+            }
+        }
+    }
+    if let Some(c) = console {
+        if user && st.last == Some((c, false)) {
+            st.launch = Some((c, Instant::now() + Duration::from_secs(60)));
+        }
+        st.last = Some((c, user));
+    }
+    if let Some((s, until)) = st.launch {
+        if console != Some(s) || Instant::now() > until || launch_tray(s) {
+            st.launch = None;
+        }
+    }
+}
+
+/// Reads the signed-in user's "Start with Windows" entry: Some(Some(exe)) = start it,
+/// Some(None) = it's off (or disabled in Task Manager), None = not readable yet (retry).
+fn user_autostart_exe(tok: HANDLE) -> Option<Option<std::path::PathBuf>> {
+    use windows_sys::Win32::System::Registry::*;
+    unsafe {
+        if ImpersonateLoggedOnUser(tok) == 0 {
+            return None;
+        }
+        let mut hk: HKEY = std::ptr::null_mut();
+        let rc = RegOpenCurrentUser(KEY_READ, &mut hk);
+        RevertToSelf();
+        if rc != ERROR_SUCCESS {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut size = (buf.len() * 2) as u32;
+        let rc = RegGetValueW(
+            hk,
+            w(crate::tray::RUN_KEY).as_ptr(),
+            w(crate::tray::RUN_VALUE).as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut size,
+        );
+        let mut approved = [0u8; 16];
+        let mut asize = approved.len() as u32;
+        let arc = RegGetValueW(
+            hk,
+            w(crate::tray::APPROVED_KEY).as_ptr(),
+            w(crate::tray::RUN_VALUE).as_ptr(),
+            RRF_RT_REG_BINARY,
+            std::ptr::null_mut(),
+            approved.as_mut_ptr() as *mut _,
+            &mut asize,
+        );
+        RegCloseKey(hk);
+        if rc != ERROR_SUCCESS {
+            return Some(None);
+        }
+        if arc == ERROR_SUCCESS && crate::tray::approved_bytes_say_disabled(&approved[..(asize as usize).min(16)]) {
+            return Some(None);
+        }
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        Some(run_command_exe(&String::from_utf16_lossy(&buf[..n])))
+    }
+}
+
+/// The exe of a Run command such as `"C:\...\PCRemote.exe" --autostart`. Only an existing
+/// .exe counts.
+pub fn run_command_exe(cmd: &str) -> Option<std::path::PathBuf> {
+    let cmd = cmd.trim();
+    let path = match cmd.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => cmd.split(' ').next()?,
+    };
+    let p = std::path::PathBuf::from(path);
+    let is_exe = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    (is_exe && p.is_file()).then_some(p)
+}
+
+/// Starts the user's PC Remote in `session` as that user (not elevated, like Explorer would).
+/// Returns true when done (started, or "Start with Windows" is off), false to try again.
+fn launch_tray(session: u32) -> bool {
+    use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
+    unsafe {
+        let mut tok: HANDLE = std::ptr::null_mut();
+        if WTSQueryUserToken(session, &mut tok) == 0 {
+            return false;
+        }
+        let exe = match user_autostart_exe(tok) {
+            None => {
+                CloseHandle(tok);
+                return false;
+            }
+            Some(None) => {
+                CloseHandle(tok);
+                return true;
+            }
+            Some(Some(e)) => e,
+        };
+        let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
+        if CreateEnvironmentBlock(&mut env, tok, 0) == 0 {
+            env = std::ptr::null_mut();
+        }
+        let mut desktop = w("winsta0\\default");
+        let mut si: STARTUPINFOW = std::mem::zeroed();
+        si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
+        si.lpDesktop = desktop.as_mut_ptr();
+        let app = w(&exe.display().to_string());
+        // --autostart: quietly exits if the Run key copy got there first (and the other way round).
+        let mut cmd = w(&format!("\"{}\" {}", exe.display(), crate::tray::ARG_AUTOSTART));
+        let dir = exe.parent().map(|d| w(&d.display().to_string()));
+        let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessAsUserW(
+            tok,
+            app.as_ptr(),
+            cmd.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            CREATE_UNICODE_ENVIRONMENT,
+            env,
+            dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
+            &si,
+            &mut pi,
+        ) != 0;
+        if !env.is_null() {
+            DestroyEnvironmentBlock(env);
+        }
+        CloseHandle(tok);
+        if ok {
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+        }
+        ok
     }
 }
 
@@ -478,13 +758,15 @@ fn ensure_helper() -> Option<(SyncSender<Vec<u8>>, Arc<Mutex<Receiver<u8>>>)> {
     if !keep {
         stop_helper(g.take());
         if let Some(s) = locked {
-            *g = spawn_helper(s);
+            *g = spawn_child(s, ARG_HELPER);
         }
     }
     g.as_ref().map(|h| (h.tx.clone(), h.replies.clone()))
 }
 
-fn spawn_helper(session: u32) -> Option<Helper> {
+/// Starts this exe with `arg` as SYSTEM in `session` on its Winlogon desktop, with stdin /
+/// stdout pipes only the service holds (closing stdin makes it exit).
+fn spawn_child(session: u32, arg: &str) -> Option<Helper> {
     let exe = std::env::current_exe().ok()?;
     unsafe {
         let mut own: HANDLE = std::ptr::null_mut();
@@ -532,7 +814,7 @@ fn spawn_helper(session: u32) -> Option<Helper> {
         si.hStdOutput = out_w;
         si.hStdError = out_w;
         let app = w(&exe.display().to_string());
-        let mut cmd = w(&format!("\"{}\" {ARG_HELPER}", exe.display()));
+        let mut cmd = w(&format!("\"{}\" {arg}", exe.display()));
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
         let ok = CreateProcessAsUserW(
             tok,
@@ -780,11 +1062,22 @@ use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
 struct Gate {
     session: u32,
     current: HDESK,
+    /// Sign-in receiver: "nobody signed in" instead of "locked".
+    signin: bool,
 }
 
 impl Gate {
+    /// The session is in the state where input may go to Winlogon.
+    fn locked(&self) -> bool {
+        if self.signin {
+            signin_state(self.session)
+        } else {
+            session_locked(self.session)
+        }
+    }
+
     fn check(&mut self) -> bool {
-        if !session_locked(self.session) {
+        if !self.locked() {
             return false;
         }
         unsafe {
@@ -805,20 +1098,16 @@ impl Gate {
     }
 }
 
-/// Space (lift the lock curtain), wait, clear the box, the secret, Enter.
+/// Enter (lift the lock curtain), wait, the secret, Enter.
 fn type_secret(gate: &mut Gate, secret: &str) -> u8 {
     if !gate.check() {
-        return if session_locked(gate.session) { ST_FAILED } else { ST_NOT_LOCKED };
+        return if gate.locked() { ST_FAILED } else { ST_NOT_LOCKED };
     }
-    lockinput::apply(&Ev::Tap(0x20));
+    lockinput::apply(&Ev::Tap(0x0D));
     std::thread::sleep(Duration::from_millis(700));
     if !gate.check() {
         return ST_FAILED;
     }
-    // If the box was already showing, the Space went into it: select all and delete.
-    lockinput::apply(&Ev::Combo(vec![0x11, 0x41]));
-    lockinput::apply(&Ev::Tap(0x08));
-    std::thread::sleep(Duration::from_millis(50));
     let mut buf = [0u8; 4];
     for ch in secret.chars() {
         // Re-checked per character: if Windows unlocks (PIN auto-submit), stop at once.
@@ -848,7 +1137,7 @@ pub fn run_helper() -> u32 {
     if stdin.is_null() || stdin == INVALID_HANDLE_VALUE {
         return 3;
     }
-    let mut gate = Gate { session: own_session(), current: std::ptr::null_mut() };
+    let mut gate = Gate { session: own_session(), current: std::ptr::null_mut(), signin: false };
     loop {
         let mut len = [0u8; 4];
         if !read_exact(stdin, &mut len) {
@@ -885,8 +1174,44 @@ pub fn run_helper() -> u32 {
     }
 }
 
+/// Entry for `--signin-receiver` (SYSTEM, Winlogon desktop of a console session nobody is
+/// signed in to). Answers paired phones until the service closes stdin.
+pub fn run_signin() -> u32 {
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+    crate::lockclient::set_signin();
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let stdin = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if stdin.is_null() || stdin == INVALID_HANDLE_VALUE {
+        return 3;
+    }
+    // Someone signed in or the service stopped: stdin closes, exit at once (frees the port).
+    let stdin = stdin as usize;
+    let _ = std::thread::Builder::new().name("stdin".into()).spawn(move || {
+        let mut b = [0u8; 64];
+        let mut n = 0u32;
+        while unsafe { ReadFile(stdin as HANDLE, b.as_mut_ptr(), b.len() as u32, &mut n, std::ptr::null_mut()) } != 0 {}
+        std::process::exit(0);
+    });
+    let Some(profiles) = profiles_dir() else { return 4 };
+    let cfg = crate::config::Config::load_signin(&profiles);
+    crate::server::run_signin(cfg);
+    5 // couldn't listen on the port
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn run_command_parsing() {
+        let me = std::env::current_exe().unwrap();
+        assert_eq!(super::run_command_exe(&format!("\"{}\" --autostart", me.display())), Some(me.clone()));
+        assert_eq!(super::run_command_exe(&format!("\"{}\"", me.display())), Some(me.clone()));
+        assert_eq!(super::run_command_exe("\"C:\\nope\\missing.exe\" --autostart"), None);
+        assert_eq!(super::run_command_exe("\"C:\\Windows\\win.ini\""), None);
+        assert_eq!(super::run_command_exe(""), None);
+    }
+
     #[test]
     fn wipe_clears() {
         let mut b = *b"1234";

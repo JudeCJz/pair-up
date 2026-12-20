@@ -62,6 +62,11 @@ object Proto {
   const val CAP_CAMERA = 16
   const val CAP_TASKS = 32
   const val CAP_UNLOCK = 64
+  /**
+   * v1.4.1: the PC just started and nobody is signed in yet; its sign-in screen receiver
+   * answers. Only touchpad, mouse buttons, scroll, keyboard, Unlock and power actions work.
+   */
+  const val CAP_SIGNIN = 128
 
   // TCP stream kinds (see desktop/src/stream.rs)
   const val STREAM_SCREEN = 1

@@ -105,7 +105,8 @@ private fun LockScreenSection() {
   ) { app.prefs.setUnlockAskAuth(it) }
   Column(inset, verticalArrangement = Arrangement.spacedBy(4.dp)) {
     Note("Once, on the PC: right-click the tray icon, \"Set up lock screen control…\".")
-    Note("With lock screen control set up on the PC (tray menu), the touchpad and keyboard also work on the lock screen.")
+    Note("Unlock PC presses Enter on the PC, types this PIN or password, then presses Enter again.")
+    Note("With lock screen control set up, the touchpad and keyboard also work on the lock screen, and on the sign-in screen right after the PC starts. Keep this app open and it connects by itself.")
   }
 
   if (editing) {

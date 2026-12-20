@@ -25,6 +25,19 @@ pub fn set_direct() {
     DIRECT.store(true, Ordering::Release);
 }
 
+/// v1.4.1: set in the sign-in screen receiver (SYSTEM, on the Winlogon desktop, nobody signed
+/// in). Input is injected directly, but only while [unlock::signin_gate_ok] holds.
+static SIGNIN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_signin() {
+    DIRECT.store(true, Ordering::Release);
+    SIGNIN.store(true, Ordering::Release);
+}
+
+pub fn signin_mode() -> bool {
+    SIGNIN.load(Ordering::Acquire)
+}
+
 struct Cache {
     locked: Option<(Instant, bool)>,
     installed: Option<(Instant, bool)>,
@@ -77,6 +90,10 @@ pub fn installed() -> bool {
 /// Called by every input function. Returns true when the event was sent to the lock screen
 /// service instead (the caller must then not use SendInput).
 pub fn route(ev: impl FnOnce() -> Ev) -> bool {
+    if SIGNIN.load(Ordering::Acquire) {
+        // Swallowed (true) unless nobody is signed in and the sign-in screen has the input.
+        return !unlock::signin_gate_ok();
+    }
     if DIRECT.load(Ordering::Acquire) || !locked() || !installed() {
         return false;
     }
@@ -191,6 +208,9 @@ fn io(h: HANDLE, write: bool, buf: &mut [u8], timeout_ms: u32) -> Option<u32> {
 pub fn unlock(secret: &[u8]) -> u8 {
     if secret.is_empty() || secret.len() > unlock::MAX_SECRET || std::str::from_utf8(secret).is_err() {
         return ST_FAILED;
+    }
+    if signin_mode() {
+        return unlock::signin_unlock(secret);
     }
     if !unlock::service_installed() {
         return ST_NOT_SET_UP;

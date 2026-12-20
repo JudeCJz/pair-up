@@ -83,6 +83,10 @@ class MainActivity : ComponentActivity() {
     App.instance.conn.stop()
   }
 
+  // Lint's RestrictedApi here is a known false positive: androidx.core's ComponentActivity marks its
+  // own override of this public Activity method as library-internal. Overriding it is fine.
+  // Volume keys go to [VolumeKeys.handler] (the Slides page in the More tab) before any view sees them.
+  @android.annotation.SuppressLint("RestrictedApi")
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
     val h = VolumeKeys.handler
     val dir = when (event.keyCode) {
