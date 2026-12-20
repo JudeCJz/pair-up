@@ -32,6 +32,18 @@ testing themselves, the agent builds and publishes.
   on 1.4.1. The Android side compiles and lints clean but has never been run on a phone by an agent.
   The user tests on the phone.
 
+## Changes in 1.4.8 (2026-12-21)
+
+- **Keyboard** (`KeyboardScreen.kt`): all numpad keys removed; Ins/Menu/Del and PrtSc/ScrLk/Pause moved
+  into one System row; row weights and the Shift/Backspace/Caps/Ctrl/Win/Alt/Space/Enter widths
+  retuned so no key label is cut off (font 15/11.5/10 sp by label length, clip instead of ellipsis).
+- **Gamepad editor** (`GamepadScreen.kt`): corner resize handle removed (1-finger drag only moves,
+  and the selected piece wins overlaps); start-anchored dragging in fixed parent coordinates
+  (`dragStartSpot + delta`), no more teleport from accumulated pan; resize is the EditBar slider or a
+  2-finger start-anchored pinch (`startSize * curSpan / startSpan`); new per-piece `Reset` button.
+- **Files** (`FileBrowserScreen.kt` + `desktop/src/files.rs`): the start page drive list now shows a
+  used/free bar with percentage for each drive (`GetDiskFreeSpaceExW`, total in `size`, free in `modified`).
+
 ## Features (1.4.1)
 
 - Tabs: **Touchpad** (air mouse, power row), **Keyboard** (full PC QWERTY + Fn layer, 1.4.2),

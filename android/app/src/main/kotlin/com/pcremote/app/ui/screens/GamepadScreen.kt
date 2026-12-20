@@ -384,42 +384,43 @@ private fun GamepadContent(onExit: () -> Unit) {
       // Edit mode gesture layer in fixed parent coordinates (above pieces so PieceContent never
       // steals touches, and below EditBar so toolbar controls always work).
       if (editing && ready) {
-        val handleRadiusPx = with(density) { 22.dp.toPx() }
         val hitSlopPx = with(density) { 8.dp.toPx() }
         Box(
           Modifier.fillMaxSize().pointerInput(w, h, profile.id) {
             val slop = viewConfiguration.touchSlop
+
+            fun inBounds(p: Piece, pos: Offset): Boolean {
+              val s = spotOfNow(p)
+              val pw = s.size * h * p.aspect
+              val ph = s.size * h
+              val cx = s.x * w
+              val cy = s.y * h
+              return pos.x in (cx - pw / 2f - hitSlopPx)..(cx + pw / 2f + hitSlopPx) &&
+                pos.y in (cy - ph / 2f - hitSlopPx)..(cy + ph / 2f + hitSlopPx)
+            }
+
             fun hitPiece(pos: Offset): Piece? {
+              selected?.let { cur -> if (inBounds(cur, pos)) return cur }
               var best: Piece? = null
               var bestDist = Float.MAX_VALUE
               for (p in Piece.entries) {
+                if (!inBounds(p, pos)) continue
                 val s = spotOfNow(p)
-                val pw = s.size * h * p.aspect
-                val ph = s.size * h
-                val cx = s.x * w
-                val cy = s.y * h
-                if (pos.x in (cx - pw / 2f - hitSlopPx)..(cx + pw / 2f + hitSlopPx) &&
-                  pos.y in (cy - ph / 2f - hitSlopPx)..(cy + ph / 2f + hitSlopPx)
-                ) {
-                  val d = (pos - Offset(cx, cy)).getDistance()
-                  if (d < bestDist) {
-                    bestDist = d
-                    best = p
-                  }
+                val d = (pos - Offset(s.x * w, s.y * h)).getDistance()
+                if (d < bestDist) {
+                  bestDist = d
+                  best = p
                 }
               }
               return best
             }
 
-            fun centroidOf(changes: List<androidx.compose.ui.input.pointer.PointerInputChange>): Offset {
+            fun spanOf(changes: List<androidx.compose.ui.input.pointer.PointerInputChange>): Float {
+              if (changes.size < 2) return 0f
               var sx = 0f
               var sy = 0f
               for (c in changes) { sx += c.position.x; sy += c.position.y }
-              return Offset(sx / changes.size, sy / changes.size)
-            }
-
-            fun spanOf(changes: List<androidx.compose.ui.input.pointer.PointerInputChange>, center: Offset): Float {
-              if (changes.size < 2) return 0f
+              val center = Offset(sx / changes.size, sy / changes.size)
               var sum = 0f
               for (c in changes) sum += (c.position - center).getDistance()
               return sum / changes.size
@@ -428,87 +429,68 @@ private fun GamepadContent(onExit: () -> Unit) {
             awaitEachGesture {
               val down = awaitFirstDown(requireUnconsumed = false)
               down.consume()
-              val curSel = selected
-              val resizingHandle = curSel?.let { p ->
-                val s = spotOfNow(p)
-                val pw = s.size * h * p.aspect
-                val ph = s.size * h
-                val corner = Offset(s.x * w + pw / 2f, s.y * h + ph / 2f)
-                (down.position - corner).getDistance() <= handleRadiusPx
-              } ?: false
+              val hit = hitPiece(down.position)
+              if (hit != null) selected = hit
 
-              if (resizingHandle && curSel != null) {
-                val s0 = spotOfNow(curSel)
-                val center = Offset(s0.x * w, s0.y * h)
-                val startDist = (down.position - center).getDistance().coerceAtLeast(1f)
-                var changed = false
-                while (true) {
-                  val ev = awaitPointerEvent()
-                  val c = ev.changes.firstOrNull { it.id == down.id }
-                  if (c == null || !c.pressed) break
-                  val curDist = (c.position - center).getDistance().coerceAtLeast(1f)
-                  val factor = (curDist / startDist).coerceIn(0.25f, 4f)
-                  val nextSize = s0.size * factor
-                  spots = spots + (curSel.id to clampSpot(curSel, s0.copy(size = nextSize), w, h, minPx))
-                  changed = true
-                  ev.changes.forEach { it.consume() }
-                }
-                if (changed) persistNow()
-              } else {
-                val hit = hitPiece(down.position)
-                if (hit != null) selected = hit
-                var started = false
-                var panAcc = Offset.Zero
-                var zoomAcc = 1f
-                var changed = false
-                var prevCount = 1
-                var prevCentroid = down.position
-                var prevSpan = 0f
-                while (true) {
-                  val ev = awaitPointerEvent()
-                  val pressed = ev.changes.filter { it.pressed }
-                  if (pressed.isEmpty()) break
-                  val curCentroid = centroidOf(pressed)
-                  val curSpan = spanOf(pressed, curCentroid)
-                  if (pressed.size != prevCount) {
-                    // Pointer added/lifted: rebase centroid & span so there is never a jump.
-                    prevCount = pressed.size
-                    prevCentroid = curCentroid
-                    prevSpan = curSpan
-                    ev.changes.forEach { it.consume() }
-                    continue
-                  }
-                  val pan = curCentroid - prevCentroid
-                  val zoom = if (pressed.size >= 2 && prevSpan > 1f && curSpan > 1f) {
-                    (curSpan / prevSpan).coerceIn(0.5f, 2f)
-                  } else 1f
-                  prevCentroid = curCentroid
-                  prevSpan = curSpan
+              var dragStarted = false
+              var dragAnchor = down.position
+              var dragStartSpot = hit?.let { spotOfNow(it) }
+
+              var pinchActive = false
+              var startSpan = 0f
+              var startSize = 0f
+              var changed = false
+
+              while (true) {
+                val ev = awaitPointerEvent()
+                val pressed = ev.changes.filter { it.pressed }
+                if (pressed.isEmpty()) break
+
+                if (pressed.size >= 2) {
                   val target = hit ?: selected
-                  if (!started) {
-                    panAcc += pan
-                    zoomAcc *= zoom
-                    if (panAcc.getDistance() > slop || abs(zoomAcc - 1f) > 0.03f) {
-                      started = true
-                      if (hit != null) {
-                        changeNow(hit, panAcc, zoomAcc)
-                        changed = true
-                      } else if (target != null && abs(zoomAcc - 1f) > 0.03f) {
-                        changeNow(target, Offset.Zero, zoomAcc)
-                        changed = true
-                      }
+                  val curSpan = spanOf(pressed)
+                  if (target != null && curSpan > 1f) {
+                    if (!pinchActive) {
+                      pinchActive = true
+                      startSpan = curSpan
+                      startSize = spotOfNow(target).size
+                    } else if (startSpan > 1f) {
+                      val base = spotOfNow(target)
+                      val nextSize = startSize * (curSpan / startSpan).coerceIn(0.25f, 4f)
+                      spots = spots + (target.id to clampSpot(target, base.copy(size = nextSize), w, h, minPx))
+                      changed = true
                     }
-                  } else if (hit != null && (pan != Offset.Zero || zoom != 1f)) {
-                    changeNow(hit, pan, zoom)
-                    changed = true
-                  } else if (hit == null && target != null && zoom != 1f) {
-                    changeNow(target, Offset.Zero, zoom)
-                    changed = true
                   }
-                  ev.changes.forEach { it.consume() }
+                  dragStarted = false
+                } else {
+                  val p0 = pressed[0]
+                  if (pinchActive) {
+                    // Returned from 2-finger pinch to 1 finger: re-anchor cleanly without jumping.
+                    pinchActive = false
+                    if (hit != null) {
+                      dragStarted = true
+                      dragAnchor = p0.position
+                      dragStartSpot = spotOfNow(hit)
+                    }
+                  } else if (hit != null) {
+                    if (!dragStarted) {
+                      if ((p0.position - down.position).getDistance() > slop) {
+                        dragStarted = true
+                        dragAnchor = p0.position
+                        dragStartSpot = spotOfNow(hit)
+                      }
+                    } else {
+                      val s0 = dragStartSpot ?: spotOfNow(hit)
+                      val dx = (p0.position.x - dragAnchor.x) / w
+                      val dy = (p0.position.y - dragAnchor.y) / h
+                      spots = spots + (hit.id to clampSpot(hit, s0.copy(x = s0.x + dx, y = s0.y + dy), w, h, minPx))
+                      changed = true
+                    }
+                  }
                 }
-                if (changed) persistNow() else if (hit == null) selected = null
+                ev.changes.forEach { it.consume() }
               }
+              if (changed) persistNow() else if (hit == null) selected = null
             }
           },
         )
@@ -535,6 +517,7 @@ private fun GamepadContent(onExit: () -> Unit) {
           onSize = { v -> sel?.let { p -> val c = spotOf(p); spots = spots + (p.id to clampSpot(p, c.copy(size = v), w, h, minPx)) } },
           onSizeDone = { persist() },
           onFlip = { barAtBottom = !barAtBottom },
+          onResetPiece = { sel?.let { p -> spots = spots - p.id; persist() } },
           onReset = { confirmReset = true },
           onDone = { finishEditing() },
         )
@@ -574,7 +557,7 @@ private fun GamepadContent(onExit: () -> Unit) {
   )
 }
 
-/** Dims a piece in edit mode and shows selection + corner resize handle. */
+/** Dims a piece in edit mode and shows selection. */
 @Composable
 private fun EditOverlay(p: Piece, selected: Boolean) {
   val shape: Shape = if (p.round) CircleShape else RoundedCornerShape(12.dp)
@@ -582,18 +565,8 @@ private fun EditOverlay(p: Piece, selected: Boolean) {
     Modifier.fillMaxSize()
       .background(Color.Black.copy(alpha = 0.35f), shape)
       .border(if (selected) 2.dp else 1.dp, if (selected) Jn.Red else Jn.Muted, shape)
-      .semantics { contentDescription = "${p.title}. Drag to move, drag corner or pinch to resize." },
-  ) {
-    if (selected) {
-      Box(
-        Modifier
-          .align(Alignment.BottomEnd)
-          .size(14.dp)
-          .background(Jn.Red, CircleShape)
-          .border(2.dp, Jn.White, CircleShape),
-      )
-    }
-  }
+      .semantics { contentDescription = "${p.title}. Drag to move, pinch or use the slider to resize." },
+  )
 }
 
 @Composable
@@ -686,12 +659,13 @@ private fun EditBar(
   onSize: (Float) -> Unit,
   onSizeDone: () -> Unit,
   onFlip: () -> Unit,
+  onResetPiece: () -> Unit,
   onReset: () -> Unit,
   onDone: () -> Unit,
 ) {
   // Compact, in the middle of the top (or bottom) edge, where the default layout leaves room.
   Surface(
-    modifier.width(320.dp),
+    modifier.width(340.dp),
     shape = RoundedCornerShape(16.dp),
     color = Jn.Card,
     border = BorderStroke(1.dp, Jn.Border),
@@ -706,18 +680,19 @@ private fun EditBar(
           Icon(if (barAtBottom) Icons.Filled.VerticalAlignTop else Icons.Filled.VerticalAlignBottom,
             if (barAtBottom) "Move this bar to the top" else "Move this bar to the bottom", tint = Jn.Muted)
         }
-        TextButton(onClick = onReset) { Text("Reset", color = Jn.White) }
+        TextButton(onClick = onReset) { Text("Reset all", color = Jn.White) }
         Button(onClick = onDone) { Text("Done") }
       }
       Box(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) {
         if (selected != null && size != null && range != null) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Text(selected.title.uppercase(), style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1,
-              modifier = Modifier.width(92.dp))
+              modifier = Modifier.width(84.dp))
             Slider(
               value = size.coerceIn(range), onValueChange = onSize, onValueChangeFinished = onSizeDone,
               valueRange = range, modifier = Modifier.weight(1f).semantics { contentDescription = "Size of ${selected.title}" },
             )
+            TextButton(onClick = onResetPiece) { Text("Reset", color = Jn.Red) }
           }
         } else {
           Text("Drag a control to move it. Pinch or tap it to resize.", style = MaterialTheme.typography.bodySmall,

@@ -633,7 +633,10 @@ private fun EntryRow(
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
       )
-      if (!entry.dir) {
+      if (isStart && entry.dir && entry.size > 0L) {
+        Spacer(Modifier.height(4.dp))
+        DriveUsageBar(total = entry.size, free = entry.modified)
+      } else if (!entry.dir) {
         Text(
           text = buildFileMeta(entry.size, entry.modified),
           style = MaterialTheme.typography.labelSmall,
@@ -701,7 +704,10 @@ private fun EntryGridCard(
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
     )
-    if (!entry.dir) {
+    if (isStart && entry.dir && entry.size > 0L) {
+      Spacer(Modifier.height(4.dp))
+      DriveUsageBar(total = entry.size, free = entry.modified, compact = true)
+    } else if (!entry.dir) {
       Spacer(Modifier.height(2.dp))
       Text(
         text = buildFileMeta(entry.size, entry.modified),
@@ -711,6 +717,34 @@ private fun EntryGridCard(
         overflow = TextOverflow.Ellipsis,
       )
     }
+  }
+}
+
+@Composable
+private fun DriveUsageBar(total: Long, free: Long, compact: Boolean = false) {
+  val safeFree = free.coerceIn(0L, total)
+  val used = total - safeFree
+  val frac = (used.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
+  val pct = kotlin.math.round(frac * 100f).toInt()
+  val barColor = if (pct >= 90) Jn.Red else MaterialTheme.colorScheme.primary
+  Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    LinearProgressIndicator(
+      progress = { frac },
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(5.dp)
+        .clip(RoundedCornerShape(3.dp)),
+      color = barColor,
+      trackColor = Jn.Pressed,
+    )
+    Text(
+      text = if (compact) "$pct% used · ${FileKinds.formatSize(safeFree)} free"
+      else "${FileKinds.formatSize(safeFree)} free of ${FileKinds.formatSize(total)} · $pct%",
+      style = MaterialTheme.typography.labelSmall,
+      color = Jn.Muted,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 

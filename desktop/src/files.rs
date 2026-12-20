@@ -172,6 +172,23 @@ pub fn send_file(mut s: Secure, path: &str) -> std::io::Result<()> {
 }
 
 /// Browse: a folder (or the start page when `path` is empty).
+fn drive_space(root: &str) -> (u64, u64) {
+    let mut wide: Vec<u16> = root.encode_utf16().collect();
+    wide.push(0);
+    let mut free_avail: u64 = 0;
+    let mut total: u64 = 0;
+    let mut total_free: u64 = 0;
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free_avail,
+            &mut total,
+            &mut total_free,
+        )
+    };
+    if ok != 0 { (total, free_avail) } else { (0, 0) }
+}
+
 /// Reply: [0] count u32, entries { dir u8, size u64, modified u64 (unix s), name, full path } or [1] on error.
 pub fn list(path: &str) -> Vec<u8> {
     let mut entries: Vec<(bool, u64, u64, String, String)> = Vec::new();
@@ -193,7 +210,8 @@ pub fn list(path: &str) -> Vec<u8> {
         for i in 0..26 {
             if mask & (1 << i) != 0 {
                 let d = format!("{}:\\", (b'A' + i as u8) as char);
-                entries.push((true, 0, 0, format!("Drive {}", &d[..2]), d));
+                let (total, free) = drive_space(&d);
+                entries.push((true, total, free, format!("Drive {}", &d[..2]), d));
             }
         }
     } else {

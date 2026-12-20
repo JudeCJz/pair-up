@@ -67,7 +67,6 @@ import kotlinx.coroutines.delay
 private enum class Mod { OFF, ONCE, LOCKED }
 
 private const val VK_NONE = 0xE8
-private const val VK_NUMLOCK = 0x90
 private const val DOUBLE_TAP_MS = 350L
 private const val REPEAT_DELAY_MS = 450L
 private const val REPEAT_EVERY_MS = 55L
@@ -188,7 +187,7 @@ private fun iconKey(vk: Int, icon: ImageVector, desc: String, w: Float = 1f, rep
 private fun mod(vk: Int, label: String, w: Float = 1f, desc: String = label) =
   KeyDef(vk, w, label, desc = desc, kind = Kind.MOD, muted = true)
 
-/** Single unified portrait keyboard: Media, Function keys, Numpad, Navigation, Numbers, QWERTY, Symbols, and Modifiers with zero tabs and zero duplicate keys. */
+/** Single unified portrait keyboard: Media, System, Function keys, Navigation, Numbers, QWERTY, Symbols, Arrows, and Modifiers with zero tabs and zero duplicate keys. */
 @Composable
 fun KeyboardScreen() {
   val conn = app.conn
@@ -207,53 +206,31 @@ fun KeyboardScreen() {
       iconKey(Vk.VOL_MUTE, Icons.AutoMirrored.Filled.VolumeOff, "Mute", muted = true),
       iconKey(Vk.VOL_DOWN, Icons.AutoMirrored.Filled.VolumeDown, "Volume down", repeat = true, muted = true),
       iconKey(Vk.VOL_UP, Icons.AutoMirrored.Filled.VolumeUp, "Volume up", repeat = true, muted = true),
+    )
+  }
+
+  val sysRow = remember {
+    listOf(
       word(Vk.PRTSC, "PrtSc", desc = "Print Screen", muted = true),
       word(Vk.SCROLL, "ScrLk", desc = "Scroll Lock", muted = true),
       word(Vk.PAUSE, "Pause", desc = "Pause", muted = true),
+      word(Vk.INSERT, "Ins", desc = "Insert", muted = true),
+      word(Vk.MENU, "Menu", desc = "Menu key", muted = true),
+      word(Vk.DELETE, "Del", desc = "Delete", repeat = true, muted = true),
     )
   }
 
   val fnRow1 = remember { (1..6).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } }
   val fnRow2 = remember { (7..12).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } }
 
-  val numpadRows = remember {
-    listOf(
-      listOf(
-        word(VK_NUMLOCK, "Num", desc = "Num Lock", muted = true),
-        word(0x6F, "N /", desc = "Numpad divide", repeat = true, muted = true),
-        word(0x6A, "N *", desc = "Numpad multiply", repeat = true, muted = true),
-        word(0x6D, "N -", desc = "Numpad minus", repeat = true, muted = true),
-        word(0x6B, "N +", desc = "Numpad plus", repeat = true, muted = true),
-      ),
-      listOf(
-        word(0x67, "N7", desc = "Numpad 7", repeat = true),
-        word(0x68, "N8", desc = "Numpad 8", repeat = true),
-        word(0x69, "N9", desc = "Numpad 9", repeat = true),
-        word(0x64, "N4", desc = "Numpad 4", repeat = true),
-        word(0x65, "N5", desc = "Numpad 5", repeat = true),
-      ),
-      listOf(
-        word(0x66, "N6", desc = "Numpad 6", repeat = true),
-        word(0x61, "N1", desc = "Numpad 1", repeat = true),
-        word(0x62, "N2", desc = "Numpad 2", repeat = true),
-        word(0x63, "N3", desc = "Numpad 3", repeat = true),
-        word(0x60, "N0", desc = "Numpad 0", repeat = true),
-        word(0x6E, "N.", desc = "Numpad decimal", repeat = true),
-      ),
-    )
-  }
-
   val navRow = remember {
     listOf(
       word(Vk.ESC, "Esc", desc = "Escape", muted = true),
       word(Vk.TAB, "Tab", desc = "Tab", muted = true),
-      word(Vk.INSERT, "Ins", desc = "Insert", muted = true),
       word(Vk.HOME, "Home", desc = "Home", muted = true),
       word(Vk.PGUP, "PgUp", desc = "Page Up", repeat = true, muted = true),
       word(Vk.PGDN, "PgDn", desc = "Page Down", repeat = true, muted = true),
       word(Vk.END, "End", desc = "End", muted = true),
-      word(Vk.MENU, "Menu", desc = "Menu key", muted = true),
-      word(Vk.DELETE, "Del", desc = "Delete", repeat = true, muted = true),
     )
   }
 
@@ -263,9 +240,9 @@ fun KeyboardScreen() {
   val qRow = remember { "QWERTYUIOP".map(::letter) }
   val aRow = remember { "ASDFGHJKL".map(::letter) }
   val zRow = remember {
-    listOf(mod(Vk.SHIFT, "Shift", 1.5f)) +
+    listOf(mod(Vk.SHIFT, "Shift", 1.6f)) +
       "ZXCVBNM".map(::letter) +
-      listOf(iconKey(Vk.BACK, Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", 1.5f, repeat = true, muted = true))
+      listOf(iconKey(Vk.BACK, Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", 1.6f, repeat = true, muted = true))
   }
 
   val symRow1 = remember {
@@ -295,12 +272,12 @@ fun KeyboardScreen() {
 
   val bottomRow = remember {
     listOf(
-      KeyDef(Vk.CAPS, 1.15f, "Caps", desc = "Caps Lock", kind = Kind.CAPS, muted = true),
-      mod(Vk.CTRL, "Ctrl", 1.15f),
-      mod(Vk.WIN, "Win", 1.05f, "Windows key"),
-      mod(Vk.ALT, "Alt", 1.05f),
-      iconKey(Vk.SPACE, Icons.Filled.SpaceBar, "Space", 3.6f, repeat = true, muted = true),
-      iconKey(Vk.ENTER, Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", 1.6f),
+      KeyDef(Vk.CAPS, 1.3f, "Caps", desc = "Caps Lock", kind = Kind.CAPS, muted = true),
+      mod(Vk.CTRL, "Ctrl", 1.2f),
+      mod(Vk.WIN, "Win", 1.1f, "Windows key"),
+      mod(Vk.ALT, "Alt", 1.1f),
+      iconKey(Vk.SPACE, Icons.Filled.SpaceBar, "Space", 3.5f, repeat = true, muted = true),
+      iconKey(Vk.ENTER, Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", 1.8f),
     )
   }
 
@@ -312,10 +289,10 @@ fun KeyboardScreen() {
         .padding(horizontal = 6.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-      KeyRow(mediaRow, kb, Modifier.weight(0.9f))
-      KeyRow(fnRow1, kb, Modifier.weight(0.9f))
-      KeyRow(fnRow2, kb, Modifier.weight(0.9f))
-      numpadRows.forEach { row -> KeyRow(row, kb, Modifier.weight(0.9f)) }
+      KeyRow(mediaRow, kb, Modifier.weight(0.95f))
+      KeyRow(sysRow, kb, Modifier.weight(0.95f))
+      KeyRow(fnRow1, kb, Modifier.weight(0.95f))
+      KeyRow(fnRow2, kb, Modifier.weight(0.95f))
       KeyRow(navRow, kb, Modifier.weight(0.95f))
       KeyRow(numRow, kb, Modifier.weight(1.05f))
       KeyRow(qRow, kb, Modifier.weight(1.1f))
@@ -430,11 +407,16 @@ private fun KeyFace(
     }
     else -> Text(
       text = text,
-      fontSize = if (text.length == 1) 15.sp else 11.sp,
+      fontSize = when {
+        text.length == 1 -> 15.sp
+        text.length <= 4 -> 11.5.sp
+        else -> 10.sp
+      },
       fontWeight = if (text.length == 1) FontWeight.Medium else FontWeight.SemiBold,
       color = tint,
       maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
+      softWrap = false,
+      overflow = TextOverflow.Clip,
     )
   }
 }
