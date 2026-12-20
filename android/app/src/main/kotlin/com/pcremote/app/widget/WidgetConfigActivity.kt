@@ -61,12 +61,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
-import com.pcremote.app.R
 import com.pcremote.app.actions.PcAction
 import com.pcremote.app.data.Macro
 import com.pcremote.app.data.Macros
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.PcRemoteTheme
+import com.pcremote.app.ui.screens.MacroIconGlyph
 
 /**
  * Options of the PC actions widget: its buttons (1 to 8, any action or macro), background and
@@ -234,7 +234,9 @@ class WidgetConfigActivity : ComponentActivity() {
         .clickable(onClick = onClick).padding(start = 14.dp, end = 4.dp),
       verticalAlignment = Alignment.CenterVertically,
     ) {
-      Icon(painterResource(slot.action.icon), null, tint = if (slot.destructive) Jn.Red else Jn.White, modifier = Modifier.size(22.dp))
+      val glyph = slot.customIcon(context)
+      if (glyph.isNotEmpty()) MacroIconGlyph(glyph, 22.dp)
+      else Icon(painterResource(slot.action.icon), null, tint = if (slot.destructive) Jn.Red else Jn.White, modifier = Modifier.size(22.dp))
       Spacer(Modifier.width(14.dp))
       Text(slot.title(context), color = Jn.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
       if (onUp != null || onDown != null) {
@@ -252,7 +254,10 @@ class WidgetConfigActivity : ComponentActivity() {
   }
 
   @Composable
-  private fun ListRow(icon: ImageVector? = null, res: Int? = null, text: String, muted: Boolean = false, tint: Color = Jn.White, onClick: () -> Unit) {
+  private fun ListRow(
+    icon: ImageVector? = null, res: Int? = null, macroIcon: String? = null, text: String, muted: Boolean = false, tint: Color = Jn.White,
+    onClick: () -> Unit,
+  ) {
     val shape = RoundedCornerShape(14.dp)
     Row(
       Modifier.fillMaxWidth().heightIn(min = 48.dp).background(Jn.Card, shape).border(1.dp, Jn.Border, shape)
@@ -260,6 +265,7 @@ class WidgetConfigActivity : ComponentActivity() {
       verticalAlignment = Alignment.CenterVertically,
     ) {
       when {
+        macroIcon != null -> MacroIconGlyph(macroIcon, 22.dp)
         icon != null -> Icon(icon, null, tint = if (muted) Jn.Muted else tint, modifier = Modifier.size(22.dp))
         res != null -> Icon(painterResource(res), null, tint = tint, modifier = Modifier.size(22.dp))
       }
@@ -290,7 +296,7 @@ class WidgetConfigActivity : ComponentActivity() {
           Group("MACROS") {
             if (macros.isEmpty()) Text("No macros yet. Make one in the app: More, Macros.", color = Jn.Muted, fontSize = 13.sp)
             for (m in macros) {
-              ListRow(res = R.drawable.wic_macro, text = m.name) { onPick(WidgetSlot(PcAction.MACRO, m.id)) }
+              ListRow(macroIcon = m.icon, text = m.name) { onPick(WidgetSlot(PcAction.MACRO, m.id)) }
             }
           }
         }

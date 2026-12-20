@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- v1.4 W: one tap zone of the Actions widget, added into a row at run time (RemoteViews.addView).
-     Same system as Power / Clipboard: rounded ripple, fixed 26dp white icon, optional micro label. -->
+     Same system as Power / Clipboard: rounded ripple, fixed 26dp white icon, optional micro label.
+     w_slot_glyph takes the icon's place for a macro with its own icon (an emoji or 1-2 characters):
+     a real TextView, so the launcher draws color emoji itself (no bitmap over the binder), in the
+     same 26dp tall box, auto-sized down to fit narrow slots or two characters. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/w_slot"
     android:layout_width="0dp"
@@ -16,6 +19,24 @@
         android:layout_height="26dp"
         android:importantForAccessibility="no"
         android:src="@drawable/wic_app" />
+    <TextView
+        android:id="@+id/w_slot_glyph"
+        android:layout_width="match_parent"
+        android:layout_height="26dp"
+        android:autoSizeMaxTextSize="22sp"
+        android:autoSizeMinTextSize="8sp"
+        android:autoSizeStepGranularity="1sp"
+        android:autoSizeTextType="uniform"
+        android:gravity="center"
+        android:importantForAccessibility="no"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:paddingStart="2dp"
+        android:paddingEnd="2dp"
+        android:text=""
+        android:textColor="#FFFFFFFF"
+        android:textStyle="bold"
+        android:visibility="gone" />
     <TextView
         android:id="@+id/w_slot_label"
         style="@style/WidgetLabel"

@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -50,7 +49,6 @@ import com.pcremote.app.SpeakerService
 import com.pcremote.app.SpeakerState
 import kotlinx.coroutines.delay
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -97,32 +95,33 @@ import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.PcRemoteTheme
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.rememberHaptic
-import java.io.DataInputStream
-import java.net.Socket
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.min
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.border
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
-import com.pcremote.app.ui.Jn
 import kotlin.math.roundToInt
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Draw
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import com.pcremote.app.net.DrawClient
+import com.pcremote.app.net.SecureSocket
+import com.pcremote.app.ui.screens.screenview.DockItem
+import com.pcremote.app.ui.screens.screenview.DrawColors
+import com.pcremote.app.ui.screens.screenview.DrawWidths
+import com.pcremote.app.ui.screens.screenview.LocalStroke
+import com.pcremote.app.ui.screens.screenview.ScreenDock
+import com.pcremote.app.ui.screens.screenview.claimTouches
+import com.pcremote.app.ui.screens.screenview.drawStrokes
 
 /**
  * Decodes the PC's H.264 screen stream onto a Surface. Runs on its own thread; reconnects
  * after drops. Callbacks arrive on that thread (they only write Compose state).
+ *
+ * v1.4.3 quality switch: every start() is its own [Session] (own socket, own "alive" flag), so an
+ * old loop can never close the new socket or keep running after a fast stop/start. start() and
+ * stop() never block the UI thread: the old session is cancelled (socket closed, so its recv
+ * fails at once) and the new thread waits for the old one to release its decoder before it
+ * attaches one to the same Surface, while its TCP stream is already being opened.
  */
 private class ScreenPlayer(
   private val context: Context,
@@ -130,41 +129,67 @@ private class ScreenPlayer(
   private val onCursor: (Int, Int) -> Unit,
   private val onStatus: (String?) -> Unit,
 ) {
-  @Volatile private var running = false
-  @Volatile private var socket: com.pcremote.app.net.SecureSocket? = null
-  private var thread: Thread? = null
+  private class Session(val surface: Surface, val half: Boolean, val label: String, @Volatile var prev: Session?) {
+    @Volatile var alive = true
+    @Volatile var socket: SecureSocket? = null
+    @Volatile var thread: Thread? = null
+    var lastKeyRequest = 0L
 
-  fun start(surface: Surface, half: Boolean) {
-    stop()
-    running = true
-    thread = Thread({ loop(surface, half) }, "pcremote-screen").apply { start() }
+    fun cancel() {
+      alive = false
+      runCatching { socket?.close() }
+    }
+  }
+
+  /** UI thread only. */
+  private var current: Session? = null
+
+  /** [label] is shown while the first connection is made ("Connecting…", "Smooth…"). */
+  fun start(surface: Surface, half: Boolean, label: String = "Connecting…") {
+    val old = current
+    old?.cancel()
+    val s = Session(surface, half, label, old)
+    current = s
+    s.thread = Thread({ loop(s) }, "pcremote-screen").apply { isDaemon = true; start() }
   }
 
   fun stop() {
-    running = false
-    runCatching { socket?.close() }
-    thread?.join(800)
-    thread = null
+    current?.cancel()
+    current = null
   }
 
-  private fun requestKeyframe() {
-    runCatching { socket?.send(byteArrayOf(1)) }
+  private fun requestKeyframe(s: Session) {
+    val now = SystemClock.uptimeMillis()
+    if (now - s.lastKeyRequest < 400) return // one is on its way; don't flood the encoder
+    s.lastKeyRequest = now
+    runCatching { s.socket?.send(byteArrayOf(1)) }
   }
 
-  private fun loop(surface: Surface, half: Boolean) {
+  /** The previous session's decoder must be gone before ours uses the same Surface. */
+  private fun waitForPrevious(s: Session) {
+    val p = s.prev ?: return
+    s.prev = null
+    runCatching { p.thread?.join(1500) }
+  }
+
+  private fun loop(sess: Session) {
     var failures = 0
-    while (running) {
-      onStatus(if (failures == 0) "Connecting…" else "Reconnecting…")
+    fun status(t: String?) { if (sess.alive) onStatus(t) }
+    while (sess.alive) {
+      status(if (failures == 0) sess.label else "Reconnecting…")
       var codec: MediaCodec? = null
+      var s: SecureSocket? = null
       try {
-        val s = Streams.open(context, Proto.STREAM_SCREEN)
-        socket = s
-        s.send(byteArrayOf(if (half) 1 else 0, 30))
+        s = Streams.open(context, Proto.STREAM_SCREEN)
+        sess.socket = s
+        if (!sess.alive) break // cancelled while connecting (cancel() may have missed this socket)
+        s.send(byteArrayOf(if (sess.half) 1 else 0, 30))
         var w = 0
         var h = 0
         var pts = 0L
+        var needKey = true // after a (re)built decoder or a dropped frame: skip to the next keyframe
         val info = MediaCodec.BufferInfo()
-        while (running) {
+        while (sess.alive) {
           // One sealed frame per message: [type][payload]. `buf` = payload view, `len` = its size.
           val f = s.recv()
           if (f.isEmpty()) continue
@@ -173,26 +198,36 @@ private class ScreenPlayer(
           val len = buf.size
           when (type) {
             1 -> { // CONFIG
+              if (len < 4) continue
               w = (buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)
               h = (buf[2].toInt() and 0xFF) or ((buf[3].toInt() and 0xFF) shl 8)
-              codec?.release()
-              codec = newDecoder(surface, w, h)
-              onConfig(w, h)
-              onStatus(null)
+              runCatching { codec?.stop() }
+              runCatching { codec?.release() }
+              codec = null
+              waitForPrevious(sess)
+              if (!sess.alive) break
+              codec = newDecoderRetrying(sess, w, h)
+              needKey = true
+              if (sess.alive) onConfig(w, h)
+              status(null)
               failures = 0
             }
             2 -> { // FRAME
+              if (len < 5) continue
               val key = buf[0].toInt() and 1 != 0
-              onCursor(le16(buf, 1), le16(buf, 3))
+              if (sess.alive) onCursor(le16(buf, 1), le16(buf, 3))
               val c = codec ?: continue
+              if (needKey && !key) { requestKeyframe(sess); continue } // a P-frame now would only smear
               try {
                 val idx = c.dequeueInputBuffer(20_000)
                 if (idx < 0) {
-                  requestKeyframe() // decoder is behind: skip ahead cleanly
+                  needKey = true
+                  requestKeyframe(sess) // decoder is behind: skip ahead cleanly
                 } else {
                   c.getInputBuffer(idx)!!.apply { clear(); put(buf, 5, len - 5) }
                   pts += 33_333
                   c.queueInputBuffer(idx, 0, len - 5, pts, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                  if (key) needKey = false
                 }
                 // Show every decoded frame immediately (lowest latency).
                 var out = c.dequeueOutputBuffer(info, 8_000)
@@ -202,38 +237,65 @@ private class ScreenPlayer(
                 }
               } catch (e: IllegalStateException) {
                 // Decoder broke (e.g. surface changed): rebuild it and ask for a fresh keyframe.
-                c.release()
-                codec = newDecoder(surface, w, h)
-                requestKeyframe()
+                runCatching { c.release() }
+                codec = null
+                if (!sess.alive) break
+                codec = newDecoderRetrying(sess, w, h)
+                needKey = true
+                sess.lastKeyRequest = 0L
+                requestKeyframe(sess)
               }
             }
-            3 -> onCursor(le16(buf, 0), le16(buf, 2))
+            3 -> if (len >= 4 && sess.alive) onCursor(le16(buf, 0), le16(buf, 2))
           }
         }
       } catch (e: Streams.NotPaired) {
-        onStatus("Pair with a PC first.")
+        status("Pair with a PC first.")
         return
       } catch (e: Exception) {
-        if (!running) break
+        if (!sess.alive) break
         failures++
-        onStatus(if (failures > 3) "Can't reach the PC" else "Reconnecting…")
-        Thread.sleep(min(1000L * failures, 4000L))
+        status(if (failures > 3) "Can't reach the PC" else "Reconnecting…")
+        // Short first retry: right after a quality switch the PC may still be letting go of
+        // the old stream.
+        runCatching { Thread.sleep(if (failures == 1) 250L else min(1000L * failures, 4000L)) }
       } finally {
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
-        runCatching { socket?.close() }
+        runCatching { s?.close() }
+        if (sess.socket === s) sess.socket = null
       }
     }
+  }
+
+  /** The Surface may still be attached to the previous decoder for a moment: retry briefly. */
+  private fun newDecoderRetrying(sess: Session, w: Int, h: Int): MediaCodec {
+    var last: Exception? = null
+    repeat(4) {
+      if (!sess.alive) throw IllegalStateException("stopped")
+      try {
+        return newDecoder(sess.surface, w, h)
+      } catch (e: Exception) {
+        last = e
+        Thread.sleep(120)
+      }
+    }
+    throw last ?: IllegalStateException("no decoder")
   }
 
   private fun newDecoder(surface: Surface, w: Int, h: Int): MediaCodec {
     val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
     fmt.setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
-    return MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-      configure(fmt, surface, null, 0)
-      start()
+    val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    try {
+      c.configure(fmt, surface, null, 0)
+      c.start()
+    } catch (e: Exception) {
+      runCatching { c.release() }
+      throw e
     }
+    return c
   }
 
   private fun le16(b: ByteArray, i: Int) = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
@@ -293,6 +355,19 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   var pan by remember { mutableStateOf(Offset.Zero) }
   var area by remember { mutableStateOf(IntSize.Zero) }
   var surface by remember { mutableStateOf<Surface?>(null) }
+  // v1.4.3: the controls dock (a dot on the edge) and drawing over the PC screen.
+  var dockOpen by remember { mutableStateOf(false) }
+  var colorsOpen by remember { mutableStateOf(false) }
+  var drawMode by rememberSaveable { mutableStateOf(false) }
+  var drawColor by rememberSaveable { mutableIntStateOf(0) }
+  var drawWidth by rememberSaveable { mutableIntStateOf(1) }
+  // Shown on the phone until Undo / Clear. The PC draws the very same strokes (same coordinates)
+  // into the video, so keeping our copy hides the stream's lag and lines up exactly; the sender
+  // replays them if its stream has to reconnect, so both sides stay the same.
+  val strokes = remember { mutableStateListOf<LocalStroke>() }
+  val draw = remember { DrawClient(context.applicationContext) { msg -> toast = msg } }
+  // Set by the quality button: what to show while the new stream starts.
+  var switchLabel by remember { mutableStateOf<String?>(null) }
 
   val player = remember {
     ScreenPlayer(
@@ -303,7 +378,13 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     )
   }
 
-  BackHandler(onBack = onExit)
+  BackHandler(onBack = {
+    when {
+      dockOpen || colorsOpen -> { dockOpen = false; colorsOpen = false }
+      drawMode -> drawMode = false
+      else -> onExit()
+    }
+  })
   DisposableEffect(Unit) {
     val old = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -313,13 +394,15 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     view.keepScreenOn = true
     onDispose {
       player.stop()
+      draw.close() // the PC removes the drawings
       ctl?.show(WindowInsetsCompat.Type.systemBars())
       activity?.requestedOrientation = old
     }
   }
   // Stream only while visible: nothing is captured or sent with the app in the background.
   LifecycleStartEffect(surface, half) {
-    surface?.let { player.start(it, half) }
+    surface?.let { player.start(it, half, switchLabel ?: "Connecting…") }
+    switchLabel = null
     onStopOrDispose { player.stop() }
   }
   // v1.4 A: PC sound turned on from this screen stops when the app goes to the background or
@@ -371,7 +454,7 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     }
   }
   LaunchedEffect(toast) {
-    if (toast != null) { delay(1200); toast = null }
+    if (toast != null) { delay(1600); toast = null }
   }
 
   fun clampPan(p: Offset): Offset {
@@ -387,6 +470,90 @@ private fun ScreenViewContent(onExit: () -> Unit) {
         val slop = viewConfiguration.touchSlop
         awaitEachGesture {
           val first = awaitFirstDown(requireUnconsumed = false)
+          // Started on the dock or the typing bar (they claim their touches): never for the PC.
+          if (first.isConsumed) return@awaitEachGesture
+          if (dockOpen || colorsOpen) {
+            // Touching outside the open dock just closes it; nothing reaches the PC.
+            dockOpen = false
+            colorsOpen = false
+            first.consume()
+            while (true) {
+              val ev = awaitPointerEvent()
+              ev.changes.forEach { it.consume() }
+              if (ev.changes.none { it.pressed }) break
+            }
+            return@awaitEachGesture
+          }
+          if (drawMode) {
+            // v1.4.3 Draw mode: one finger draws (nothing is sent as mouse / touch input), two
+            // fingers zoom and pan the picture. A stroke starts once the finger moves past the
+            // touch slop, so a pinch's first finger doesn't leave a mark; a tap draws a dot.
+            val color = DrawColors[drawColor]
+            val width = DrawWidths[drawWidth]
+            val start = first.position
+            var stroke: LocalStroke? = null
+            var last: Pair<Int, Int>? = null
+            var pinched = false
+            var cancelled = false
+            fun begin(p: Offset) {
+              val pc = toPc(p, clamp = true) ?: return
+              val s = LocalStroke(color, width)
+              s.points.add(Offset(pc.first / 65535f, pc.second / 65535f))
+              strokes.add(s)
+              stroke = s
+              last = pc
+              draw.start(color, width, pc.first, pc.second)
+            }
+            fun extend(p: Offset) {
+              val s = stroke ?: return
+              val pc = toPc(p, clamp = true) ?: return
+              val l = last
+              // Coalesce: skip points closer than ~1 PC pixel to the previous one.
+              if (l != null && abs(pc.first - l.first) + abs(pc.second - l.second) < DRAW_MIN_STEP) return
+              s.points.add(Offset(pc.first / 65535f, pc.second / 65535f))
+              last = pc
+              draw.point(pc.first, pc.second)
+            }
+            fun finish() {
+              if (stroke != null) draw.end()
+              stroke = null
+            }
+            first.consume()
+            try {
+              while (true) {
+                val ev = awaitPointerEvent()
+                val down = ev.changes.filter { it.pressed }
+                if (down.isEmpty()) {
+                  cancelled = ev.changes.all { it.isConsumed }
+                  break
+                }
+                if (down.size >= 2) {
+                  finish() // a second finger ends the stroke (it stays)
+                  pinched = true
+                  val a = down[0]; val b = down[1]
+                  val prevSpan = hypot(a.previousPosition.x - b.previousPosition.x, a.previousPosition.y - b.previousPosition.y)
+                  val span = hypot(a.position.x - b.position.x, a.position.y - b.position.y)
+                  val move = (a.positionChange() + b.positionChange()) / 2f
+                  if (prevSpan > 0f && abs(span - prevSpan) > 1f) scale = (scale * span / prevSpan).coerceIn(1f, 5f)
+                  pan = if (scale > 1.02f) clampPan(pan + move) else Offset.Zero
+                  ev.changes.forEach { it.consume() }
+                  continue
+                }
+                if (pinched) { ev.changes.forEach { it.consume() }; continue }
+                val c = down.firstOrNull { it.id == first.id } ?: down[0]
+                if (stroke == null) {
+                  if ((c.position - start).getDistance() > slop) { begin(start); extend(c.position) }
+                } else {
+                  extend(c.position)
+                }
+                c.consume()
+              }
+              if (stroke == null && !pinched && !cancelled) begin(start) // a tap: a dot
+            } finally {
+              finish()
+            }
+            return@awaitEachGesture
+          }
           if (touchModeNow) {
             // Touch mode: every finger is a real touch point on the PC (ids 0..9).
             val ids = LinkedHashMap<Long, Int>()
@@ -420,8 +587,6 @@ private fun ScreenViewContent(onExit: () -> Unit) {
           // finger visually at any zoom). Tap = left click at the pointer, hold = right click,
           // tap then touch again and move (or hold) = drag, two fingers = zoom / pan / scroll,
           // two-finger tap = right click.
-          // Started on the toolbar or the typing bar (they claim their touches): not for the PC.
-          if (first.isConsumed) return@awaitEachGesture
           val start = first.position
           val startAt = first.uptimeMillis
           val wantsDrag = startAt - mouse.lastTapUp < DOUBLE_TAP_MS
@@ -568,8 +733,9 @@ private fun ScreenViewContent(onExit: () -> Unit) {
         },
     ) {
       VideoSurface(onSurface = { surface = it })
-      // The PC's pointer, drawn here because the stream doesn't include it.
+      // Drawings and the PC's pointer, in the video's own box so they zoom and pan with it.
       if (r != null) Canvas(Modifier.fillMaxSize()) {
+          drawStrokes(strokes)
           if (cursor.x >= 0f) {
             val p = Offset(cursor.x * size.width, cursor.y * size.height)
             val k = density / scale // 1 dp, kept the same size on screen when zoomed in
@@ -594,37 +760,6 @@ private fun ScreenViewContent(onExit: () -> Unit) {
       }
     }
 
-    Toolbar(
-      Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.displayCutout).padding(top = 6.dp),
-      half = half,
-      zoomed = scale > 1.02f,
-      typing = typing,
-      touchMode = touchMode,
-      soundOn = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting,
-      onExit = onExit,
-      onQuality = { half = !half; toast = if (half) "Smooth" else "Sharp" },
-      onKeyboard = { typing = !typing },
-      onResetZoom = { scale = 1f; pan = Offset.Zero },
-      onMode = {
-        touchMode = !touchMode
-        scale = 1f
-        pan = Offset.Zero
-        toast = if (touchMode) "Touch mode" else "Mouse mode"
-      },
-      onSound = {
-        val on = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting
-        // v1.4 A: started here = owned by the Screen view (stops when leaving it); turning it
-        // off here is an explicit choice, so it stops whoever started it.
-        screenSound = !on
-        if (on) SpeakerService.stop(context) else SpeakerService.startForScreen(context)
-        toast = if (on) "Sound off" else "Sound on phone"
-      },
-    )
-    // v1.4.1: glowing HD badge while the picture is Sharp (full resolution) and at least 720p.
-    val v = video
-    if (!half && status == null && v != null && (v.width >= 1280 || v.height >= 720)) {
-      HdBadge(Modifier.align(Alignment.TopEnd).windowInsetsPadding(WindowInsets.displayCutout).padding(top = 16.dp, end = 16.dp))
-    }
     toast?.let {
       Surface(Modifier.align(Alignment.Center), shape = RoundedCornerShape(50), color = Color.Black.copy(alpha = 0.7f)) {
         Text(it, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
@@ -633,51 +768,85 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     if (typing) {
       QuickTyping(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.displayCutout))
     }
-  }
-}
 
-/** Small flat "HD" tag in the red accent with a soft, slowly pulsing glow (drawn, so no recomposition per frame). */
-@Composable
-private fun HdBadge(modifier: Modifier) {
-  val pulse = rememberInfiniteTransition(label = "hd")
-  val glow by pulse.animateFloat(
-    initialValue = 0.45f, targetValue = 1f,
-    animationSpec = infiniteRepeatable(tween(1600, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-    label = "hdGlow",
-  )
-  val shape = RoundedCornerShape(6.dp)
-  Box(
-    modifier
-      .semantics { contentDescription = "HD, full resolution" }
-      .drawBehind {
-        // Glow: a few widening, faint red layers behind the tag (works on every Android version).
-        val step = 2.5.dp.toPx()
-        val cr = 6.dp.toPx()
-        for (i in 4 downTo 1) {
-          val g = step * i
-          drawRoundRect(
-            Jn.Red.copy(alpha = 0.075f * glow),
-            topLeft = Offset(-g, -g),
-            size = Size(size.width + 2 * g, size.height + 2 * g),
-            cornerRadius = CornerRadius(cr + g),
-          )
-        }
-      }
-      .background(Color.Black.copy(alpha = 0.6f), shape)
-      .border(1.dp, Jn.Red, shape)
-      .padding(horizontal = 7.dp, vertical = 2.dp),
-  ) {
-    Text(
-      "HD",
-      color = Jn.Red,
-      style = MaterialTheme.typography.labelMedium.copy(
-        fontWeight = FontWeight.Bold,
-        letterSpacing = 1.5.sp,
-        shadow = Shadow(Jn.Red.copy(alpha = 0.9f), Offset.Zero, blurRadius = 10f),
-      ),
+    val soundOn = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting
+    val items = buildList {
+      add(DockItem(Icons.Filled.Close, "Exit screen view") { dockOpen = false; onExit() })
+      add(DockItem(
+        if (touchMode) Icons.Filled.TouchApp else Icons.Filled.Mouse,
+        if (touchMode) "Touch mode (tap for mouse mode)" else "Mouse mode (tap for touch mode)",
+      ) {
+        touchMode = !touchMode
+        drawMode = false
+        scale = 1f
+        pan = Offset.Zero
+        dockOpen = false
+        toast = if (touchMode) "Touch mode" else "Mouse mode"
+      })
+      add(DockItem(Icons.Filled.Draw, if (drawMode) "Drawing on (tap to stop)" else "Draw on the PC screen", active = drawMode) {
+        drawMode = !drawMode
+        colorsOpen = false
+        dockOpen = false
+        if (drawMode) toast = "Draw: one finger draws, two fingers zoom"
+      })
+      if (!drawMode && strokes.isNotEmpty()) add(DockItem(Icons.Filled.DeleteSweep, "Clear drawings") {
+        strokes.clear(); draw.clear(); dockOpen = false
+      })
+      add(DockItem(
+        if (soundOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+        if (soundOn) "PC sound on phone: on" else "PC sound on phone: off",
+        active = soundOn,
+      ) {
+        // v1.4 A: started here = owned by the Screen view (stops when leaving it); turning it
+        // off here is an explicit choice, so it stops whoever started it.
+        screenSound = !soundOn
+        if (soundOn) SpeakerService.stop(context) else SpeakerService.startForScreen(context)
+        toast = if (soundOn) "Sound off" else "Sound on phone"
+      })
+      add(DockItem(
+        if (half) Icons.Filled.Sd else Icons.Filled.Hd,
+        if (half) "Smooth quality (tap for Sharp)" else "Sharp quality (tap for Smooth)",
+      ) {
+        switchLabel = if (half) "Sharp…" else "Smooth…"
+        half = !half
+        dockOpen = false
+      })
+      add(DockItem(Icons.Filled.Keyboard, if (typing) "Hide keyboard" else "Type on the PC", active = typing) {
+        typing = !typing
+        dockOpen = false
+      })
+      if (scale > 1.02f) add(DockItem(Icons.Filled.ZoomOutMap, "Fit to screen") {
+        scale = 1f; pan = Offset.Zero; dockOpen = false
+      })
+    }
+    ScreenDock(
+      Modifier.fillMaxSize()
+        .windowInsetsPadding(WindowInsets.displayCutout)
+        .padding(bottom = if (typing) 76.dp else 0.dp),
+      open = dockOpen,
+      onToggle = { dockOpen = !dockOpen; colorsOpen = false },
+      items = items,
+      drawMode = drawMode,
+      colorIndex = drawColor,
+      widthIndex = drawWidth,
+      colorsOpen = colorsOpen,
+      onColorsOpen = { colorsOpen = it },
+      onColor = { drawColor = it; colorsOpen = false },
+      onWidth = { drawWidth = (drawWidth + 1) % DrawWidths.size },
+      onUndo = {
+        if (strokes.isNotEmpty()) { strokes.removeAt(strokes.lastIndex); draw.undo() }
+      },
+      onClear = {
+        if (strokes.isNotEmpty()) { strokes.clear(); draw.clear() }
+      },
+      onExitDraw = { drawMode = false; colorsOpen = false },
+      haptic = { haptic() },
     )
   }
 }
+
+/** Draw points closer than this (in 0..65535 units, |dx| + |dy|) to the previous one are skipped. */
+private const val DRAW_MIN_STEP = 40
 
 @Composable
 private fun VideoSurface(onSurface: (Surface?) -> Unit) {
@@ -703,50 +872,6 @@ private fun VideoSurface(onSurface: (Surface?) -> Unit) {
       }
     },
   )
-}
-
-/**
- * v1.4.1: marks a touch that starts on this control as taken (after the control has seen it), so the
- * mouse-mode gesture behind it never clicks, right-clicks or drags on the PC for it.
- */
-private fun Modifier.claimTouches() = pointerInput(Unit) {
-  awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume() }
-}
-
-@Composable
-private fun Toolbar(
-  modifier: Modifier,
-  half: Boolean,
-  zoomed: Boolean,
-  typing: Boolean,
-  touchMode: Boolean,
-  soundOn: Boolean,
-  onExit: () -> Unit,
-  onQuality: () -> Unit,
-  onKeyboard: () -> Unit,
-  onResetZoom: () -> Unit,
-  onMode: () -> Unit,
-  onSound: () -> Unit,
-) {
-  val on = MaterialTheme.colorScheme.primary
-  val off = MaterialTheme.colorScheme.onSurface
-  Surface(modifier.claimTouches(), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)) {
-    Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-      IconButton(onClick = onExit) { Icon(Icons.Filled.Close, "Exit screen view") }
-      IconButton(onClick = onMode) {
-        Icon(if (touchMode) Icons.Filled.TouchApp else Icons.Filled.Mouse, if (touchMode) "Touch mode (tap for mouse mode)" else "Mouse mode (tap for touch mode)")
-      }
-      IconButton(onClick = onSound) {
-        Icon(if (soundOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-          if (soundOn) "PC sound on phone: on" else "PC sound on phone: off", tint = if (soundOn) on else off)
-      }
-      IconButton(onClick = onQuality) { Icon(if (half) Icons.Filled.Sd else Icons.Filled.Hd, if (half) "Smooth quality" else "Sharp quality") }
-      IconButton(onClick = onKeyboard) {
-        Icon(Icons.Filled.Keyboard, if (typing) "Hide keyboard" else "Type on the PC", tint = if (typing) on else off)
-      }
-      if (zoomed) IconButton(onClick = onResetZoom) { Icon(Icons.Filled.ZoomOutMap, "Fit to screen") }
-    }
-  }
 }
 
 /** Compact typing bar for screen view: types live, plus Enter / Backspace / Esc. */

@@ -43,9 +43,9 @@ encryption, so v1.3.0 cannot talk to v1.2.1 or older. After updating, pair each 
 | Tab | What it does |
 |---|---|
 | Touchpad | Move, tap to click, two-finger tap to right-click, two-finger scroll, tap then touch again to drag, scroll strip, left/middle/right buttons, **air mouse** (point the phone like a TV remote), power row (lock, screen off, sleep, sign out, restart, shut down, with confirmation and cancel) |
-| Keyboard | Live typing (corrections included), Ctrl/Alt/Shift/Win (tap = next key, double-tap = hold), special keys with auto-repeat, F1-F12, 27 labelled Windows shortcuts |
-| Screen | **The PC screen live on the phone** (hardware H.264, Sharp or Smooth; a glowing **HD** badge at Sharp). The cursor moves with your finger like a touchpad (it never jumps to the finger): tap = click, hold = right-click, drag = drag. Touch mode sends real multi-touch. Pinch = zoom, two fingers = scroll, typing bar, **screenshot to the phone** (Pictures/PC Remote) |
-| More | **Files** (send phone to PC, PC to phone, **browse the PC and download**, Share → PC Remote from any app), **Gamepad** (Xbox 360 controller, needs the free [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, up to 4 phones as P1-P4; drag and resize every button, stick, trigger and bumper on its own and keep **named layout profiles**), **Slides** (next/prev, black screen, phone volume keys turn slides, start PowerPoint or Google Slides), **Phone as speaker** (PC sound on the phone, boost up to 400% with a soft limiter), **Clipboard** (both ways), **Macros**, **PC camera photo**, **Task manager** (CPU/RAM per app, end tasks), **Show on PC** (phone screen, camera or a photo in a window on the PC), **PC status** |
+| Keyboard | A **full PC QWERTY keyboard** with an Fn layer (F1-F12, Home/End/PgUp/PgDn, Ins/Del, PrtSc, media and volume keys). Hold a key and it repeats; Ctrl/Alt/Shift/Win: tap = next key, double-tap = hold. 27 labelled Windows shortcuts |
+| Screen | **The PC screen live on the phone** (hardware H.264, Sharp or Smooth, switching in well under a second). The cursor moves with your finger like a touchpad (it never jumps to the finger): tap = click, hold = right-click, drag = drag. Touch mode sends real multi-touch. Pinch = zoom, two fingers = scroll. The controls are a small dot you can drag anywhere; tap it to open them. **Draw** over the PC screen from the phone (6 colours, 3 sizes, undo, clear) |
+| More | **Files** (send phone to PC, PC to phone, Share → PC Remote from any app, and **browse the PC**: thumbnails, tap a picture, video, song, PDF or text file to open it over Wi-Fi without downloading, long-press to download a file or a **whole folder**), **Gamepad** (Xbox 360 controller, needs the free [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, up to 4 phones as P1-P4; drag and resize every button, stick, trigger and bumper on its own and keep **named layout profiles**), **Slides** (next/prev, black screen, phone volume keys turn slides, start PowerPoint or Google Slides), **Phone as speaker** (PC sound on the phone, boost up to 400% with a soft limiter), **Clipboard** (both ways), **Macros** (each with its own icon: any emoji or letters), **PC camera photo**, **Task manager** (CPU/RAM per app, end tasks), **Show on PC** (phone screen, camera or a photo in a window on the PC), **PC status** |
 
 Two home screen widgets in the JNToolz style: **PC sound** (phone as speaker on/off) and
 **PC actions** (1 to 8 buttons, each any action or macro). Long-press PC actions (Reconfigure) to
@@ -58,6 +58,10 @@ presses Enter again. It works on the sign-in screen right after the PC starts to
 by itself (keep the app open), and as soon as you sign in PC Remote starts in the background without
 waiting for Windows' startup delay. On the sign-in screen only the touchpad, keyboard, Unlock and power
 work; phones can't pair, browse files, use the camera or see the screen there.
+
+With lock screen control set up, PC Remote also **always runs as administrator** without asking each
+time, so the phone can control admin windows too (Task Manager, installers, some games). Windows
+ignores input from normal apps in those windows.
 The app uses a pure black JNToolz-style theme with Nothing's fonts and one red accent.
 
 The PC side uses about 3 MB of RAM and 0% CPU when idle. While the screen is shown it uses about 10% of one CPU core, because the video is encoded on the GPU.

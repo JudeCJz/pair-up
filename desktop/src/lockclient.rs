@@ -234,6 +234,18 @@ pub fn unlock(secret: &[u8]) -> u8 {
     }
 }
 
+/// v1.4.1: asks the service to start PC Remote as administrator (from Program Files) in this
+/// session. True when it did: this normal-rights copy should then exit.
+pub fn start_elevated() -> bool {
+    let Ok(p) = connect(true) else { return false };
+    let mut msg = [unlock::MSG_LAUNCH];
+    if io(p.0, true, &mut msg, 3000) != Some(1) {
+        return false;
+    }
+    let mut reply = [ST_FAILED];
+    io(p.0, false, &mut reply, 10_000) == Some(1) && reply[0] == unlock::ST_TYPED
+}
+
 // ---------- UNLOCK resend handling ----------
 
 #[derive(Debug, PartialEq)]

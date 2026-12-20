@@ -84,23 +84,45 @@ fn message(hwnd: HWND, title: &str, text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(hwnd, w(text).as_ptr(), w(title).as_ptr(), flags | MB_SETFOREGROUND) }
 }
 
+const INSTANCE_MUTEX: &str = "Local\\PCRemoteDesktopCompanion";
+
+/// Another copy (normal or administrator) is running in this session.
+pub fn already_running() -> bool {
+    use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    unsafe {
+        let h = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, w(INSTANCE_MUTEX).as_ptr());
+        if h.is_null() {
+            return GetLastError() == ERROR_ACCESS_DENIED; // exists, owned by an admin copy
+        }
+        CloseHandle(h);
+        true
+    }
+}
+
 /// Returns false (after telling the user) when another copy is already running.
 /// After "Restart as administrator" the old copy is still closing, so wait for it briefly.
 pub fn single_instance() -> bool {
-    let restarting = std::env::args().any(|a| a == "--after-restart");
+    // Started elevated by the service: the normal copy that asked for it may still be closing.
+    let restarting = std::env::args().any(|a| a == "--after-restart" || a == crate::unlock::ARG_FROM_SERVICE);
     unsafe {
         for _ in 0..50 {
-            let h = CreateMutexW(std::ptr::null(), 1, w("Local\\PCRemoteDesktopCompanion").as_ptr());
-            if GetLastError() != ERROR_ALREADY_EXISTS {
+            let h = CreateMutexW(std::ptr::null(), 1, w(INSTANCE_MUTEX).as_ptr());
+            let err = GetLastError();
+            // ACCESS_DENIED: an administrator copy owns it (a normal-rights copy can't open it).
+            if !h.is_null() && err != ERROR_ALREADY_EXISTS {
                 return true;
             }
-            CloseHandle(h);
+            if !h.is_null() {
+                CloseHandle(h);
+            } else if err != ERROR_ACCESS_DENIED {
+                return true; // couldn't create it for another reason: don't block starting
+            }
             if !restarting {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
-        if std::env::args().any(|a| a == ARG_AUTOSTART) {
+        if std::env::args().any(|a| a == ARG_AUTOSTART || a == crate::unlock::ARG_FROM_SERVICE) {
             return false;
         }
         message(
@@ -162,10 +184,48 @@ pub fn run_command(exe: &std::path::Path) -> String {
     format!("\"{}\" {ARG_AUTOSTART}", exe.display())
 }
 
+/// This process is the Program Files copy of the lock screen service (started elevated by it).
+pub fn running_from_service_copy() -> bool {
+    let (Ok(me), Some(copy)) = (std::env::current_exe(), crate::unlock::installed_exe()) else { return false };
+    std::fs::canonicalize(&me).ok().zip(std::fs::canonicalize(&copy).ok()).is_some_and(|(a, b)| a == b)
+}
+
+/// The exe "Start with Windows" should run: this one, except when this is the Program Files copy
+/// (it is deleted with lock screen control), then the user's own copy.
+fn autostart_exe() -> Option<std::path::PathBuf> {
+    let me = std::env::current_exe().ok()?;
+    if !running_from_service_copy() {
+        return Some(me);
+    }
+    let mut buf = [0u16; 1024];
+    let mut size = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w(RUN_KEY).as_ptr(),
+            w(RUN_VALUE).as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut size,
+        )
+    };
+    if rc == ERROR_SUCCESS {
+        let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        if let Some(p) = crate::unlock::run_command_exe(&String::from_utf16_lossy(&buf[..n])) {
+            if p != me {
+                return Some(p);
+            }
+        }
+    }
+    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("PCRemote").join("PCRemote.exe");
+    local.is_file().then_some(local)
+}
+
 pub fn set_autostart(on: bool) {
     unsafe {
         if on {
-            let Ok(exe) = std::env::current_exe() else { return };
+            let Some(exe) = autostart_exe() else { return };
             let cmd = w(&run_command(&exe));
             // Clear a "Disabled" mark from Task Manager, or turning it on here would do nothing.
             RegDeleteKeyValueW(HKEY_CURRENT_USER, w(APPROVED_KEY).as_ptr(), w(RUN_VALUE).as_ptr());
@@ -433,7 +493,7 @@ fn pick_files(hwnd: HWND) -> Vec<std::path::PathBuf> {
     }
 }
 
-fn is_admin() -> bool {
+pub fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
@@ -442,7 +502,8 @@ fn is_admin() -> bool {
 /// local subnet. Also removes Windows-made rules for this exe: pressing Cancel on the Windows
 /// firewall prompt leaves a Block rule behind, and Block beats Allow.
 fn fix_firewall(hwnd: HWND) {
-    let Ok(exe) = std::env::current_exe() else { return };
+    // The user's own copy (not the Program Files one, which has its own PCRemoteUnlock rules).
+    let Some(exe) = autostart_exe().or_else(|| std::env::current_exe().ok()) else { return };
     let script = format!(
         "$exe = '{0}'; \
          Get-NetFirewallRule -DisplayName 'PC Remote*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
@@ -534,6 +595,8 @@ fn setup_lockscreen(hwnd: HWND) {
                 on the Windows lock screen, and type your PIN or password with one tap (\"Unlock PC\" on the phone).\n\n\
                 It also works on the sign-in screen right after the PC starts, before anyone has signed in: \
                 phones connect by themselves, and PC Remote starts as soon as you sign in.\n\n\
+                PC Remote then always runs as administrator, without asking each time, so the phone can also \
+                control admin windows (Task Manager, installers, some games).\n\n\
                 How it works: a small Windows service (PCRemoteUnlock) is installed in Program Files. It does \
                 nothing while you're signed in and the PC is unlocked, and it only ever sends input to the lock \
                 and sign-in screens, never to your desktop, admin windows or permission prompts. On the sign-in \
@@ -547,7 +610,8 @@ fn setup_lockscreen(hwnd: HWND) {
     let (msg, icon) = match code {
         crate::unlock::EXIT_OK => (
             "Lock screen control is ready. Lock the PC (Windows key + L) and use the phone's touchpad or keyboard, \
-             or tap Unlock PC on the phone. After a restart it works on the sign-in screen too."
+             or tap Unlock PC on the phone. After a restart it works on the sign-in screen too, and PC Remote \
+             now runs as administrator."
                 .to_string(),
             MB_ICONINFORMATION,
         ),
@@ -556,6 +620,12 @@ fn setup_lockscreen(hwnd: HWND) {
         c => (format!("Couldn't set up the lock screen service (code {c})."), MB_ICONWARNING),
     };
     message(hwnd, "PC Remote", &msg, icon);
+    // Ready: swap this copy for the administrator one the service starts.
+    if code == crate::unlock::EXIT_OK && !is_admin() && crate::unlock::copy_is_current() && crate::lockclient::start_elevated() {
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+    }
 }
 
 fn remove_lockscreen(hwnd: HWND) {
@@ -807,11 +877,27 @@ fn on_command(hwnd: HWND, cmd: usize) {
                 );
             }
         }
+        ID_ADMIN if crate::unlock::service_installed() && crate::unlock::copy_is_current() => {
+            // Lock screen control is set up: the service starts it elevated, no prompt.
+            if crate::lockclient::start_elevated() {
+                unsafe {
+                    DestroyWindow(hwnd);
+                }
+                return;
+            }
+            message(
+                hwnd,
+                "PC Remote",
+                "Couldn't restart as administrator. This Windows account may not be an administrator.",
+                MB_ICONWARNING,
+            );
+        }
         ID_ADMIN => {
             let text = "Windows ignores input from apps that aren't administrators in admin windows: \
                         Task Manager, \"Do you want to allow changes?\" prompts and some games.\n\n\
-                        Restart PC Remote as administrator now? Windows will ask for permission. \
-                        (It goes back to normal the next time it starts with Windows.)";
+                        Restart PC Remote as administrator now? Windows will ask for permission.\n\n\
+                        To always run as administrator without being asked, choose \"Set up lock screen \
+                        control…\" (or \"Update…\") in this menu once.";
             if message(hwnd, "PC Remote", text, MB_YESNO | MB_ICONQUESTION) == IDYES {
                 restart_as_admin(hwnd);
                 return;
@@ -939,6 +1025,14 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
             std::ptr::null(),
         );
         on_hwnd(hwnd as usize);
+        // Elevated, Windows blocks messages from Explorer (lower integrity) unless allowed: the
+        // icon's clicks and "TaskbarCreated" (Explorer restarted / started after us).
+        let tc = UI.with(|ui| ui.borrow().as_ref().map(|u| u.taskbar_created).unwrap_or(0));
+        for m in [WM_TRAY, tc] {
+            if m != 0 {
+                ChangeWindowMessageFilterEx(hwnd, m, MSGFLT_ALLOW, std::ptr::null_mut());
+            }
+        }
         tray_update(hwnd, true);
 
         let net = shared.clone();

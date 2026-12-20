@@ -97,8 +97,11 @@ After that every message in both directions is one frame:
 | 10 | Photo (v1.4) | Laptop camera. Phone sends nothing. PC replies one frame: exactly 8 bytes = PNG size u64, then PNG bytes in frames of up to 256 KB; `[0xFF]` = turned off in the tray; `[0x01]` + UTF-8 message = error (no camera, blocked in Windows privacy settings, in use by another app, no picture within 20 s). An error reply is never 8 bytes long. The PC also saves the PNG as `%USERPROFILE%\Pictures\PC Remote\PC Remote Photo YYYY-MM-DD HH.MM.SS.png` (PC local time) and shows a notification |
 | 11 | Tasks (v1.4) | Task manager, one open stream, one reply per request frame. `[0]` list -> `[0] count u16`, then per process `pid u32, cpu_tenths u16` (share of the whole machine x10, 125 = 12.5 %), `mem_mb u32` (working set), `app u8` (1 = has a visible top-level window), `name` (u16 len + UTF-8, exe name without `.exe`), `title` (u16 len + UTF-8, first window title or empty). Sorted by CPU, then memory. CPU is measured between this list and the previous one (the first list on a stream waits 400 ms for a second reading). Processes the PC can't open are listed with 0 CPU / 0 MB. `[1] pid u32` end task -> `[0]` ok, `[1]` failed or protected, `[0xFF]` power controls off. Any other request -> `[1]` |
 | 12 | Project (v1.4) | Phone to PC pictures. Phone first frame: `mode u8` (1 phone screen, 2 phone camera, 3 one photo) + UTF-8 title. Then `[1]` + JPEG (upright, <= 1920 px long side) per picture, and `[2, 1]` / `[2, 0]` = mirror left-right on / off. PC shows the newest picture in a window titled `PC Remote: <title>` (letterboxed on black, double-click = full screen, Esc leaves full screen, F11 toggles). PC sends `[1]` (credit) for every picture once it is drawn or replaced by a newer one; the phone keeps at most 2 pictures in flight. When the user closes the window the PC sends `[0]` and closes the stream. If the phone ends the stream, a live view (mode 1, 2) closes; a single photo (mode 3) stays on screen until the user closes it. `[0]` right after the hello = can't show pictures now (more than 4 windows open, or no image decoder) |
+| 13 | Draw (v1.4.2) | PC replies `[1]` ready or `[0]` can't. Phone sends `[1, color u32 ARGB, width u16 (1/1000 of the screen height), x u16, y u16]` start stroke, `[2, n u8, n x (x u16, y u16)]` points (n <= 64), `[3]` end stroke, `[4]` undo, `[5]` clear, `[6]` keepalive (every 10 s). x, y are 0..65535 over the primary monitor. The PC shows the strokes in a click-through, always-on-top transparent layer (so they also appear in the screen view); closing the stream, or 45 s without any frame, removes it. At most 2 at once |
+| 14 | Read (v1.4.2) | Random access to one file, to play videos / show pictures without downloading. Phone sends the path; PC replies `[1]` can't open or `[0, size u64, modified u64]`; then per request `[offset u64, len u32]` (len up to 1 MiB) one frame with the bytes (shorter at the end, empty past it) |
+| 15 | Thumbnails (v1.4.2) | Per request phone sends `[size u16, path UTF-8]`; PC replies `[0]` + PNG (Windows' own thumbnail, at most size px) or `[1]` none. One stream serves many requests |
 
-Kinds 7 and 8 are refused with `[0xFF]` unless "Allow phones to browse and download files" is on
+Kinds 7, 8, 14 and 15 are refused with `[0xFF]` unless "Allow phones to browse and download files" is on
 in the tray menu. Kind 10 is refused with `[0xFF]` unless "Allow phones to take camera photos" is on (default on).
 Ending tasks (kind 11, `[1]`) needs "Allow power controls"; listing always works. Never ended: pid 0 and 4, csrss,
 wininit, winlogon, lsass, smss, services, svchost, fontdrvhost, dwm, MsMpEng, System, Registry, PCRemoteUnlock and
@@ -117,7 +120,9 @@ can't send input. The tray item "Set up lock screen control..." (needs admin onc
 - The tray app talks to the service over `\\.\pipe\PCRemoteLockScreen` (message mode). The pipe allows SYSTEM
   and interactive users only (no remote clients, users can't add server instances), the service only accepts
   clients from the console session, and the tray checks that the pipe's server process is the service.
-  Messages: `'I'` + input events, `'U'` + secret (answered with one status byte, as UNLOCK_REPLY).
+  Messages: `'I'` + input events, `'U'` + secret (answered with one status byte, as UNLOCK_REPLY),
+  `'L'` (v1.4.2) start the tray app as administrator in the console session (one status byte: 0 started,
+  1 this user isn't an administrator, 3 failed; at most one start every 3 s).
 
 While the session is locked (WTS session flags say locked AND the tray can no longer open the "Default"
 input desktop) the PC sends MOVE, ABS_MOVE, BUTTON, SCROLL, KEY, TEXT and COMBO to the helper instead of
@@ -129,9 +134,10 @@ Input event encoding (`'I'` messages, `desktop/src/lockinput.rs`), any number pe
 `5 vk u16 down u8` key, `6 vk u16` key tap, `7 len u16 UTF-8` text, `8 n u8 n x vk u16` combo.
 Decoding stops at the first malformed event.
 
-UNLOCK types (v1.4.1): Enter (lifts the lock curtain), ~700 ms wait, the secret as Unicode one character
-at a time, then Enter. Between every step it checks the PC is still locked, so if a PIN unlocks by itself
-nothing more is typed and the last Enter never reaches the desktop.
+UNLOCK types (v1.4.2): Enter (lifts the lock curtain), ~1.2 s wait (0.7 s was too short: the first
+characters were lost while the curtain slid away), the whole secret as Unicode in one batch, then Enter
+only if the PC is still locked (a PIN unlocks by itself after its last digit, and that Enter must never
+reach the desktop). Before each step it checks the PC is still locked.
 
 Safety: before EVERY batch the helper checks that its session is locked and that the input desktop is
 "Winlogon", and switches to it; otherwise the input is dropped. So it can never type into the user's
@@ -158,6 +164,22 @@ When someone signs in, the service stops the receiver (closing its stdin frees t
 user's PC Remote right away as that user (`--autostart`, if "Start with Windows" is on and not disabled in
 Task Manager) instead of waiting for Windows' delayed startup apps. The Run entry also passes `--autostart`;
 whichever copy starts second exits quietly. The tray retries binding the port for up to 20 s.
+
+### Always administrator (v1.4.2)
+
+With lock screen control set up, the tray app always runs elevated without a UAC prompt, so phones can
+also control admin windows:
+
+- At sign-in the service starts the **Program Files copy** (`PCRemoteUnlock.exe --from-service
+  --autostart`) with the user's linked (full) token, when that copy is byte-identical to the user's
+  "Start with Windows" exe. Otherwise, or for a standard (non-admin) user, it starts the user's own copy
+  normally, as before.
+- A normal-rights start of a copy byte-identical to the Program Files one (Start menu, Run key,
+  installer) that finds no running instance sends `'L'` and exits once the service answers 0.
+- Only the Program Files copy is ever started elevated: it can only be replaced by an administrator.
+  The service copy has its own firewall rules `PCRemoteUnlock (UDP)` and `PCRemoteUnlock (TCP)`.
+- Updating (`--lockscreen-install`, also run by `install.ps1` when the service exists) ends any process
+  running from the Program Files copy before replacing it.
 
 ## Safety rules on the PC
 

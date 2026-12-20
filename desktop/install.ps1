@@ -4,7 +4,9 @@
 #   - adds firewall rules (asks for admin once): UDP + TCP 47800, every network profile (also
 #     Public, which is what a phone's USB tethering link is) but only from the local subnet;
 #     removes Windows-made Block rules for the exe (left behind by Cancel on the firewall prompt)
-#   - starts it (it also starts with Windows; toggle that in its tray menu)
+#   - if lock screen control is set up, updates its Program Files copy too (same admin prompt)
+#   - starts it (it also starts with Windows; toggle that in its tray menu). With lock screen
+#     control set up it then runs as administrator, started by the service without a prompt.
 param([string]$Exe = (Join-Path $PSScriptRoot 'target\release\PCRemote.exe'))
 
 $ErrorActionPreference = 'Stop'
@@ -33,6 +35,11 @@ foreach (`$p in 'UDP','TCP') {
   New-NetFirewallRule -DisplayName "PC Remote (`$p)" -Description 'Lets the PC Remote phone app reach this PC (port 47800, local network only).' ``
     -Direction Inbound -Program '$dest' -Protocol `$p -LocalPort 47800 -RemoteAddress LocalSubnet ``
     -Profile Any -Action Allow | Out-Null
+}
+# Lock screen control already set up: bring its Program Files copy (which also runs PC Remote as
+# administrator) up to this version too.
+if (Get-Service PCRemoteUnlock -ErrorAction SilentlyContinue) {
+  Start-Process -FilePath '$dest' -ArgumentList '--lockscreen-install' -Wait
 }
 "@
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($fw))

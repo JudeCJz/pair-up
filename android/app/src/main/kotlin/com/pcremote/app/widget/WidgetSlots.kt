@@ -22,6 +22,10 @@ data class WidgetSlot(val action: PcAction, val macroId: String? = null) {
   fun title(context: Context): String =
     if (action == PcAction.MACRO) macroId?.let { Macros.get(context, it)?.name }?.let { "Macro: $it" } ?: "Macro (deleted)" else action.title
 
+  /** A macro's own icon (emoji or 1-2 characters), or "" for the action's drawable. */
+  fun customIcon(context: Context): String =
+    if (action == PcAction.MACRO) macroId?.let { Macros.get(context, it)?.icon }.orEmpty() else ""
+
   /** Shut down, restart and sign out get a red icon (the one red accent). */
   val destructive get() = action == PcAction.SHUTDOWN || action == PcAction.RESTART || action == PcAction.SIGN_OUT
 }

@@ -8,6 +8,13 @@
 //!   3 CURSOR  x u16, y u16           (pointer moved, screen unchanged)
 //! Phone → PC frames: [1] = send a keyframe.
 //! First phone frame: quality u8 (0 = full resolution, 1 = half), fps u8.
+//!
+//! Quality switch (Sharp / Smooth): the phone closes this stream and opens a new one. Windows
+//! allows only ONE desktop duplication per monitor per process, so the old session must let go
+//! of it at once: the reader thread flags the closed socket and the loop ends within one frame
+//! (before 1.4.3 a still desktop sent nothing, so the old session never noticed and the new one
+//! failed with E_INVALIDARG until the screen changed: the phone sat on "Connecting"). A new
+//! session also waits up to 2 s for the previous one to release the duplication.
 
 use crate::stream::Secure;
 #[cfg(test)]
@@ -58,20 +65,30 @@ fn send_msg(s: &mut Secure, ty: u8, payload: &[&[u8]]) -> std::io::Result<()> {
 fn run(s: &mut Secure, half: bool, fps: u32) -> std::io::Result<()> {
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
     let want_key = Arc::new(AtomicBool::new(true));
+    let closed = Arc::new(AtomicBool::new(false));
+    // Wakes the reader (blocked in recv on its clone) however this function ends.
+    let _wake = Shutdown(s.try_clone()?);
     {
-        // Reader thread: keyframe requests from the phone; ends when the socket closes.
+        // Reader thread: keyframe requests from the phone. When the phone closes the stream
+        // (quality switch, leaving the screen view) it raises `closed`, so the loop below lets go
+        // of the duplication and the encoder right away, even if the desktop is still.
         let mut r = s.try_clone()?;
         let flag = want_key.clone();
+        let gone = closed.clone();
         std::thread::spawn(move || {
             while let Ok(f) = r.recv() {
                 if f.first() == Some(&1) {
                     flag.store(true, Ordering::Relaxed);
                 }
             }
+            gone.store(true, Ordering::Relaxed);
         });
     }
 
-    let mut cap = Capture::new(half).map_err(err)?;
+    let mut cap = Capture::new_waiting(half, Duration::from_secs(2), &closed).map_err(err)?;
+    if closed.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let (w, h) = (cap.out_w, cap.out_h);
     // ~0.12 bits per pixel per frame: crisp text without flooding the Wi-Fi.
     let bitrate = ((w * h * fps) as f64 * 0.12).clamp(1.5e6, 12e6) as u32;
@@ -85,6 +102,9 @@ fn run(s: &mut Secure, half: bool, fps: u32) -> std::io::Result<()> {
     let mut ts: i64 = 0;
     let mut last_cursor = (u16::MAX, u16::MAX);
     loop {
+        if closed.load(Ordering::Relaxed) {
+            return Ok(()); // the phone is gone: free the duplication for its next stream
+        }
         // Never faster than the requested fps: changes in between are merged by Windows into
         // the next frame, and pointer updates are sent at the same pace.
         if let Some(rest) = frame_time.checked_sub(last_sent.elapsed()) {
@@ -110,6 +130,15 @@ fn run(s: &mut Secure, half: bool, fps: u32) -> std::io::Result<()> {
     }
 }
 
+/// Shuts the connection down when dropped (wakes a reader thread blocked in `recv`).
+struct Shutdown(Secure);
+
+impl Drop for Shutdown {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
 // ---------------- capture ----------------
 
 struct Capture {
@@ -127,6 +156,17 @@ struct Capture {
     half: bool,
     cursor: (u16, u16),
     cursor_visible: bool,
+}
+
+/// Errors DuplicateOutput gives while another duplication of the monitor is still alive (seen:
+/// E_INVALIDARG in the same process) or the desktop is briefly unavailable.
+fn dup_busy(e: &windows::core::Error) -> bool {
+    let c = e.code();
+    c == windows::Win32::Foundation::E_INVALIDARG
+        || c == windows::Win32::Foundation::E_ACCESSDENIED
+        || c == DXGI_ERROR_NOT_CURRENTLY_AVAILABLE
+        || c == DXGI_ERROR_UNSUPPORTED
+        || c == DXGI_ERROR_SESSION_DISCONNECTED
 }
 
 /// Finds the adapter/output that shows the primary monitor (the one at 0,0).
@@ -158,6 +198,21 @@ fn primary_output() -> WinResult<(IDXGIAdapter1, IDXGIOutput1, RECT)> {
 }
 
 impl Capture {
+    /// Like `new`, but if the duplication is still held by a session that is ending (only one per
+    /// monitor per process), keeps trying for up to `wait` (or until `cancel` is raised).
+    fn new_waiting(half: bool, wait: Duration, cancel: &AtomicBool) -> WinResult<Capture> {
+        let start = Instant::now();
+        loop {
+            match Capture::new(half) {
+                Ok(c) => return Ok(c),
+                Err(e) if start.elapsed() < wait && !cancel.load(Ordering::Relaxed) && dup_busy(&e) => {
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     fn new(half: bool) -> WinResult<Capture> {
         unsafe {
             let (adapter, output, _rect) = primary_output()?;
@@ -302,7 +357,8 @@ impl Capture {
 /// Full-resolution screenshot of the primary monitor as PNG (for "Screenshot to phone").
 pub fn screenshot_png() -> std::io::Result<Vec<u8>> {
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
-    let mut cap = Capture::new(false).map_err(err)?;
+    // Right after the screen view closes its session may still hold the duplication briefly.
+    let mut cap = Capture::new_waiting(false, Duration::from_secs(2), &AtomicBool::new(false)).map_err(err)?;
     let (w, h) = (cap.out_w as usize, cap.out_h as usize);
     // A fresh duplication hands over the current desktop with its first frame.
     let mut rgb = None;
@@ -626,8 +682,12 @@ pub fn record_test(path: &str, frames: usize, half: bool) -> std::io::Result<(u3
 
 #[cfg(test)]
 mod tests {
+    /// Screen tests share the one duplication a process may hold: run them one at a time.
+    static SCREEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn encodes_screen() {
+        let _one = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
         let t = std::time::Instant::now();
         // Temp folder, not a hard-coded path: the test must run on any machine.
         let dir = std::env::temp_dir();
@@ -636,6 +696,34 @@ mod tests {
         let (w, h, keys) = super::record_test(&dir.join("pcremote_screen_half.h264").to_string_lossy(), 30, true).unwrap();
         println!("half: {w}x{h} keyframes={keys}");
         assert!(keys >= 1);
+    }
+    /// A new screen session must get the monitor as soon as the previous one lets go of it
+    /// (quality switch), instead of failing while it is still held.
+    #[test]
+    fn second_session_waits_for_the_first() {
+        let _one = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        let first = super::Capture::new(false).unwrap();
+        // While the first is alive a plain second duplication fails (one per monitor per process).
+        assert!(super::Capture::new(true).is_err());
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(first);
+        });
+        let t = Instant::now();
+        let second = super::Capture::new_waiting(true, Duration::from_secs(2), &AtomicBool::new(false));
+        holder.join().unwrap();
+        println!("second session after {:?}", t.elapsed());
+        assert!(second.is_ok());
+        assert!(t.elapsed() < Duration::from_millis(1500));
+        drop(second);
+        // Cancelled (phone already gone): gives up at once.
+        let busy = super::Capture::new(false).unwrap();
+        let t = Instant::now();
+        assert!(super::Capture::new_waiting(false, Duration::from_secs(2), &AtomicBool::new(true)).is_err());
+        assert!(t.elapsed() < Duration::from_millis(500));
+        drop(busy);
     }
     #[test]
     fn media_info_works() {

@@ -44,6 +44,9 @@ class SecureSocket(private val socket: Socket, private val sealer: Sealer, priva
 
   override fun close() = runCatching { socket.close() }.let { }
 
+  /** Read timeout for [recv] in ms (0 = wait forever, the default). */
+  fun setReadTimeout(ms: Int) { runCatching { socket.soTimeout = ms } }
+
   private fun le32(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
 }
 
@@ -89,10 +92,11 @@ object Streams {
 
   /** A PC folder ("" = start page: user folders and drives). */
   fun list(context: Context, path: String): List<RemoteEntry> = open(context, Proto.STREAM_LIST).use { s ->
+    s.setReadTimeout(60_000) // a slow network drive can take a while; never hang forever
     s.send(path.toByteArray(Charsets.UTF_8))
     val r = s.recv()
     if (r.isEmpty() || r[0].toInt() == 0xFF.toByte().toInt()) throw BrowsingOff()
-    if (r[0].toInt() != 0) throw IOException("Can't open that folder")
+    if (r[0].toInt() != 0) throw CantOpen("Can't open that folder")
     val bb = le(r, 1)
     val n = bb.int
     List(n) {
@@ -109,14 +113,27 @@ object Streams {
     }
   }
 
-  /** Downloads one PC file, handing each chunk to [write]; [progress] gets 0..1. */
-  fun download(context: Context, path: String, write: (ByteArray) -> Unit, progress: (Float) -> Unit) {
+  /**
+   * Downloads one PC file (kind 8), handing each chunk to [write]; [progress] gets 0..1.
+   * [onSize] sees the size first and may throw to refuse it (too big). [write] may throw to stop
+   * early; the stream is closed either way. [readTimeoutMs] 0 = no timeout (old behaviour).
+   */
+  fun download(
+    context: Context,
+    path: String,
+    write: (ByteArray) -> Unit,
+    onSize: (Long) -> Unit = {},
+    readTimeoutMs: Int = 0,
+    progress: (Float) -> Unit,
+  ) {
     open(context, Proto.STREAM_GET).use { s ->
+      if (readTimeoutMs > 0) s.setReadTimeout(readTimeoutMs)
       s.send(path.toByteArray(Charsets.UTF_8))
       val head = s.recv()
       if (head.isNotEmpty() && head[0].toInt() == 0xFF.toByte().toInt()) throw BrowsingOff()
-      if (head.size < 9 || head[0].toInt() != 0) throw IOException("Can't read that file")
+      if (head.size < 9 || head[0].toInt() != 0) throw CantOpen()
       val size = le(head, 1).long
+      onSize(size)
       var got = 0L
       while (got < size) {
         val chunk = s.recv()
@@ -126,6 +143,83 @@ object Streams {
         progress(if (size > 0) got.toFloat() / size else 1f)
       }
     }
+  }
+
+  /** The PC answered "can't open / can't read" for a file or folder. */
+  class CantOpen(message: String = "Can't read that file") : IOException(message)
+  /** The PC closed a new stream kind right after the hello: its PC Remote is older than this app. */
+  class PcTooOld : IOException("Update PC Remote on the PC to use this")
+  /** Stopped on purpose (too big, cancelled, enough bytes read). */
+  class Stopped(message: String = "stopped") : IOException(message)
+
+  /**
+   * Random access to one PC file (kind 14, READ). The stream stays open for many reads; one read at
+   * a time (calls are serialised). Close it when done.
+   */
+  class RemoteFile private constructor(private val s: SecureSocket, val path: String, val size: Long, val modified: Long) : Closeable {
+    @Volatile var closed = false
+      private set
+
+    /** Up to [len] bytes at [offset]; shorter at the end of the file, empty at/after the end. */
+    fun read(offset: Long, len: Int): ByteArray {
+      require(len in 1..MAX_READ) { "bad read length" }
+      if (offset >= size) return ByteArray(0)
+      synchronized(this) {
+        if (closed) throw IOException("closed")
+        s.send(ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putLong(offset).putInt(len).array())
+        val r = s.recv()
+        if (r.size > len) throw IOException("bad read reply")
+        return r
+      }
+    }
+
+    override fun close() {
+      closed = true
+      s.close()
+    }
+
+    companion object {
+      const val MAX_READ = 1 shl 20
+
+      /** Opens [path]; throws [BrowsingOff], [CantOpen], [PcTooOld] or a network error. */
+      fun open(context: Context, path: String, readTimeoutMs: Int = 20_000): RemoteFile {
+        val s = Streams.open(context, Proto.STREAM_READ)
+        try {
+          s.setReadTimeout(readTimeoutMs)
+          s.send(path.toByteArray(Charsets.UTF_8))
+          val head = try { s.recv() } catch (e: java.io.EOFException) { throw PcTooOld() }
+          if (head.size == 1 && head[0] == 0xFF.toByte()) throw BrowsingOff()
+          if (head.size != 17 || head[0].toInt() != 0) throw CantOpen()
+          val bb = le(head, 1)
+          return RemoteFile(s, path, bb.long, bb.long)
+        } catch (e: Exception) {
+          s.close()
+          throw e
+        }
+      }
+    }
+  }
+
+  /**
+   * Thumbnails (kind 15, THUMB): one stream for a whole browsing session, one request at a time.
+   * Request `[size u16, path UTF-8]`, reply `[0] + PNG`, `[1]` none, or `[0xFF]` browsing off.
+   */
+  class ThumbStream(context: Context) : Closeable {
+    private val s = Streams.open(context, Proto.STREAM_THUMB).also { it.setReadTimeout(15_000) }
+    private var answered = false
+
+    /** PNG bytes, or null when Windows has no thumbnail for it. */
+    @Synchronized
+    fun get(maxEdge: Int, path: String): ByteArray? {
+      val p = path.toByteArray(Charsets.UTF_8)
+      s.send(ByteBuffer.allocate(2 + p.size).order(ByteOrder.LITTLE_ENDIAN).putShort(maxEdge.coerceIn(16, 1024).toShort()).put(p).array())
+      val r = try { s.recv() } catch (e: java.io.EOFException) { if (!answered) throw PcTooOld() else throw e }
+      answered = true
+      if (r.size == 1 && r[0] == 0xFF.toByte()) throw BrowsingOff()
+      return if (r.size > 1 && r[0].toInt() == 0) r.copyOfRange(1, r.size) else null
+    }
+
+    override fun close() = s.close()
   }
 
   /** Full-resolution PNG of the PC's main screen. */

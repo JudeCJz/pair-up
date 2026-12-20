@@ -47,6 +47,11 @@ impl Secure {
         Ok(Secure { s: self.s.try_clone()?, c: self.c.clone(), kind: self.kind })
     }
 
+    /// A `recv` waiting longer than this fails (TimedOut / WouldBlock). None = wait forever.
+    pub fn set_read_timeout(&self, t: Option<Duration>) {
+        let _ = self.s.set_read_timeout(t);
+    }
+
     /// Closes the connection both ways, which also wakes a thread blocked in `recv` on a clone.
     pub fn shutdown(&self) {
         let _ = self.s.shutdown(std::net::Shutdown::Both);
@@ -109,7 +114,13 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
             let path = String::from_utf8_lossy(&sec.recv()?).to_string();
             crate::files::send_file(sec, &path)
         }
-        proto::STREAM_LIST | proto::STREAM_GET => sec.send(&[0xFF]), // browsing turned off on the PC
+        proto::STREAM_READ if files_allowed => {
+            let path = String::from_utf8_lossy(&sec.recv()?).to_string();
+            crate::files::serve_read(sec, &path)
+        }
+        proto::STREAM_THUMB if files_allowed => crate::files::serve_thumbs(sec),
+        // browsing turned off on the PC
+        proto::STREAM_LIST | proto::STREAM_GET | proto::STREAM_READ | proto::STREAM_THUMB => sec.send(&[0xFF]),
         proto::STREAM_SCREENSHOT => match crate::screen::screenshot_png() {
             Ok(png) => send_png(&mut sec, &png),
             Err(_) => sec.send(&[]),
@@ -136,6 +147,7 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
         },
         proto::STREAM_TASKS => crate::tasks::serve(sec, &shared),
         proto::STREAM_PROJECT => crate::projector::serve(sec),
+        proto::STREAM_DRAW => crate::draw::serve(sec),
         proto::STREAM_CLIP_GET => {
             let text = crate::clip::get().unwrap_or_default();
             sec.send(text.as_bytes())

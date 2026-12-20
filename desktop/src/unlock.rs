@@ -27,6 +27,12 @@
 //! and injects input only while nobody is signed in and the input desktop is "Winlogon".
 //! When someone signs in the service stops it (freeing the port) and starts that user's
 //! PC Remote right away (if "Start with Windows" is on) instead of waiting for the Run key.
+//!
+//! v1.4.1, always administrator: the service starts the tray app with the signed-in user's full
+//! (elevated) token, so it can control admin windows without a UAC prompt each time. Only the
+//! Program Files copy is ever started elevated (only admins can change it), never a file the
+//! user can write. A normal-rights copy that is byte-identical to it asks over the pipe (`'L'`)
+//! to be replaced by the elevated one, and exits when that worked.
 
 use crate::lockinput::{self, Ev};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -48,21 +54,28 @@ const SERVICE_DISPLAY: &str = "PC Remote lock screen control";
 const SERVICE_DESC: &str = "Lets phones paired with PC Remote use the touchpad and keyboard on the Windows lock screen \
                             and on the sign-in screen after a restart, and starts PC Remote as soon as you sign in. \
                             Only sends input while this PC is locked or nobody is signed in.";
-/// Inbound UDP rule for the service copy (the sign-in receiver runs from it). Not named
-/// "PC Remote*": the tray's firewall fix deletes those and re-adds only its own rules.
-const FW_RULE: &str = "PCRemoteUnlock sign-in screen (UDP)";
+/// Inbound rules for the service copy (the sign-in receiver and the elevated tray app run
+/// from it). Not named "PC Remote*": the tray's firewall fix deletes those and re-adds its own.
+const FW_RULES: [(&str, &str); 2] = [("PCRemoteUnlock (UDP)", "UDP"), ("PCRemoteUnlock (TCP)", "TCP")];
+/// The single rule 1.4.1 test builds added; removed on install / remove.
+const FW_RULE_OLD: &str = "PCRemoteUnlock sign-in screen (UDP)";
 pub const PIPE_NAME: &str = r"\\.\pipe\PCRemoteLockScreen";
 pub const EXE_NAME: &str = "PCRemoteUnlock.exe";
 
 pub const ARG_SERVICE: &str = "--unlock-service";
 pub const ARG_HELPER: &str = "--lock-helper";
 pub const ARG_SIGNIN: &str = "--signin-receiver";
+/// The tray app was started elevated by the service (never ask it again).
+pub const ARG_FROM_SERVICE: &str = "--from-service";
 pub const ARG_INSTALL: &str = "--lockscreen-install";
 pub const ARG_REMOVE: &str = "--lockscreen-remove";
 
 /// Pipe message kinds (first byte), tray -> service.
 pub const MSG_INPUT: u8 = b'I';
 pub const MSG_UNLOCK: u8 = b'U';
+/// v1.4.1: start the tray app elevated in the console session (answered with one status byte:
+/// 0 started, 1 this user can't be elevated, 3 failed).
+pub const MSG_LAUNCH: u8 = b'L';
 
 /// UNLOCK_REPLY status codes (see PROTOCOL.md).
 pub const ST_TYPED: u8 = 0;
@@ -282,14 +295,52 @@ fn netsh(args: &str) {
 }
 
 fn firewall_rule(program: Option<&std::path::Path>) {
-    netsh(&format!("advfirewall firewall delete rule name=\"{FW_RULE}\""));
-    if let Some(p) = program {
-        netsh(&format!(
-            "advfirewall firewall add rule name=\"{FW_RULE}\" dir=in action=allow program=\"{}\" \
-             protocol=UDP localport={} remoteip=localsubnet profile=any",
-            p.display(),
-            crate::proto::PORT
-        ));
+    netsh(&format!("advfirewall firewall delete rule name=\"{FW_RULE_OLD}\""));
+    for (name, proto) in FW_RULES {
+        netsh(&format!("advfirewall firewall delete rule name=\"{name}\""));
+        if let Some(p) = program {
+            netsh(&format!(
+                "advfirewall firewall add rule name=\"{name}\" dir=in action=allow program=\"{}\" \
+                 protocol={proto} localport={} remoteip=localsubnet profile=any",
+                p.display(),
+                crate::proto::PORT
+            ));
+        }
+    }
+}
+
+/// Ends every process running from `exe` except this one (the elevated tray app runs from the
+/// Program Files copy and would keep it locked).
+fn kill_running(exe: &std::path::Path) {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let want = exe.display().to_string().to_lowercase();
+    let me = unsafe { GetCurrentProcessId() };
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            if e.th32ProcessID != me && e.th32ProcessID != 0 {
+                let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, e.th32ProcessID);
+                if !h.is_null() {
+                    let mut buf = [0u16; 1024];
+                    let mut n = buf.len() as u32;
+                    if QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) != 0
+                        && String::from_utf16_lossy(&buf[..n as usize]).to_lowercase() == want
+                    {
+                        TerminateProcess(h, 1);
+                        WaitForSingleObject(h, 3000);
+                    }
+                    CloseHandle(h);
+                }
+            }
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
     }
 }
 
@@ -351,8 +402,13 @@ pub fn install() -> u32 {
             stop_and_wait(s); // its exe is in use while it runs
         }
         let dst = dir.join(EXE_NAME);
-        if std::fs::create_dir_all(&dir).is_err() || !copy_with_retry(&me, &dst) {
-            return EXIT_COPY;
+        // Run from the installed copy itself ("Update" from the elevated tray): nothing to copy.
+        let same = std::fs::canonicalize(&me).ok().zip(std::fs::canonicalize(&dst).ok()).is_some_and(|(a, b)| a == b);
+        if !same {
+            kill_running(&dst);
+            if std::fs::create_dir_all(&dir).is_err() || !copy_with_retry(&me, &dst) {
+                return EXIT_COPY;
+            }
         }
         // Quoted: an unquoted path with spaces is a classic privilege-escalation hole.
         let bin = w(&format!("\"{}\" {ARG_SERVICE}", dst.display()));
@@ -691,26 +747,44 @@ pub fn run_command_exe(cmd: &str) -> Option<std::path::PathBuf> {
     (is_exe && p.is_file()).then_some(p)
 }
 
-/// Starts the user's PC Remote in `session` as that user (not elevated, like Explorer would).
-/// Returns true when done (started, or "Start with Windows" is off), false to try again.
-fn launch_tray(session: u32) -> bool {
+/// Two exe files have the same bytes (the user's copy is the version installed in Program Files).
+fn same_bytes(a: &std::path::Path, b: &std::path::Path) -> bool {
+    match (std::fs::read(a), std::fs::read(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// The full (elevated) token of `tok`'s user: Some((token, must_close)), or None when this
+/// user isn't an administrator.
+unsafe fn admin_token(tok: HANDLE) -> Option<(HANDLE, bool)> {
+    unsafe {
+        let mut n = 0u32;
+        let mut elev: TOKEN_ELEVATION = std::mem::zeroed();
+        if GetTokenInformation(tok, TokenElevation, &mut elev as *mut _ as *mut _, std::mem::size_of::<TOKEN_ELEVATION>() as u32, &mut n) != 0
+            && elev.TokenIsElevated != 0
+        {
+            return Some((tok, false)); // UAC is off: the token already has full rights
+        }
+        let mut ty: TOKEN_ELEVATION_TYPE = 0;
+        if GetTokenInformation(tok, TokenElevationType, &mut ty as *mut _ as *mut _, 4, &mut n) == 0 || ty != TokenElevationTypeLimited {
+            return None; // a standard user: nothing to elevate to
+        }
+        // As SYSTEM (SeTcbPrivilege) this is a primary token that can start processes.
+        let mut linked: TOKEN_LINKED_TOKEN = std::mem::zeroed();
+        if GetTokenInformation(tok, TokenLinkedToken, &mut linked as *mut _ as *mut _, std::mem::size_of::<TOKEN_LINKED_TOKEN>() as u32, &mut n) == 0
+            || linked.LinkedToken.is_null()
+        {
+            return None;
+        }
+        Some((linked.LinkedToken, true))
+    }
+}
+
+/// Starts `exe args` with `tok` on the user's normal desktop, with that user's environment.
+unsafe fn start_as(tok: HANDLE, exe: &std::path::Path, args: &str) -> bool {
     use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
     unsafe {
-        let mut tok: HANDLE = std::ptr::null_mut();
-        if WTSQueryUserToken(session, &mut tok) == 0 {
-            return false;
-        }
-        let exe = match user_autostart_exe(tok) {
-            None => {
-                CloseHandle(tok);
-                return false;
-            }
-            Some(None) => {
-                CloseHandle(tok);
-                return true;
-            }
-            Some(Some(e)) => e,
-        };
         let mut env: *mut core::ffi::c_void = std::ptr::null_mut();
         if CreateEnvironmentBlock(&mut env, tok, 0) == 0 {
             env = std::ptr::null_mut();
@@ -720,8 +794,7 @@ fn launch_tray(session: u32) -> bool {
         si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
         si.lpDesktop = desktop.as_mut_ptr();
         let app = w(&exe.display().to_string());
-        // --autostart: quietly exits if the Run key copy got there first (and the other way round).
-        let mut cmd = w(&format!("\"{}\" {}", exe.display(), crate::tray::ARG_AUTOSTART));
+        let mut cmd = w(&format!("\"{}\" {args}", exe.display()));
         let dir = exe.parent().map(|d| w(&d.display().to_string()));
         let mut pi: PROCESS_INFORMATION = std::mem::zeroed();
         let ok = CreateProcessAsUserW(
@@ -740,11 +813,66 @@ fn launch_tray(session: u32) -> bool {
         if !env.is_null() {
             DestroyEnvironmentBlock(env);
         }
-        CloseHandle(tok);
         if ok {
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
         }
+        ok
+    }
+}
+
+/// Starts the Program Files copy as administrator in `session`. Returns an MSG_LAUNCH status.
+fn launch_elevated(session: u32) -> u8 {
+    let Some(exe) = installed_exe().filter(|e| e.is_file()) else { return ST_FAILED };
+    unsafe {
+        let mut tok: HANDLE = std::ptr::null_mut();
+        if WTSQueryUserToken(session, &mut tok) == 0 {
+            return ST_FAILED;
+        }
+        let st = match admin_token(tok) {
+            None => ST_NOT_LOCKED, // 1: this user can't be elevated
+            Some((admin, close)) => {
+                let args = format!("{} {}", ARG_FROM_SERVICE, crate::tray::ARG_AUTOSTART);
+                let ok = start_as(admin, &exe, &args);
+                if close {
+                    CloseHandle(admin);
+                }
+                if ok { ST_TYPED } else { ST_FAILED }
+            }
+        };
+        CloseHandle(tok);
+        st
+    }
+}
+
+/// Starts the user's PC Remote in `session` right after sign-in: as administrator from the
+/// Program Files copy when it is the same version, else their own copy as the user.
+/// Returns true when done (started, or "Start with Windows" is off), false to try again.
+fn launch_tray(session: u32) -> bool {
+    unsafe {
+        let mut tok: HANDLE = std::ptr::null_mut();
+        if WTSQueryUserToken(session, &mut tok) == 0 {
+            return false;
+        }
+        let exe = match user_autostart_exe(tok) {
+            None => {
+                CloseHandle(tok);
+                return false;
+            }
+            Some(None) => {
+                CloseHandle(tok);
+                return true;
+            }
+            Some(Some(e)) => e,
+        };
+        let current = installed_exe().is_some_and(|i| same_bytes(&i, &exe));
+        if current && launch_elevated(session) == ST_TYPED {
+            CloseHandle(tok);
+            return true;
+        }
+        // --autostart: quietly exits if the Run key copy got there first (and the other way round).
+        let ok = start_as(tok, &exe, crate::tray::ARG_AUTOSTART);
+        CloseHandle(tok);
         ok
     }
 }
@@ -1043,6 +1171,22 @@ fn serve_client(h: HANDLE) {
                         let mut w = 0u32;
                         WriteFile(h, &ST_FAILED, 1, &mut w, std::ptr::null_mut());
                     }
+                    Some(&MSG_LAUNCH) => {
+                        // At most one start every 3 s, whoever asks.
+                        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+                        let status = {
+                            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+                            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                                ST_FAILED
+                            } else {
+                                *last = Some(std::time::Instant::now());
+                                launch_elevated(console)
+                            }
+                        };
+                        let mut w = 0u32;
+                        WriteFile(h, &status, 1, &mut w, std::ptr::null_mut());
+                        FlushFileBuffers(h);
+                    }
                     _ => {}
                 }
             }
@@ -1104,22 +1248,19 @@ fn type_secret(gate: &mut Gate, secret: &str) -> u8 {
         return if gate.locked() { ST_FAILED } else { ST_NOT_LOCKED };
     }
     lockinput::apply(&Ev::Tap(0x0D));
-    std::thread::sleep(Duration::from_millis(700));
+    // v1.4.2: 0.7 s was too short: the lock curtain was still sliding away and the first
+    // characters were lost. Wait like a hand-made macro does, then type it all in one go.
+    std::thread::sleep(Duration::from_millis(1200));
     if !gate.check() {
         return ST_FAILED;
     }
-    let mut buf = [0u8; 4];
-    for ch in secret.chars() {
-        // Re-checked per character: if Windows unlocks (PIN auto-submit), stop at once.
-        if !gate.check() {
-            return ST_FAILED;
-        }
-        lockinput::apply(&Ev::Text(ch.encode_utf8(&mut buf).to_string()));
-        std::thread::sleep(Duration::from_millis(15));
+    let mut ev = Ev::Text(secret.to_string());
+    lockinput::apply(&ev);
+    if let Ev::Text(t) = &mut ev {
+        wipe(unsafe { t.as_bytes_mut() });
     }
-    wipe(&mut buf);
-    std::thread::sleep(Duration::from_millis(150));
-    // A PIN may have unlocked by itself already; then Enter must not reach the desktop.
+    std::thread::sleep(Duration::from_millis(300));
+    // A PIN unlocks by itself after its last digit; then Enter must not reach the desktop.
     if gate.check() {
         lockinput::apply(&Ev::Tap(0x0D));
     }

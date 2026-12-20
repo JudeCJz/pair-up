@@ -79,6 +79,12 @@ pub const STREAM_PHOTO: u8 = 10;
 pub const STREAM_TASKS: u8 = 11;
 /// Phone to PC pictures: screen mirror, phone camera, one photo (see PROTOCOL.md).
 pub const STREAM_PROJECT: u8 = 12;
+/// v1.4.2: strokes drawn on the phone shown over the PC's main screen (see draw.rs).
+pub const STREAM_DRAW: u8 = 13;
+/// v1.4.2: random-access reads of one file (play videos / view pictures without downloading).
+pub const STREAM_READ: u8 = 14;
+/// v1.4.2: Windows thumbnails of files, as PNG.
+pub const STREAM_THUMB: u8 = 15;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

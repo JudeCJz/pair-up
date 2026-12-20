@@ -6,6 +6,7 @@ mod camera;
 mod clip;
 mod config;
 mod crypto;
+mod draw;
 mod files;
 mod gamepad;
 mod input;
@@ -79,6 +80,19 @@ fn main() {
             _ => {}
         }
     }
+    // v1.4.1: with lock screen control set up, PC Remote always runs as administrator. A
+    // normal-rights start (Start menu, Run key, installer) asks the service for the elevated
+    // Program Files copy and leaves. Only when that copy is this same version.
+    let from_service = std::env::args().any(|a| a == unlock::ARG_FROM_SERVICE);
+    if !from_service
+        && !tray::is_admin()
+        && !tray::already_running()
+        && unlock::service_installed()
+        && unlock::copy_is_current()
+        && lockclient::start_elevated()
+    {
+        return;
+    }
     if !tray::single_instance() {
         return;
     }
@@ -102,7 +116,7 @@ fn main() {
             "PC Remote is running".into(),
             "Click here to see the pairing PIN. It starts with Windows (change this in its tray menu).".into(),
         ));
-    } else if tray::autostart_enabled() {
+    } else if tray::autostart_enabled() && !tray::running_from_service_copy() {
         tray::set_autostart(true); // keep the path current if the exe moved
     }
     tray::run(shared, |hwnd| UI_HWND.store(hwnd, Ordering::Release));

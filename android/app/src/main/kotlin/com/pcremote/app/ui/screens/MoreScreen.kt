@@ -267,7 +267,7 @@ private fun FilesCard(onBrowse: () -> Unit) {
     }
     Spacer(Modifier.height(10.dp))
     Note("Send to PC: pick files on this phone; they land in the PC's Downloads\\PC Remote.")
-    Note("Get from PC: browse the PC's folders and download a file. Needs \"Allow phones to browse and download files\" in the PC's tray menu.")
+    Note("Get from PC: browse the PC's folders. Tap a file to view or play it straight from the PC; long-press a file or folder to download it (whole folders too). Needs \"Allow phones to browse and download files\" in the PC's tray menu.")
     Note("From the PC: tray menu, Send a file to the phone. It arrives in Downloads/PC Remote as soon as the app is open.")
     Note("From any app: Share, PC Remote.")
 

@@ -12,7 +12,16 @@ import com.pcremote.app.net.Streams
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +36,30 @@ sealed interface TransferState {
   data class Receiving(val name: String, val progress: Float) : TransferState
   data class Done(val message: String) : TransferState
   data class Failed(val message: String) : TransferState
+}
+
+/** A whole PC folder being saved to Downloads/PC Remote/<name> (see [Transfers.downloadPcFolder]). */
+data class FolderDownload(
+  val name: String,
+  val phase: Phase,
+  val filesTotal: Int = 0,
+  val bytesTotal: Long = 0,
+  val filesDone: Int = 0,
+  val bytesDone: Long = 0,
+  val current: String = "",
+  /** Items that couldn't be read, as "sub/path/name (reason)". */
+  val skipped: List<String> = emptyList(),
+  val message: String = "",
+  /** Free space on the phone when counted (-1 unknown); not enough = only Cancel is offered. */
+  val freeBytes: Long = -1,
+) {
+  enum class Phase { SCANNING, CONFIRM, DOWNLOADING, DONE, FAILED, CANCELLED }
+  val active get() = phase == Phase.SCANNING || phase == Phase.CONFIRM || phase == Phase.DOWNLOADING
+  val enoughSpace get() = freeBytes < 0 || bytesTotal + SPACE_MARGIN <= freeBytes
+
+  companion object {
+    const val SPACE_MARGIN = 64L shl 20
+  }
 }
 
 /** Phone ↔ PC file transfer over the TCP side channel. One transfer at a time. */
@@ -169,12 +202,15 @@ object Transfers {
     }
   }
 
-  /** Saves into the public Downloads/PC Remote folder (Android 10+), or the app's own Downloads folder on older phones. */
-  private fun saveDownload(context: Context, name: String, write: (OutputStream) -> Unit) {
+  /**
+   * Saves into the public Downloads/PC Remote folder (Android 10+), or the app's own Downloads folder on older phones.
+   * [subDir] ("Photos/2024", already sanitised, "/"-separated) goes below PC Remote.
+   */
+  private fun saveDownload(context: Context, name: String, subDir: String = "", write: (OutputStream) -> Unit) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       val values = ContentValues().apply {
         put(MediaStore.Downloads.DISPLAY_NAME, name)
-        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PC Remote")
+        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/PC Remote" + if (subDir.isEmpty()) "" else "/$subDir")
         put(MediaStore.Downloads.IS_PENDING, 1)
       }
       val resolver = context.contentResolver
@@ -187,8 +223,22 @@ object Transfers {
         throw e
       }
     } else {
-      val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "PC Remote").apply { mkdirs() }
-      FileOutputStream(File(dir, name)).use(write)
+      val base = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "PC Remote")
+      val dir = (if (subDir.isEmpty()) base else File(base, subDir)).apply { mkdirs() }
+      var f = File(dir, name)
+      if (f.exists()) {
+        // Never overwrite (MediaStore renames on Android 10+; do the same here).
+        val stem = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "").let { if (it.isEmpty() || it == name) "" else ".$it" }
+        var i = 1
+        while (f.exists()) f = File(dir, "$stem (${i++})$ext")
+      }
+      try {
+        FileOutputStream(f).use(write)
+      } catch (e: Exception) {
+        f.delete()
+        throw e
+      }
     }
   }
 
@@ -201,6 +251,243 @@ object Transfers {
 
   fun clear() {
     _state.value = TransferState.Idle
+  }
+
+  // Background work that outlives the file browser screen (folder downloads, viewer "Download").
+  private val bg = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+  /** Starts [downloadPcFile] in the background (keeps going after the screen closes). */
+  fun downloadPcFileInBackground(context: Context, entry: com.pcremote.app.net.RemoteEntry) {
+    val app = context.applicationContext
+    bg.launch { downloadPcFile(app, entry) }
+  }
+
+  // Folder download
+
+  /** Asks before more than this many bytes or files. */
+  const val FOLDER_CONFIRM_BYTES = 2L shl 30
+  const val FOLDER_CONFIRM_FILES = 2000
+  /** Never more than this many files in one folder download, never deeper than [FOLDER_MAX_DEPTH]. */
+  const val FOLDER_MAX_FILES = 100_000
+  const val FOLDER_MAX_DEPTH = 48
+
+  private val _folder = MutableStateFlow<FolderDownload?>(null)
+  val folder: StateFlow<FolderDownload?> = _folder.asStateFlow()
+  private var folderJob: Job? = null
+  @Volatile private var confirm: CompletableDeferred<Boolean>? = null
+  @Volatile private var folderCancelled = false
+
+  /**
+   * Downloads a whole PC folder (recursively, with the list stream) into the phone's
+   * Downloads/PC Remote/<folder name>/, keeping subfolders. Unreadable items are skipped and listed
+   * at the end. Waits for [confirmFolder] above 2 GB, 2000 files, or when the phone is short of space.
+   */
+  fun downloadPcFolder(context: Context, entry: com.pcremote.app.net.RemoteEntry) {
+    if (folderJob?.isActive == true) return
+    val app = context.applicationContext
+    folderCancelled = false
+    _folder.value = FolderDownload(entry.name, FolderDownload.Phase.SCANNING)
+    folderJob = bg.launch { runFolder(app, entry) }
+  }
+
+  fun confirmFolder(ok: Boolean) {
+    confirm?.complete(ok)
+  }
+
+  fun cancelFolder() {
+    folderCancelled = true
+    confirm?.complete(false)
+    folderJob?.cancel()
+  }
+
+  /** Hides a finished folder download card. */
+  fun dismissFolder() {
+    if (_folder.value?.active != true) _folder.value = null
+  }
+
+  /** The browser closed: drop a folder download that is still counting or waiting for an answer. */
+  fun browserClosed() {
+    val p = _folder.value?.phase
+    if (p == FolderDownload.Phase.SCANNING || p == FolderDownload.Phase.CONFIRM) cancelFolder()
+  }
+
+  private val badChars = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
+
+  /** One safe path segment for the phone's Downloads folder. */
+  private fun segment(name: String): String =
+    name.replace(badChars, "_").trim().trimEnd('.', ' ').ifBlank { "_" }.take(100)
+
+  private fun isNetworkError(e: Throwable) =
+    e is java.net.SocketException || e is java.net.SocketTimeoutException || e is java.io.EOFException ||
+      e is java.net.NoRouteToHostException || e is java.net.UnknownHostException
+
+  private fun freeSpace(context: Context): Long = runCatching {
+    @Suppress("DEPRECATION")
+    val dir = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      Environment.getExternalStorageDirectory()
+    } else {
+      context.getExternalFilesDir(null) ?: context.filesDir
+    }
+    android.os.StatFs(dir.path).availableBytes
+  }.getOrDefault(-1L)
+
+  private class Item(val entry: com.pcremote.app.net.RemoteEntry, val relDir: String)
+
+  private suspend fun runFolder(context: Context, root: com.pcremote.app.net.RemoteEntry) {
+    val rootDir = segment(root.name)
+    val items = ArrayList<Item>()
+    val skipped = ArrayList<String>()
+    var total = 0L
+    var cur = FolderDownload(root.name, FolderDownload.Phase.SCANNING)
+    fun show(f: FolderDownload) {
+      cur = f
+      _folder.value = f
+    }
+    fun mainState(text: String, p: Float) {
+      _state.value = TransferState.Receiving(text, p.coerceIn(0f, 1f))
+    }
+    try {
+      // 1. Count everything (breadth first, one list stream per folder).
+      val queue = ArrayDeque<Triple<String, String, Int>>()
+      queue.add(Triple(root.path, "", 0))
+      var lastShown = 0L
+      while (queue.isNotEmpty()) {
+        currentCoroutineContext().ensureActive()
+        val (path, rel, depth) = queue.removeFirst()
+        val list = try {
+          listWithRetry(context, path)
+        } catch (e: Streams.CantOpen) {
+          if (rel.isEmpty()) throw e
+          skipped.add("$rel/ (can't open folder)")
+          continue
+        }
+        for (e in list) {
+          val childRel = if (rel.isEmpty()) segment(e.name) else rel + "/" + segment(e.name)
+          if (e.dir) {
+            if (depth + 1 > FOLDER_MAX_DEPTH) skipped.add("$childRel/ (too deep)")
+            else queue.add(Triple(e.path, childRel, depth + 1))
+          } else {
+            items.add(Item(e, rel))
+            total += e.size.coerceAtLeast(0)
+          }
+        }
+        if (items.size > FOLDER_MAX_FILES) {
+          val msg = "More than ${FOLDER_MAX_FILES / 1000}k files: too many to download as one folder. Open it and download smaller folders."
+          show(cur.copy(phase = FolderDownload.Phase.FAILED, filesTotal = items.size, bytesTotal = total, message = msg))
+          _state.value = TransferState.Failed(msg)
+          return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastShown > 200) {
+          lastShown = now
+          show(cur.copy(filesTotal = items.size, bytesTotal = total, current = rel))
+          mainState("${root.name}: counting files (${items.size})", 0f)
+        }
+      }
+      if (items.isEmpty()) {
+        val msg = if (skipped.isEmpty()) "The folder is empty: nothing to download." else "Nothing in this folder could be read."
+        show(cur.copy(phase = FolderDownload.Phase.DONE, skipped = skipped.toList(), current = "", message = msg))
+        _state.value = TransferState.Idle
+        return
+      }
+
+      // 2. Ask when it's big or the phone is short of space.
+      val free = freeSpace(context)
+      val counted = cur.copy(filesTotal = items.size, bytesTotal = total, freeBytes = free, current = "", skipped = skipped.toList())
+      if (total > FOLDER_CONFIRM_BYTES || items.size > FOLDER_CONFIRM_FILES || !counted.enoughSpace) {
+        val d = CompletableDeferred<Boolean>()
+        confirm = d
+        show(counted.copy(phase = FolderDownload.Phase.CONFIRM))
+        _state.value = TransferState.Idle
+        val ok = try { d.await() } finally { confirm = null }
+        if (!ok || folderCancelled || !counted.enoughSpace) throw CancellationException("not confirmed")
+      } else {
+        cur = counted
+      }
+
+      // 3. Download one file at a time (holding the one-transfer lock).
+      lock.withLock {
+        var done = 0
+        var bytes = 0L
+        var netErrors = 0
+        var lastShown2 = 0L
+        val folderSkips = skipped.size
+        show(counted.copy(phase = FolderDownload.Phase.DOWNLOADING))
+        for (item in items) {
+          currentCoroutineContext().ensureActive()
+          val before = bytes
+          val dir = if (item.relDir.isEmpty()) rootDir else "$rootDir/${item.relDir}"
+          try {
+            saveDownload(context, segment(item.entry.name), dir) { out ->
+              Streams.download(context, item.entry.path, write = { chunk ->
+                if (folderCancelled) throw Streams.Stopped("cancelled")
+                out.write(chunk)
+                bytes += chunk.size
+                val now = System.currentTimeMillis()
+                if (now - lastShown2 > 200) {
+                  lastShown2 = now
+                  show(cur.copy(filesDone = done, bytesDone = bytes, current = item.entry.name))
+                  mainState("${root.name}: ${done + 1} of ${items.size}", if (total > 0) bytes.toFloat() / total else done.toFloat() / items.size)
+                }
+              }, readTimeoutMs = 30_000) {}
+            }
+            netErrors = 0
+          } catch (e: Streams.BrowsingOff) {
+            throw e
+          } catch (e: Streams.NotPaired) {
+            throw e
+          } catch (e: Exception) {
+            if (folderCancelled || e is CancellationException) throw CancellationException("cancelled")
+            val where = if (item.relDir.isEmpty()) item.entry.name else "${item.relDir}/${item.entry.name}"
+            if (isNetworkError(e) || e is java.net.ConnectException) {
+              netErrors++
+              skipped.add("$where (connection lost)")
+              if (netErrors >= 3) throw java.io.IOException("lost the connection to the PC")
+              delay(500)
+            } else {
+              skipped.add("$where (${if (e is Streams.CantOpen) "can't read" else e.message ?: "failed"})")
+            }
+          }
+          done++
+          bytes = before + item.entry.size.coerceAtLeast(0) // skipped files count too, so the bar ends full
+          show(cur.copy(filesDone = done, bytesDone = bytes, current = item.entry.name, skipped = skipped.toList()))
+        }
+        val saved = done - (skipped.size - folderSkips)
+        val where = "Downloads/PC Remote/$rootDir"
+        val msg = buildString {
+          append(if (saved == 1) "Saved 1 file in $where" else "Saved $saved files in $where")
+          if (skipped.isNotEmpty()) append(". ${skipped.size} skipped.")
+        }
+        show(cur.copy(phase = FolderDownload.Phase.DONE, filesDone = done, bytesDone = bytes, current = "", skipped = skipped.toList(), message = msg))
+        _state.value = TransferState.Done(msg)
+      }
+    } catch (e: CancellationException) {
+      val msg = if (cur.phase == FolderDownload.Phase.DOWNLOADING) {
+        "Cancelled. Files already saved stay in Downloads/PC Remote/$rootDir."
+      } else {
+        "Cancelled."
+      }
+      show(cur.copy(phase = FolderDownload.Phase.CANCELLED, current = "", skipped = skipped.toList(), message = msg))
+      if (_state.value is TransferState.Receiving) _state.value = TransferState.Idle
+      throw e
+    } catch (e: Exception) {
+      val msg = when (e) {
+        is Streams.BrowsingOff -> "File browsing is turned off on the PC (tray menu)."
+        is Streams.CantOpen -> "Can't open ${root.name} on the PC."
+        else -> failText(e, root.name)
+      }
+      show(cur.copy(phase = FolderDownload.Phase.FAILED, current = "", skipped = skipped.toList(), message = msg))
+      _state.value = TransferState.Failed(msg)
+    }
+  }
+
+  /** Lists a folder, trying once more after a network hiccup. */
+  private suspend fun listWithRetry(context: Context, path: String): List<com.pcremote.app.net.RemoteEntry> = try {
+    Streams.list(context, path)
+  } catch (e: Exception) {
+    if (!isNetworkError(e)) throw e
+    delay(700)
+    Streams.list(context, path)
   }
 
   // v1.4 A

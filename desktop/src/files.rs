@@ -200,3 +200,176 @@ pub fn list(path: &str) -> Vec<u8> {
     }
     out
 }
+
+/// Largest single READ request (the phone's media player asks for small ranges anyway).
+const MAX_READ: usize = 1 << 20;
+
+/// v1.4.2, stream kind 14 READ: random access to one file, so the phone can play videos and
+/// show pictures without downloading them. Reply [1] can't open, or [0, size u64, modified u64];
+/// then per request [offset u64, len u32] one frame with up to `len` bytes (empty = past the end).
+pub fn serve_read(mut s: Secure, path: &str) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let p = Path::new(path);
+    let opened = std::fs::metadata(p).ok().filter(|m| m.is_file()).and_then(|m| File::open(p).ok().map(|f| (m, f)));
+    let Some((meta, mut f)) = opened else { return s.send(&[1]) };
+    let modified = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    let mut head = vec![0u8];
+    head.extend_from_slice(&meta.len().to_le_bytes());
+    head.extend_from_slice(&modified.to_le_bytes());
+    s.send(&head)?;
+    let mut buf = Vec::new();
+    loop {
+        let req = match s.recv() {
+            Ok(r) => r,
+            Err(_) => return Ok(()), // the phone closed it
+        };
+        if req.len() < 12 {
+            return Ok(());
+        }
+        let offset = u64::from_le_bytes(req[0..8].try_into().unwrap());
+        let len = (u32::from_le_bytes(req[8..12].try_into().unwrap()) as usize).clamp(1, MAX_READ);
+        buf.resize(len, 0);
+        let mut got = 0;
+        if f.seek(SeekFrom::Start(offset)).is_ok() {
+            while got < len {
+                match f.read(&mut buf[got..]) {
+                    Ok(0) => break,
+                    Ok(n) => got += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        s.send(&buf[..got])?;
+    }
+}
+
+/// v1.4.2, stream kind 15 THUMB: per request [size u16, path] -> [0] + PNG, or [1] none.
+/// Uses Windows' own thumbnails (pictures, videos, PDFs, anything Explorer can preview).
+pub fn serve_thumbs(mut s: Secure) -> std::io::Result<()> {
+    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let r = (|| loop {
+        let req = match s.recv() {
+            Ok(r) => r,
+            Err(_) => return Ok(()),
+        };
+        if req.len() < 3 {
+            return Ok(());
+        }
+        let size = u16::from_le_bytes([req[0], req[1]]).clamp(16, 512) as i32;
+        let path = String::from_utf8_lossy(&req[2..]).to_string();
+        match thumbnail_png(&path, size) {
+            Some(png) => {
+                let mut out = Vec::with_capacity(1 + png.len());
+                out.push(0);
+                out.extend_from_slice(&png);
+                s.send(&out)?
+            }
+            None => s.send(&[1])?,
+        }
+    })();
+    if com {
+        unsafe { CoUninitialize() };
+    }
+    r
+}
+
+/// Windows' thumbnail of `path` (no generic file icons), at most `size` px, as PNG.
+pub fn thumbnail_png(path: &str, size: i32) -> Option<Vec<u8>> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::SIZE;
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_THUMBNAILONLY};
+    use windows_sys::Win32::Graphics::Gdi::*;
+    if !Path::new(path).is_file() {
+        return None;
+    }
+    unsafe {
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
+        let hbmp = factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_THUMBNAILONLY).ok()?;
+        let hbmp = hbmp.0 as HBITMAP;
+        let mut bm: BITMAP = std::mem::zeroed();
+        let ok = GetObjectW(hbmp as HGDIOBJ, std::mem::size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) != 0;
+        let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
+        if !ok || w <= 0 || h <= 0 || w > 2048 || h > 2048 {
+            DeleteObject(hbmp as HGDIOBJ);
+            return None;
+        }
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        bi.bmiHeader.biWidth = w;
+        bi.bmiHeader.biHeight = -h; // top-down
+        bi.bmiHeader.biPlanes = 1;
+        bi.bmiHeader.biBitCount = 32;
+        bi.bmiHeader.biCompression = BI_RGB;
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let dc = GetDC(std::ptr::null_mut());
+        let rows = GetDIBits(dc, hbmp, 0, h as u32, px.as_mut_ptr() as *mut _, &mut bi, DIB_RGB_COLORS);
+        ReleaseDC(std::ptr::null_mut(), dc);
+        DeleteObject(hbmp as HGDIOBJ);
+        if rows == 0 {
+            return None;
+        }
+        Some(bgra_to_png(&mut px, w as u32, h as u32))
+    }
+}
+
+/// Premultiplied BGRA (alpha all 0 = opaque bitmap) -> straight RGBA PNG.
+fn bgra_to_png(px: &mut [u8], w: u32, h: u32) -> Vec<u8> {
+    let opaque = px.chunks_exact(4).all(|p| p[3] == 0);
+    for p in px.chunks_exact_mut(4) {
+        p.swap(0, 2);
+        if opaque {
+            p[3] = 255;
+        } else if p[3] > 0 && p[3] < 255 {
+            let a = p[3] as u32;
+            for c in &mut p[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        if let Ok(mut wr) = enc.write_header() {
+            let _ = wr.write_image_data(px);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn png_conversion() {
+        // One opaque-style pixel (alpha 0 everywhere = opaque bitmap) and its PNG decodes.
+        let mut px = vec![10, 20, 30, 0, 40, 50, 60, 0];
+        let png = super::bgra_to_png(&mut px, 2, 1);
+        assert_eq!(&png[1..4], b"PNG");
+        assert_eq!(px, vec![30, 20, 10, 255, 60, 50, 40, 255]);
+        // Half-transparent premultiplied pixel is un-premultiplied.
+        let mut px = vec![50, 50, 50, 128, 0, 0, 0, 255];
+        super::bgra_to_png(&mut px, 2, 1);
+        assert_eq!(px[0], 100);
+        assert_eq!(px[3], 128);
+    }
+
+    #[test]
+    fn real_picture_has_a_thumbnail() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+        let img = r"C:\Windows\Web\Wallpaper\Windows\img0.jpg";
+        if !std::path::Path::new(img).is_file() {
+            return; // not every Windows has it
+        }
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let png = super::thumbnail_png(img, 128).expect("thumbnail");
+        assert_eq!(&png[1..4], b"PNG");
+    }
+
+    #[test]
+    fn missing_file_has_no_thumbnail() {
+        assert!(super::thumbnail_png(r"C:\definitely\not\here.jpg", 128).is_none());
+    }
+}

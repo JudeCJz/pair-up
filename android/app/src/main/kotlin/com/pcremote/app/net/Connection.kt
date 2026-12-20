@@ -81,6 +81,10 @@ object Proto {
   const val STREAM_PHOTO = 10
   const val STREAM_TASKS = 11
   const val STREAM_PROJECT = 12
+  /** v1.4.2: draw over the PC screen (see PROTOCOL.md, stream kind 13). */
+  const val STREAM_DRAW = 13
+  const val STREAM_READ = 14
+  const val STREAM_THUMB = 15
 
   fun open(type: Int, extra: Int = 0): ByteBuffer =
     ByteBuffer.allocate(4 + extra).order(ByteOrder.LITTLE_ENDIAN).apply {

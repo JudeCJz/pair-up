@@ -20,11 +20,12 @@ testing themselves, the agent builds and publishes.
 
 ## Current state (after v1.4.1)
 
-- **Published:** v1.4.1 (2026-12-20), tag `v1.4.1`, assets `PCRemote.apk` then `PCRemote.exe`.
+- **Published:** v1.4.2 (2026-12-20), tag `v1.4.2`, assets `PCRemote.apk` then `PCRemote.exe`.
+  v1.4.2 (see "Changes in 1.4.2" below) came straight after 1.4.1 the same day.
   v1.4.0 (2026-12-20, commit fbce38d), v1.3.1, v1.3.0 (the v2 security release) before it.
   `release/` holds the same two files and is tracked in git.
-- **Version numbers:** `android/app/build.gradle.kts` `versionCode = 141`, `versionName = "1.4.1"`;
-  `desktop/Cargo.toml` `version = "1.4.1"`. Bump both every release.
+- **Version numbers:** `android/app/build.gradle.kts` `versionCode = 142`, `versionName = "1.4.2"`;
+  `desktop/Cargo.toml` `version = "1.4.2"`. Bump both every release.
 - **v2 security:** pairing is P-256 ECDH, everything afterwards is AES-256-GCM. 1.3.x and 1.4.x
   phones and PCs talk to each other; 1.2.1 and older cannot.
 - **Tests:** 35 Rust unit tests in the desktop crate (`cd desktop; cargo test --release`), all pass
@@ -33,9 +34,9 @@ testing themselves, the agent builds and publishes.
 
 ## Features (1.4.1)
 
-- Tabs: **Touchpad** (air mouse, power row), **Keyboard**, **Screen** (live H.264; mouse mode moves
-  the cursor relative to the finger, never jumps to it; Touch mode is absolute multi-touch; glowing
-  red HD badge at Sharp), **More**.
+- Tabs: **Touchpad** (air mouse, power row), **Keyboard** (full PC QWERTY + Fn layer, 1.4.2),
+  **Screen** (live H.264; mouse mode moves the cursor relative to the finger, never jumps to it; Touch
+  mode is absolute multi-touch; floating dock + Draw mode, 1.4.2), **More**.
 - More: Files (send / receive / browse the PC, one card), Screenshot, widgets, Gamepad, Slides (moved
   from the removed Controls tab; volume keys turn slides only while the Slides page is open), Phone as
   speaker (boost 100-400 %, software gain + limiter in `SpeakerService.Booster`), Clipboard, Macros,
@@ -57,7 +58,36 @@ testing themselves, the agent builds and publishes.
   Windows user paired; no pairing/files/camera/screen there; caps bit 128 tells the phone), and it
   starts the user's PC Remote right at sign-in (`--autostart`). Users of 1.4.0 must click
   "Update lock screen control…" once so the service copy and its firewall rule are refreshed.
+  **1.4.2:** the tray app always runs as administrator: the service starts the Program Files copy with
+  the user's linked token (no UAC prompt); a normal-rights start asks it over the pipe (`'L'`) and
+  exits. The Run key keeps pointing at the user's copy (never at Program Files). `install.ps1` also
+  refreshes the service copy when the service exists.
   Details in `PROTOCOL.md` and the top of `desktop/src/unlock.rs`.
+
+## Changes in 1.4.2
+
+- **Keyboard tab** (`KeyboardScreen.kt`): the "Type here" field is gone; a full PC QWERTY keyboard (15
+  units per row) with an Fn layer (Esc, F1-F12, PrtSc/ScrLk/Pause/Menu, Ins/Home/PgUp/Del/End/PgDn,
+  media and volume keys). Press = key down, release = key up, auto-repeat 450 ms then 55 ms. Modifiers:
+  tap = next key, double-tap = held. Caps state is the phone's guess. The 27 shortcuts sit above
+  (portrait) or beside (landscape) the keyboard.
+- **Screen view**: the toolbar is a draggable dot (`ui/screens/screenview/Dock.kt`, position in prefs
+  `screen_view_dock`) that snaps to the left/right edge and expands into a vertical column. **Draw mode**
+  draws over the PC screen through stream kind 13 (`net/DrawClient.kt` -> `desktop/src/draw.rs`, a
+  click-through layered window); the phone keeps its own copy of the strokes until Undo/Clear. The HD
+  badge was removed.
+- **Sharp/Smooth switch fixed** (`desktop/src/screen.rs`): Windows allows one desktop duplication per
+  monitor per process; the old session now stops within a frame of the phone closing the stream and
+  `Capture::new_waiting` retries for up to 2 s. Phone side: one session object per start, no shared flags.
+- **Macro icons**: any emoji or 1-2 characters per macro (`MacroIcon.clean`, optional `"icon"` JSON key),
+  shown in the app and on the PC actions widget (a TextView in `widget_slot.xml`, no bitmaps).
+- **PC files**: tap a file to view or play it without downloading (stream kind 14 READ + a loopback HTTP
+  server with Range support for VideoView), thumbnails via Windows' own thumbnails (kind 15 THUMB),
+  long-press to download a file or a whole folder.
+- **Unlock** waits 1.2 s after the first Enter (0.7 s lost characters) and types the secret in one batch.
+- **Always administrator** with lock screen control set up (see PROTOCOL.md).
+- **New launcher icon**: dot-matrix monitor with a red pointer dot (`docs/make_icon.py` writes the vectors
+  and `docs/icon.png`), with a monochrome layer for themed icons.
 
 ## Build
 
@@ -109,6 +139,6 @@ APK uploaded first).
 1. **On-device testing** was not done by the agent (no phone or emulator attached). Most worth a check
    on the phone: gamepad piece dragging and the default layout on 16:9 / tablet screens, Screen view
    relative mouse, speaker boost loudness, and lock / sign-in screen control after a restart.
-2. In Screen view Touch mode, touching the toolbar also sends a touch to the PC (as in 1.4.0).
-3. **No automated phone-side tests** in the repo.
+2. **No automated phone-side tests** in the repo.
+3. The Keyboard tab's Caps Lock dot can't read the PC's real Caps Lock state.
 4. `docs/` only has the icon generator (`make_icon.py`) and `icon.png`.

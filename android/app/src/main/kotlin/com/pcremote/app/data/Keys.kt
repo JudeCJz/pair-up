@@ -42,6 +42,13 @@ object Vk {
   const val PERIOD = 0xBE
   const val SLASH = 0xBF
   const val BACKTICK = 0xC0
+  const val SEMICOLON = 0xBA
+  const val COMMA = 0xBC
+  const val LBRACKET = 0xDB
+  const val BACKSLASH = 0xDC
+  const val RBRACKET = 0xDD
+  const val QUOTE = 0xDE
+  const val SCROLL = 0x91
 
   fun letter(c: Char) = c.uppercaseChar().code // 'A'..'Z' and '0'..'9' share their ASCII code
   fun f(n: Int) = F1 + n - 1
@@ -67,7 +74,7 @@ object Vk {
     WIN -> "Win"; PAUSE -> "Pause"; CAPS -> "Caps Lock"; ESC -> "Esc"; SPACE -> "Space"
     PGUP -> "Page Up"; PGDN -> "Page Down"; END -> "End"; HOME -> "Home"
     LEFT -> "←"; UP -> "↑"; RIGHT -> "→"; DOWN -> "↓"
-    PRTSC -> "Print Screen"; INSERT -> "Insert"; DELETE -> "Delete"; MENU -> "Menu"
+    PRTSC -> "Print Screen"; SCROLL -> "Scroll Lock"; INSERT -> "Insert"; DELETE -> "Delete"; MENU -> "Menu"
     0xBA -> ";"; PLUS -> "="; 0xBC -> ","; MINUS -> "-"; PERIOD -> "."; SLASH -> "/"; BACKTICK -> "`"
     0xDB -> "["; 0xDC -> "\\"; 0xDD -> "]"; 0xDE -> "'"
     PLAY_PAUSE -> "Play/Pause"; NEXT_TRACK -> "Next track"; PREV_TRACK -> "Previous track"; STOP -> "Stop"
