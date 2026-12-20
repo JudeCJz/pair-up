@@ -344,7 +344,6 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Un
           modifier = Modifier.weight(1f),
         )
       }
-      Note("Tap the icon to pick from ${MacroIcon.entries.size} icons (${MacroIcon.label(m.icon)}).")
 
       SectionTitle("Steps")
       if (m.steps.isEmpty()) Note("No steps yet. Add one below; they run from top to bottom.")
@@ -556,28 +555,20 @@ private fun StepRow(index: Int, step: MacroStep, count: Int, onClick: () -> Unit
 
 @Composable
 private fun TextStepDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-  val endsWithEnter = initial.endsWith("\n")
-  var text by remember { mutableStateOf(if (endsWithEnter) initial.dropLast(1) else initial) }
-  var enter by remember { mutableStateOf(endsWithEnter) }
+  var text by remember { mutableStateOf(initial) }
   AlertDialog(
     onDismissRequest = {},
     title = { Text("Type text") },
     text = {
-      Column {
-        OutlinedTextField(
-          value = text,
-          onValueChange = { text = it.take(2000) },
-          label = { Text("Text to type on the PC") },
-          minLines = 2,
-          modifier = Modifier.fillMaxWidth(),
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { enter = !enter }) {
-          Checkbox(checked = enter, onCheckedChange = { enter = it })
-          Text("Press Enter afterwards")
-        }
-      }
+      OutlinedTextField(
+        value = text,
+        onValueChange = { text = it.take(2000) },
+        label = { Text("Text to type on the PC") },
+        minLines = 2,
+        modifier = Modifier.fillMaxWidth(),
+      )
     },
-    confirmButton = { Button(onClick = { onSave(text + if (enter) "\n" else "") }, enabled = text.isNotEmpty() || enter) { Text("Save") } },
+    confirmButton = { Button(onClick = { onSave(text) }, enabled = text.isNotEmpty()) { Text("Save") } },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
   )
 }
