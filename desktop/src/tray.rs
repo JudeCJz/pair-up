@@ -769,8 +769,9 @@ fn show_menu(hwnd: HWND) {
     let lock_outdated = lock_installed && !crate::unlock::copy_is_current();
     unsafe {
         let m = CreatePopupMenu();
-        let add = |flags: u32, id: usize, text: &str| {
-            AppendMenuW(m, flags, id, w(text).as_ptr());
+        let sub = CreatePopupMenu();
+        let add = |menu: HMENU, flags: u32, id: usize, text: &str| {
+            AppendMenuW(menu, flags, id, w(text).as_ptr());
         };
         let status = if error {
             "Not working".to_string()
@@ -779,46 +780,47 @@ fn show_menu(hwnd: HWND) {
         } else {
             format!("Connected: {}", connected.join(", "))
         };
-        add(MF_STRING | MF_GRAYED, ID_STATUS, &status);
-        add(MF_SEPARATOR, 0, "");
+        add(m, MF_STRING | MF_GRAYED, ID_STATUS, &status);
+        add(m, MF_SEPARATOR, 0, "");
         if error {
-            add(MF_STRING, ID_PAIR, "Show problem details…");
+            add(m, MF_STRING, ID_PAIR, "Show problem details…");
         } else {
-            add(MF_STRING, ID_QR, "Pair with QR code…");
-            add(MF_STRING, ID_PAIR, &format!("Pair with PIN…   ({pin})"));
+            add(m, MF_STRING, ID_QR, "Pair with QR code…");
+            add(m, MF_STRING, ID_PAIR, &format!("Pair with PIN…   ({pin})"));
         }
-        if gamepad_ok {
-            add(MF_STRING | MF_GRAYED, ID_GAMEPAD, "Gamepad: ready");
-        } else {
-            add(MF_STRING, ID_GAMEPAD, "Gamepad: install driver (ViGEmBus)…");
-        }
-        add(MF_SEPARATOR, 0, "");
-        add(MF_STRING, ID_SEND_FILE, "Send a file to the phone…");
-        add(MF_STRING, ID_OPEN_RECEIVED, "Open files received from the phone");
-        add(MF_SEPARATOR, 0, "");
-        add(MF_STRING, ID_FIREWALL, "Fix firewall…");
-        if is_admin() {
-            add(MF_STRING | MF_GRAYED, ID_ADMIN, "Running as administrator");
-        } else {
-            add(MF_STRING, ID_ADMIN, "Restart as administrator (to control admin windows)");
-        }
+        add(m, MF_SEPARATOR, 0, "");
+        add(m, MF_STRING, ID_SEND_FILE, "Send a file to phone…");
+        add(m, MF_STRING, ID_OPEN_RECEIVED, "Open received files");
+        add(m, MF_SEPARATOR, 0, "");
+
+        // Settings submenu: permissions, pairing management, and one-time setup.
+        add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
+        add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, POWER_LABEL);
+        add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow phones to browse and download files");
+        add(sub, MF_STRING | if camera { MF_CHECKED } else { 0 }, ID_CAMERA, "Allow phones to take camera photos");
+        add(sub, MF_SEPARATOR, 0, "");
+        add(sub, MF_STRING, ID_NEW_PIN, "Change PIN");
+        add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget all paired phones…");
+        add(sub, MF_SEPARATOR, 0, "");
         if !lock_installed {
-            add(MF_STRING, ID_LOCKSCREEN, "Set up lock screen control…");
+            add(sub, MF_STRING, ID_LOCKSCREEN, "Set up lock screen control…");
         } else {
             if lock_outdated {
-                add(MF_STRING, ID_LOCKSCREEN, "Update lock screen control…");
+                add(sub, MF_STRING, ID_LOCKSCREEN, "Update lock screen control…");
             }
-            add(MF_STRING, ID_LOCKSCREEN_REMOVE, "Remove lock screen control…");
+            add(sub, MF_STRING, ID_LOCKSCREEN_REMOVE, "Remove lock screen control…");
         }
-        add(MF_SEPARATOR, 0, "");
-        add(MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
-        add(MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, POWER_LABEL);
-        add(MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow phones to browse and download files");
-        add(MF_STRING | if camera { MF_CHECKED } else { 0 }, ID_CAMERA, "Allow phones to take camera photos");
-        add(MF_STRING, ID_NEW_PIN, "Change PIN");
-        add(MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget all paired phones…");
-        add(MF_SEPARATOR, 0, "");
-        add(MF_STRING, ID_QUIT, "Quit PC Remote");
+        if !gamepad_ok {
+            add(sub, MF_STRING, ID_GAMEPAD, "Install gamepad driver (ViGEmBus)…");
+        }
+        if !is_admin() {
+            add(sub, MF_STRING, ID_ADMIN, "Restart as administrator…");
+        }
+        add(sub, MF_STRING, ID_FIREWALL, "Fix firewall…");
+        AppendMenuW(m, MF_POPUP, sub as usize, w("Settings").as_ptr());
+
+        add(m, MF_SEPARATOR, 0, "");
+        add(m, MF_STRING, ID_QUIT, "Quit PC Remote");
         SetMenuDefaultItem(m, ID_QR as u32, 0);
 
         let mut pt = POINT { x: 0, y: 0 };

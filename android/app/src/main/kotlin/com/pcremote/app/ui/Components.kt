@@ -111,10 +111,14 @@ fun HoldButton(
   val scope = rememberCoroutineScope()
   Box(
     modifier
+      .then(
+        when {
+          !enabled -> Modifier.background(color, shape).border(1.dp, Jn.Border, shape)
+          pressed -> Modifier.neuPressed(Ui.KeyRadius, pressedColor)
+          else -> Modifier.neuRaised(Ui.KeyRadius, elevation = 4.dp, color = color)
+        },
+      )
       .clip(shape)
-      .background(if (pressed) pressedColor else color)
-      // JNToolz hairline: every card and key has a 1dp #222222 edge on the black background.
-      .border(1.dp, if (pressed) Color.Transparent else MaterialTheme.colorScheme.outlineVariant, shape)
       .clearAndSetSemantics {
         role = Role.Button
         contentDescription = description

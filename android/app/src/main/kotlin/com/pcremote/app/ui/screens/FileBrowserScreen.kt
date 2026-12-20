@@ -2,6 +2,8 @@
 
 package com.pcremote.app.ui.screens
 
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -24,6 +26,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,7 +36,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +58,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -70,6 +79,7 @@ import com.pcremote.app.net.RemoteEntry
 import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Ui
+import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.screens.files.FileKind
 import com.pcremote.app.ui.screens.files.FileKinds
 import com.pcremote.app.ui.screens.files.FileViewerDialog
@@ -81,6 +91,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -90,6 +101,7 @@ import kotlinx.coroutines.withContext
 @Composable
 fun FileBrowserScreen(onBack: () -> Unit) {
   val context = LocalContext.current
+  val scope = rememberCoroutineScope()
   var stack by rememberSaveable { mutableStateOf(listOf("")) }
   val currentPath = stack.last()
   val isStart = currentPath.isEmpty()
@@ -101,6 +113,8 @@ fun FileBrowserScreen(onBack: () -> Unit) {
   var retryKey by remember { mutableIntStateOf(0) }
   var viewing by remember { mutableStateOf<RemoteEntry?>(null) }
   var menuFor by remember { mutableStateOf<RemoteEntry?>(null) }
+  val browserPrefs = remember { context.getSharedPreferences("file_browser", Context.MODE_PRIVATE) }
+  var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", false)) }
 
   val transferState by Transfers.state.collectAsState()
   val folderState by Transfers.folder.collectAsState()
@@ -115,6 +129,7 @@ fun FileBrowserScreen(onBack: () -> Unit) {
   }
   LaunchedEffect(Unit) { withContext(Dispatchers.IO) { FileKinds.sweepCache(context) } }
   val thumbPx = with(LocalDensity.current) { 48.dp.roundToPx() }.coerceIn(96, 256)
+  val gridThumbPx = with(LocalDensity.current) { 140.dp.roundToPx() }.coerceIn(160, 256)
 
   fun goBack() {
     if (stack.size > 1) stack = stack.dropLast(1) else onBack()
@@ -196,6 +211,16 @@ fun FileBrowserScreen(onBack: () -> Unit) {
             )
           }
         }
+        IconButton(onClick = {
+          gridView = !gridView
+          browserPrefs.edit().putBoolean("grid_view", gridView).apply()
+        }) {
+          Icon(
+            imageVector = if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+            contentDescription = if (gridView) "List view" else "Grid view",
+            tint = Jn.White,
+          )
+        }
       }
 
       Box(
@@ -244,25 +269,47 @@ fun FileBrowserScreen(onBack: () -> Unit) {
             )
           }
           else -> {
-            LazyColumn(
-              modifier = Modifier.fillMaxSize(),
-              contentPadding = PaddingValues(
-                start = Ui.ScreenPadding,
-                top = Ui.ScreenPadding,
-                end = Ui.ScreenPadding,
-                bottom = 160.dp,
-              ),
-              verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-              items(entries, key = { "${it.dir}:${it.path}" }) { entry ->
-                EntryRow(
-                  entry = entry,
-                  isStart = isStart,
-                  thumbs = thumbs,
-                  thumbPx = thumbPx,
-                  onClick = { open(entry) },
-                  onLongClick = { menuFor = entry },
-                )
+            val contentPad = PaddingValues(
+              start = Ui.ScreenPadding,
+              top = Ui.ScreenPadding,
+              end = Ui.ScreenPadding,
+              bottom = 160.dp,
+            )
+            if (gridView) {
+              LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = contentPad,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                items(entries, key = { "${it.dir}:${it.path}:${it.name}" }) { entry ->
+                  EntryGridCard(
+                    entry = entry,
+                    isStart = isStart,
+                    thumbs = thumbs,
+                    thumbPx = gridThumbPx,
+                    onClick = { open(entry) },
+                    onLongClick = { menuFor = entry },
+                  )
+                }
+              }
+            } else {
+              LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = contentPad,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                items(entries, key = { "${it.dir}:${it.path}:${it.name}" }) { entry ->
+                  EntryRow(
+                    entry = entry,
+                    isStart = isStart,
+                    thumbs = thumbs,
+                    thumbPx = thumbPx,
+                    onClick = { open(entry) },
+                    onLongClick = { menuFor = entry },
+                  )
+                }
               }
             }
           }
@@ -307,6 +354,25 @@ fun FileBrowserScreen(onBack: () -> Unit) {
         menuFor = null
         if (entry.dir) Transfers.downloadPcFolder(context, entry) else Transfers.downloadPcFileInBackground(context, entry)
       },
+      onOpenInExplorer = {
+        menuFor = null
+        scope.launch {
+          val msg = try {
+            withContext(Dispatchers.IO) { Streams.openInExplorer(context, entry.path) }
+            "Opened in Explorer"
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            when (e) {
+              is Streams.BrowsingOff -> "File browsing is turned off on the PC"
+              is Streams.CantOpen -> "Can't open that path on the PC"
+              is java.io.EOFException -> "Update PC Remote on the PC to open in Explorer"
+              else -> "Couldn't reach the PC"
+            }
+          }
+          Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+      },
     )
   }
 
@@ -330,9 +396,8 @@ private fun EntryRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
+      .neuRaised(Ui.KeyRadius, elevation = 4.dp)
       .clip(shape)
-      .background(Jn.Card)
-      .border(1.dp, Jn.Border, shape)
       .combinedClickable(
         onClick = onClick,
         onLongClick = {
@@ -381,9 +446,83 @@ private fun EntryRow(
   }
 }
 
-/** Long-press sheet: Open (files) and Download (files and whole folders). */
 @Composable
-private fun EntryMenu(entry: RemoteEntry, onDismiss: () -> Unit, onOpen: () -> Unit, onDownload: () -> Unit) {
+private fun EntryGridCard(
+  entry: RemoteEntry,
+  isStart: Boolean,
+  thumbs: ThumbLoader,
+  thumbPx: Int,
+  onClick: () -> Unit,
+  onLongClick: () -> Unit,
+) {
+  val shape = RoundedCornerShape(Ui.KeyRadius)
+  val haptic = LocalHapticFeedback.current
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .neuRaised(Ui.KeyRadius, elevation = 4.dp)
+      .clip(shape)
+      .combinedClickable(
+        onClick = onClick,
+        onLongClick = {
+          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          onLongClick()
+        },
+        onLongClickLabel = "Download or open",
+      )
+      .padding(10.dp),
+  ) {
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(104.dp)
+        .clip(RoundedCornerShape(8.dp))
+        .background(Jn.Black),
+      contentAlignment = Alignment.Center,
+    ) {
+      val thumb = if (entry.dir || isStart) null else rememberThumb(thumbs, entry, thumbPx)
+      if (thumb != null) {
+        Image(
+          bitmap = thumb,
+          contentDescription = null,
+          contentScale = ContentScale.Crop,
+          modifier = Modifier.fillMaxSize(),
+        )
+      } else {
+        Icon(FileKinds.icon(entry, isStart), contentDescription = null, tint = Jn.White, modifier = Modifier.size(32.dp))
+      }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(
+      text = entry.name,
+      style = MaterialTheme.typography.bodyMedium,
+      color = Jn.White,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+    )
+    if (!entry.dir) {
+      Spacer(Modifier.height(2.dp))
+      Text(
+        text = buildFileMeta(entry.size, entry.modified),
+        style = MaterialTheme.typography.labelSmall,
+        color = Jn.Muted,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
+
+/** Long-press sheet: Open (files), Open in Explorer, and Download (files and whole folders). */
+@Composable
+private fun EntryMenu(
+  entry: RemoteEntry,
+  onDismiss: () -> Unit,
+  onOpen: () -> Unit,
+  onDownload: () -> Unit,
+  onOpenInExplorer: () -> Unit,
+) {
   ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Jn.Card, contentColor = Jn.White) {
     Column(
       Modifier
@@ -419,6 +558,12 @@ private fun EntryMenu(entry: RemoteEntry, onDismiss: () -> Unit, onOpen: () -> U
         if (entry.dir) "Download folder" else "Download",
         if (entry.dir) "Everything inside, to Downloads/PC Remote/${entry.name}" else "To Downloads/PC Remote",
         onDownload,
+      )
+      MenuItem(
+        Icons.Filled.FolderOpen,
+        "Open in Explorer",
+        if (entry.dir) "Open this folder on the PC" else "Select this file in Explorer on the PC",
+        onOpenInExplorer,
       )
     }
   }

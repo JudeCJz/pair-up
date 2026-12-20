@@ -19,27 +19,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -62,16 +59,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -87,7 +79,10 @@ import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.SectionTitle
 import com.pcremote.app.ui.Ui
+import com.pcremote.app.ui.neuPressed
+import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.widget.ActionsWidget
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -101,7 +96,31 @@ object MoreNav {
   var macros by mutableStateOf(false)
 }
 
-/** Macros: list, create, rename, delete, edit steps and run. Saved as soon as anything changes. */
+private data class MacroTemplate(val name: String, val icon: String, val steps: List<MacroStep>)
+
+private val STARTER_TEMPLATES = listOf(
+  MacroTemplate(
+    name = "Task Manager",
+    icon = "terminal",
+    steps = listOf(MacroStep.Combo(listOf(Vk.CTRL, Vk.SHIFT, Vk.ESC))),
+  ),
+  MacroTemplate(
+    name = "Lock & Mute",
+    icon = "lock",
+    steps = listOf(
+      MacroStep.Key(Vk.VOL_MUTE),
+      MacroStep.Wait(150),
+      MacroStep.Combo(listOf(Vk.WIN, Vk.letter('L'))),
+    ),
+  ),
+  MacroTemplate(
+    name = "New Browser Tab",
+    icon = "globe",
+    steps = listOf(MacroStep.Combo(listOf(Vk.CTRL, Vk.letter('T')))),
+  ),
+)
+
+/** Macros: list, create, duplicate, rename, delete, edit steps and run. Saved as soon as anything changes. */
 @Composable
 fun MacrosScreen(onBack: () -> Unit) {
   val context = LocalContext.current
@@ -111,34 +130,79 @@ fun MacrosScreen(onBack: () -> Unit) {
 
   if (current != null) {
     BackHandler { editing = null }
-    MacroEditor(current, onBack = { editing = null })
+    MacroEditor(
+      m = current,
+      onBack = { editing = null },
+      onSelectId = { editing = it },
+    )
     return
   }
   BackHandler(onBack = onBack)
-  Column(Modifier.fillMaxSize()) {
+  Column(Modifier.fillMaxSize().background(Jn.Black)) {
     Header("Macros", onBack, "Back to More") {
       IconButton(onClick = {
         val m = Macros.newMacro(context)
         Macros.save(context, m)
         editing = m.id
-      }) { Icon(Icons.Filled.Add, "New macro") }
+      }) { Icon(Icons.Filled.Add, "New macro", tint = Jn.White) }
     }
     LazyColumn(
       contentPadding = PaddingValues(start = Ui.ScreenPadding, end = Ui.ScreenPadding, bottom = Ui.ScreenPadding),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      if (macros.isEmpty()) item {
-        Column {
-          Note("A macro does several things on the PC in a row: type text, press keys and shortcuts, and wait in between. Run it here or from a widget.")
-          Gap(12)
-          Button(onClick = {
-            val m = Macros.newMacro(context)
-            Macros.save(context, m)
-            editing = m.id
-          }) { Text("New macro") }
+      if (macros.isEmpty()) {
+        item {
+          Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Note("A macro runs a sequence of keys, shortcuts, text and waits on your PC. Run it here or add it to a home-screen widget.")
+            Button(
+              onClick = {
+                val m = Macros.newMacro(context)
+                Macros.save(context, m)
+                editing = m.id
+              },
+              modifier = Modifier.fillMaxWidth().height(48.dp),
+            ) {
+              Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("New macro")
+            }
+            SectionTitle("Starter macros")
+            STARTER_TEMPLATES.forEach { tpl ->
+              val shape = RoundedCornerShape(Ui.KeyRadius)
+              Row(
+                Modifier
+                  .fillMaxWidth()
+                  .clip(shape)
+                  .background(Jn.Card)
+                  .border(1.dp, Jn.Border, shape)
+                  .clickable {
+                    val m = Macro(UUID.randomUUID().toString(), tpl.name, tpl.steps, tpl.icon)
+                    Macros.save(context, m)
+                    editing = m.id
+                  }
+                  .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                MacroIconTile(tpl.icon, 40.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                  Text(tpl.name, style = MaterialTheme.typography.titleSmall, color = Jn.White)
+                  Text(
+                    tpl.steps.joinToString(" · ") { it.describe() },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Jn.Muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+                Icon(Icons.Filled.Add, "Add ${tpl.name}", tint = Jn.Red)
+              }
+            }
+          }
         }
+      } else {
+        items(macros, key = { it.id }) { m -> MacroCard(m, onEdit = { editing = m.id }) }
       }
-      items(macros, key = { it.id }) { m -> MacroCard(m, onEdit = { editing = m.id }) }
     }
   }
 }
@@ -146,9 +210,16 @@ fun MacrosScreen(onBack: () -> Unit) {
 @Composable
 private fun Header(title: String, onBack: () -> Unit, backLabel: String, actions: @Composable () -> Unit = {}) {
   Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp)) {
-    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, backLabel) }
-    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1,
-      overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, backLabel, tint = Jn.White) }
+    Text(
+      title,
+      style = MaterialTheme.typography.titleLarge,
+      fontWeight = FontWeight.SemiBold,
+      color = Jn.White,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+      modifier = Modifier.weight(1f),
+    )
     actions()
   }
 }
@@ -174,23 +245,39 @@ private fun rememberMacroRunner(): Pair<Boolean, (Macro) -> Unit> {
 @Composable
 private fun MacroCard(m: Macro, onEdit: () -> Unit) {
   val (running, run) = rememberMacroRunner()
-  Card(onClick = onEdit, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 12.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-      MacroIconTile(m.icon, 40.dp)
-      Spacer(Modifier.width(12.dp))
-      Column(Modifier.weight(1f)) {
-        Text(m.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(
-          when (m.steps.size) { 0 -> "No steps yet"; 1 -> "1 step"; else -> "${m.steps.size} steps" },
-          style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-      }
-      IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, "Edit ${m.name}") }
-      Button(onClick = { run(m) }, enabled = !running && m.steps.isNotEmpty(), contentPadding = PaddingValues(horizontal = 14.dp)) {
-        Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp))
-        Spacer(Modifier.width(4.dp))
-        Text(if (running) "Running" else "Run")
-      }
+  val shape = RoundedCornerShape(Ui.KeyRadius)
+  val summary = remember(m.steps) {
+    when (m.steps.size) {
+      0 -> "No steps yet"
+      1 -> m.steps.first().describe()
+      else -> "${m.steps.size} steps · ${m.steps.first().describe()}"
+    }
+  }
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .neuRaised(Ui.KeyRadius, elevation = 4.dp)
+      .clip(shape)
+      .clickable(onClick = onEdit)
+      .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    MacroIconTile(m.icon, 42.dp)
+    Spacer(Modifier.width(12.dp))
+    Column(Modifier.weight(1f)) {
+      Text(m.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      Text(summary, style = MaterialTheme.typography.bodySmall, color = Jn.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    Spacer(Modifier.width(8.dp))
+    Button(
+      onClick = { run(m) },
+      enabled = !running && m.steps.isNotEmpty(),
+      contentPadding = PaddingValues(horizontal = 14.dp),
+      modifier = Modifier.height(38.dp),
+    ) {
+      Icon(Icons.Filled.PlayArrow, null, Modifier.size(16.dp))
+      Spacer(Modifier.width(4.dp))
+      Text(if (running) "Running" else "Run")
     }
   }
 }
@@ -205,7 +292,7 @@ private const val K_WAIT = 3
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MacroEditor(m: Macro, onBack: () -> Unit) {
+private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Unit) {
   val context = LocalContext.current
   val (running, run) = rememberMacroRunner()
   var name by remember(m.id) { mutableStateOf(m.name) }
@@ -215,8 +302,6 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit) {
   fun save(steps: List<MacroStep> = m.steps, newName: String = m.name) =
     Macros.save(context, m.copy(name = newName.trim().ifEmpty { m.name }, steps = steps))
 
-  // Placed PC actions widgets show the macro's name and icon: refresh them shortly after either
-  // changes (debounced while typing a name), and once more on leaving (also covers a delete).
   var shownOnWidgets by remember(m.id) { mutableStateOf(m.name to m.icon) }
   LaunchedEffect(m.name, m.icon) {
     if (shownOnWidgets != (m.name to m.icon)) {
@@ -229,30 +314,50 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit) {
   fun putStep(index: Int, s: MacroStep) =
     save(if (index < 0) m.steps + s else m.steps.toMutableList().also { it[index] = s })
 
-  Column(Modifier.fillMaxSize()) {
-    Header(m.name, onBack, "Back to macros")
+  Column(Modifier.fillMaxSize().background(Jn.Black)) {
+    Header(m.name, onBack, "Back to macros") {
+      IconButton(onClick = {
+        val copy = Macros.duplicate(context, m)
+        onSelectId(copy.id)
+      }) { Icon(Icons.Filled.ContentCopy, "Duplicate macro", tint = Jn.White) }
+      IconButton(onClick = { askDelete = true }) {
+        Icon(Icons.Filled.Delete, "Delete macro", tint = Jn.Red)
+      }
+    }
     Column(
       Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Ui.ScreenPadding),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-      OutlinedTextField(
-        value = name,
-        onValueChange = { name = it.take(40); if (name.isNotBlank()) save(newName = name) },
-        label = { Text("Name") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-      )
-      IconField(m.icon) { editIcon = true }
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        MacroIconTile(
+          icon = m.icon,
+          size = 56.dp,
+          modifier = Modifier.clickable(onClickLabel = "Change icon") { editIcon = true },
+        )
+        Spacer(Modifier.width(12.dp))
+        OutlinedTextField(
+          value = name,
+          onValueChange = { name = it.take(40); if (name.isNotBlank()) save(newName = name) },
+          label = { Text("Name") },
+          singleLine = true,
+          modifier = Modifier.weight(1f),
+        )
+      }
+      Note("Tap the icon to pick a Lucide icon (${MacroIcon.label(m.icon)}).")
+
       SectionTitle("Steps")
       if (m.steps.isEmpty()) Note("No steps yet. Add one below; they run from top to bottom.")
       m.steps.forEachIndexed { i, s ->
         StepRow(
-          index = i, step = s, count = m.steps.size,
+          index = i,
+          step = s,
+          count = m.steps.size,
           onClick = { edit = StepEdit(kindOf(s), i) },
           onMove = { d -> save(m.steps.toMutableList().also { l -> val x = l.removeAt(i); l.add(i + d, x) }) },
           onDelete = { save(m.steps.filterIndexed { j, _ -> j != i }) },
         )
       }
+
       SectionTitle("Add a step")
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { edit = StepEdit(K_TEXT, -1) }) { Text("Type text") }
@@ -260,9 +365,7 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit) {
         OutlinedButton(onClick = { edit = StepEdit(K_COMBO, -1) }) { Text("Shortcut") }
         OutlinedButton(onClick = { edit = StepEdit(K_WAIT, -1) }) { Text("Wait") }
       }
-      Gap(16)
-      TextButton(onClick = { askDelete = true }) { Text("Delete this macro", color = MaterialTheme.colorScheme.error) }
-      Gap(8)
+      Gap(12)
     }
     Button(
       onClick = { run(m) },
@@ -312,104 +415,77 @@ private fun refreshWidgets(context: android.content.Context) {
 }
 
 /**
- * A macro's icon at [size]: its own text (usually one emoji, in color) or, when it has none, the
- * default macro drawable. Shared with the widget configure screen's lists. Sized in dp (not sp),
- * so a large system font doesn't push it out of its box.
+ * A macro's Lucide icon at [size], or the default macro drawable when [icon] is empty/unknown.
+ * Shared with the widget configure screen's lists.
  */
 @Composable
 fun MacroIconGlyph(icon: String, size: Dp, modifier: Modifier = Modifier, tint: Color = Jn.White) {
-  if (icon.isEmpty()) {
-    Icon(painterResource(R.drawable.wic_macro), null, tint = tint, modifier = modifier.size(size))
-    return
-  }
-  val two = MacroIcon.count(icon) > 1
-  val fontSize = with(LocalDensity.current) { (size * if (two) 0.56f else 0.84f).toSp() }
-  Box(modifier.height(size).widthIn(min = size, max = size * 1.7f), contentAlignment = Alignment.Center) {
-    Text(
-      icon, color = tint, fontSize = fontSize, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-      maxLines = 1, softWrap = false, overflow = TextOverflow.Clip,
-    )
-  }
+  Icon(
+    painter = painterResource(MacroIcon.drawable(icon)),
+    contentDescription = null,
+    tint = tint,
+    modifier = modifier.size(size),
+  )
 }
 
-/** [MacroIconGlyph] on a small black rounded tile (macro cards, the editor). */
+/** [MacroIconGlyph] on a black rounded tile (macro cards, the editor, the icon picker). */
 @Composable
 private fun MacroIconTile(icon: String, size: Dp, modifier: Modifier = Modifier, selected: Boolean = false) {
-  val shape = RoundedCornerShape(size * 0.3f)
+  val shape = RoundedCornerShape(size * 0.28f)
   Box(
-    Modifier.size(size).clip(shape).then(modifier).background(Jn.Black, shape)
-      .border(1.dp, if (selected) Jn.Red else Jn.Border, shape),
+    Modifier
+      .size(size)
+      .then(if (selected) Modifier.neuPressed(size * 0.28f, Jn.Red.copy(alpha = 0.2f)) else Modifier.neuPressed(size * 0.28f))
+      .clip(shape)
+      .then(modifier)
+      .then(if (selected) Modifier.border(1.dp, Jn.Red, shape) else Modifier),
     contentAlignment = Alignment.Center,
-  ) { MacroIconGlyph(icon, size * 0.55f) }
-}
-
-/** The editor's "Icon" row: current icon, tap to change. */
-@Composable
-private fun IconField(icon: String, onClick: () -> Unit) {
-  Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-      MacroIconTile(icon, 48.dp)
-      Spacer(Modifier.width(14.dp))
-      Column(Modifier.weight(1f)) {
-        Text("Icon", style = MaterialTheme.typography.titleSmall)
-        Note(if (icon.isEmpty()) "Default. Tap to use an emoji or letters." else "Tap to change it")
-      }
-      Icon(Icons.Filled.Edit, "Change the icon", tint = Jn.Muted)
-    }
+  ) {
+    MacroIconGlyph(icon, size * 0.52f, tint = if (selected) Jn.Red else Jn.White)
   }
 }
 
-/** Quick picks in the icon dialog: a few emoji, then plain symbols (drawn in white). */
-private val ICON_PICKS: List<String> = listOf(
-  // rocket, lightning, game pad, music, laptop, globe, folder, memo, fire, lock, coffee, speech bubble
-  0x1F680, 0x26A1, 0x1F3AE, 0x1F3B5, 0x1F4BB, 0x1F310, 0x1F4C1, 0x1F4DD, 0x1F525, 0x1F512, 0x2615, 0x1F4AC,
-).map { String(Character.toChars(it)) } + listOf(
-  "\u2605", "\u266A", "\u2713", "\u25B6\uFE0E", "\u2192", "#", // star, note, check, play (text style), arrow, hash
-)
-
-/** Pick the icon: type anything (the keyboard's emoji key works), tap a quick pick, or go back to the default. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Pick a Lucide icon for the macro (zero emojis). */
 @Composable
 private fun IconDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
-  var text by remember { mutableStateOf(initial) }
-  val focus = remember { FocusRequester() }
-  val icon = MacroIcon.clean(text)
+  var selected by remember { mutableStateOf(MacroIcon.clean(initial)) }
   AlertDialog(
     onDismissRequest = onDismiss,
-    title = { Text("Macro icon") },
+    title = { Text("Choose macro icon") },
     text = {
-      Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          MacroIconTile(icon, 64.dp)
-          Spacer(Modifier.width(12.dp))
-          OutlinedTextField(
-            value = text,
-            onValueChange = { text = MacroIcon.clean(it) },
-            label = { Text("Emoji or letters") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { onSave(icon) }),
-            trailingIcon = if (text.isEmpty()) null else {
-              { IconButton(onClick = { text = "" }) { Icon(Icons.Filled.Close, "Clear") } }
-            },
-            modifier = Modifier.weight(1f).focusRequester(focus),
-          )
-        }
-        Gap(6)
-        Note("One emoji, or up to ${MacroIcon.MAX_GRAPHEMES} characters. Your keyboard's emoji key has them all. Empty uses the default icon.")
-        Gap(12)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          ICON_PICKS.forEach { pick ->
-            MacroIconTile(pick, 40.dp, Modifier.clickable(onClickLabel = "Use this icon") { text = pick }, selected = icon == pick)
+      Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MacroIcon.entries.chunked(4).forEach { row ->
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            row.forEach { entry ->
+              Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+              ) {
+                MacroIconTile(
+                  icon = entry.key,
+                  size = 48.dp,
+                  selected = selected == entry.key,
+                  modifier = Modifier.clickable(onClickLabel = entry.label) { selected = entry.key },
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                  entry.label,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = if (selected == entry.key) Jn.White else Jn.Muted,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis,
+                )
+              }
+            }
+            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
           }
         }
       }
-      LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     },
-    confirmButton = { Button(onClick = { onSave(icon) }) { Text("Save") } },
+    confirmButton = { Button(onClick = { onSave(selected) }) { Text("Save") } },
     dismissButton = {
       Row {
-        TextButton(onClick = { onSave("") }) { Text("Default icon") }
+        TextButton(onClick = { onSave("") }) { Text("Default") }
         TextButton(onClick = onDismiss) { Text("Cancel") }
       }
     },
@@ -425,14 +501,25 @@ private fun kindOf(s: MacroStep) = when (s) {
 
 @Composable
 private fun StepRow(index: Int, step: MacroStep, count: Int, onClick: () -> Unit, onMove: (Int) -> Unit, onDelete: () -> Unit) {
-  Card(onClick = onClick, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)) {
-    Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-      Text("${index + 1}", fontFamily = com.pcremote.app.ui.dotFamily(), color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(24.dp))
-      Text(step.describe(), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      IconButton(onClick = { onMove(-1) }, enabled = index > 0) { Icon(Icons.Filled.KeyboardArrowUp, "Move up") }
-      IconButton(onClick = { onMove(1) }, enabled = index < count - 1) { Icon(Icons.Filled.KeyboardArrowDown, "Move down") }
-      IconButton(onClick = onDelete) { Icon(Icons.Filled.Close, "Remove step ${index + 1}") }
+  val shape = RoundedCornerShape(Ui.KeyRadius)
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .neuRaised(Ui.KeyRadius, elevation = 4.dp)
+      .clip(shape)
+      .clickable(onClick = onClick)
+      .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text("${index + 1}", fontFamily = com.pcremote.app.ui.dotFamily(), color = Jn.Red, modifier = Modifier.width(24.dp))
+    Text(step.describe(), style = MaterialTheme.typography.bodyMedium, color = Jn.White, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+    IconButton(onClick = { onMove(-1) }, enabled = index > 0) {
+      Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = if (index > 0) Jn.White else Jn.Border)
     }
+    IconButton(onClick = { onMove(1) }, enabled = index < count - 1) {
+      Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = if (index < count - 1) Jn.White else Jn.Border)
+    }
+    IconButton(onClick = onDelete) { Icon(Icons.Filled.Close, "Remove step ${index + 1}", tint = Jn.Muted) }
   }
 }
 

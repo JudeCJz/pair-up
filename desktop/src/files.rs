@@ -340,6 +340,26 @@ fn bgra_to_png(px: &mut [u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// Opens [path] in Windows File Explorer (folders directly, files selected in their folder).
+pub fn open_in_explorer(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let p = std::path::Path::new(path);
+    if !p.exists() {
+        return false;
+    }
+    if p.is_dir() {
+        std::process::Command::new("explorer.exe").arg(p).spawn().is_ok()
+    } else {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("/select,\"{}\"", path.replace('"', "")))
+            .spawn()
+            .is_ok()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

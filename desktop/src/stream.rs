@@ -119,8 +119,15 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
             crate::files::serve_read(sec, &path)
         }
         proto::STREAM_THUMB if files_allowed => crate::files::serve_thumbs(sec),
+        proto::STREAM_EXPLORER if files_allowed => {
+            let path = String::from_utf8_lossy(&sec.recv()?).to_string();
+            let ok = crate::files::open_in_explorer(&path);
+            sec.send(&[if ok { 0 } else { 1 }])
+        }
         // browsing turned off on the PC
-        proto::STREAM_LIST | proto::STREAM_GET | proto::STREAM_READ | proto::STREAM_THUMB => sec.send(&[0xFF]),
+        proto::STREAM_LIST | proto::STREAM_GET | proto::STREAM_READ | proto::STREAM_THUMB | proto::STREAM_EXPLORER => {
+            sec.send(&[0xFF])
+        }
         proto::STREAM_SCREENSHOT => match crate::screen::screenshot_png() {
             Ok(png) => send_png(&mut sec, &png),
             Err(_) => sec.send(&[]),

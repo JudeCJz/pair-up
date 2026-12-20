@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
@@ -53,10 +54,13 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import com.pcremote.app.net.Mouse
 import androidx.compose.material3.Surface
 import com.pcremote.app.ui.HoldButton
+import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.PowerRow
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
+import com.pcremote.app.ui.neuPressed
+import com.pcremote.app.ui.neuSurface
 import com.pcremote.app.ui.rememberHaptic
 import com.pcremote.app.ui.settings
 import kotlin.math.abs
@@ -90,8 +94,11 @@ fun TouchpadScreen() {
           Surface(
             onClick = { airMouse = !airMouse },
             shape = RoundedCornerShape(Ui.KeyRadius),
-            color = if (airMouseOn) cs.primary else cs.surfaceContainer,
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+            color = Color.Transparent,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(52.dp)
+              .neuSurface(pressed = airMouseOn, cornerRadius = Ui.KeyRadius, color = Jn.Card, pressedColor = cs.primary),
           ) {
             Box(contentAlignment = Alignment.Center) {
               Icon(
@@ -178,8 +185,8 @@ private fun Pad(modifier: Modifier, airMouseOn: Boolean, airMouseState: AirMouse
     modifier
       // Swipes that start near the screen edge move the pointer instead of triggering "Back".
       .systemGestureExclusion()
+      .neuPressed(Ui.SurfaceRadius)
       .clip(RoundedCornerShape(Ui.SurfaceRadius))
-      .background(MaterialTheme.colorScheme.surfaceContainerHigh)
       .semantics { contentDescription = "Touchpad. Drag to move the mouse pointer, tap to click." }
       .pointerInput(Unit) {
         val dp = density

@@ -113,6 +113,15 @@ object Streams {
     }
   }
 
+  /** Opens [path] in Windows File Explorer on the PC (folders directly, files selected). */
+  fun openInExplorer(context: Context, path: String) = open(context, Proto.STREAM_EXPLORER).use { s ->
+    s.setReadTimeout(10_000)
+    s.send(path.toByteArray(Charsets.UTF_8))
+    val r = s.recv()
+    if (r.isEmpty() || r[0].toInt() == 0xFF.toByte().toInt()) throw BrowsingOff()
+    if (r[0].toInt() != 0) throw CantOpen("Can't open in Explorer")
+  }
+
   /**
    * Downloads one PC file (kind 8), handing each chunk to [write]; [progress] gets 0..1.
    * [onSize] sees the size first and may throw to refuse it (too big). [write] may throw to stop

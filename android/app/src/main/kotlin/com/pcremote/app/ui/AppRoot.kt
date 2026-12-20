@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
@@ -78,6 +79,7 @@ import com.pcremote.app.net.Discovery
 import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.Proto
 import com.pcremote.app.ui.screens.ConnectScreen
+import com.pcremote.app.ui.screens.FileBrowserScreen
 import com.pcremote.app.ui.screens.GamepadScreen
 import com.pcremote.app.ui.screens.KeyboardScreen
 import com.pcremote.app.data.Transfers
@@ -92,6 +94,7 @@ enum class Tab(val title: String, val icon: ImageVector) {
   TOUCHPAD("Touchpad", Icons.Filled.Mouse),
   KEYBOARD("Keyboard", Icons.Filled.Keyboard),
   SCREEN("Screen", Icons.Filled.DesktopWindows),
+  FILES("Files", Icons.Filled.Folder),
   // 1.4.1: the Controls tab is gone (its Slides page lives in More now).
   MORE("More", Icons.Filled.GridView),
   ;
@@ -238,7 +241,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
       )
     },
     bottomBar = {
-      NavigationBar {
+      NavigationBar(containerColor = Jn.Card) {
         Tab.entries.forEach { t ->
           NavigationBarItem(
             selected = tab == t.ordinal,
@@ -260,6 +263,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
         when (Tab.at(tab)) {
           Tab.TOUCHPAD -> TouchpadScreen()
           Tab.KEYBOARD -> KeyboardScreen()
+          Tab.FILES -> FileBrowserScreen(onBack = { tab = Tab.TOUCHPAD.ordinal })
           // v1.4 A: Macros page shows in the More tab's place (opened from its "Macros" card).
           Tab.MORE -> if (com.pcremote.app.ui.screens.MoreNav.macros) {
             com.pcremote.app.ui.screens.MacrosScreen(onBack = { com.pcremote.app.ui.screens.MoreNav.macros = false })

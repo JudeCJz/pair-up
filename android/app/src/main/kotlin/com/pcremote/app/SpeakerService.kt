@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.audiofx.LoudnessEnhancer
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -100,6 +101,8 @@ class SpeakerService : Service() {
     socket = s
     s.use {
       var track: AudioTrack? = null
+      var enhancer: LoudnessEnhancer? = null
+      var lastPct = -1
       var rate = 48000
       var written = 0L
       // v1.4.1: software gain + limiter on the PCM itself, re-read every frame so the slider acts live.
@@ -113,8 +116,13 @@ class SpeakerService : Service() {
               if (f.size < 5) continue
               rate = (f[1].toInt() and 0xFF) or ((f[2].toInt() and 0xFF) shl 8) or
                 ((f[3].toInt() and 0xFF) shl 16) or ((f[4].toInt() and 0xFF) shl 24)
+              runCatching { enhancer?.release() }
+              enhancer = null
               track?.release()
-              track = newTrack(rate).also { it.play() }
+              val t = newTrack(rate).also { it.play() }
+              track = t
+              enhancer = runCatching { LoudnessEnhancer(t.audioSessionId) }.getOrNull()
+              lastPct = -1
               boost = Booster(rate)
               written = 0
               _state.value = SpeakerState.Playing(rate)
@@ -125,8 +133,23 @@ class SpeakerService : Service() {
               if (queuedFrames < rate / 5) {
                 val len = (f.size - 1) and 3.inv() // whole stereo frames only
                 if (len > 0) {
+                  val pct = App.instance.prefs.speakerBoostPct.value
+                  if (pct != lastPct) {
+                    lastPct = pct
+                    runCatching {
+                      enhancer?.let { e ->
+                        if (pct <= 100) {
+                          e.enabled = false
+                        } else {
+                          // Up to +18 dB in Android's AudioFlinger at 400 %, on top of PCM boost.
+                          e.setTargetGain(((pct - 100) * 6).coerceIn(0, 1800))
+                          e.enabled = true
+                        }
+                      }
+                    }
+                  }
                   // Boost in place (the frame is ours); at 100 % the bytes are left untouched.
-                  boost?.process(f, 1, len, App.instance.prefs.speakerBoostPct.value)
+                  boost?.process(f, 1, len, pct)
                   t.write(f, 1, len)
                   written += len / 4
                 }
@@ -135,6 +158,7 @@ class SpeakerService : Service() {
           }
         }
       } finally {
+        runCatching { enhancer?.release() }
         track?.release()
       }
     }
@@ -149,7 +173,7 @@ class SpeakerService : Service() {
    */
   private class Booster(rate: Int) {
     private val attack = (1.0 - exp(-1.0 / (0.0005 * rate))).toFloat()
-    private val release = (1.0 - exp(-1.0 / (0.120 * rate))).toFloat()
+    private val release = (1.0 - exp(-1.0 / (0.025 * rate))).toFloat()
     // Per-sample gain ramp (~15 ms) so moving the slider never clicks.
     private val ramp = (1.0 - exp(-1.0 / (0.015 * rate))).toFloat()
     private var gain = 1f
@@ -198,8 +222,8 @@ class SpeakerService : Service() {
     companion object {
       const val MIN_PCT = 100
       const val MAX_PCT = 400
-      private const val CEILING = 0.84f
-      private const val KNEE = 0.88f
+      private const val CEILING = 0.96f
+      private const val KNEE = 0.90f
     }
   }
 

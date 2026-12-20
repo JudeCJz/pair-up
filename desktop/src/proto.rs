@@ -85,6 +85,8 @@ pub const STREAM_DRAW: u8 = 13;
 pub const STREAM_READ: u8 = 14;
 /// v1.4.2: Windows thumbnails of files, as PNG.
 pub const STREAM_THUMB: u8 = 15;
+/// Open a file or folder in Windows File Explorer on the PC.
+pub const STREAM_EXPLORER: u8 = 16;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

@@ -2,59 +2,66 @@
 
 package com.pcremote.app.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.pcremote.app.BuildConfig
 import com.pcremote.app.data.SavedPc
 import com.pcremote.app.data.Settings
 import com.pcremote.app.ui.BackTo
-import com.pcremote.app.ui.SectionTitle
+import com.pcremote.app.ui.Jn
+import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
+import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.settings
 import kotlin.math.roundToInt
 
@@ -64,51 +71,95 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
   val s = settings()
   fun set(f: (Settings) -> Settings) = app.prefs.update(f)
   var confirmForget by remember { mutableStateOf(false) }
-  // ListItem already has a 16dp inset; titles and buttons get the same 16dp so everything lines up.
-  val inset = Modifier.padding(horizontal = 16.dp)
+  var showHelp by rememberSaveable { mutableStateOf(false) }
 
   Scaffold(
+    containerColor = Jn.Black,
     topBar = {
       TopAppBar(
-        title = { Text("Settings", fontWeight = FontWeight.SemiBold) },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
+        title = { Text("Settings", fontWeight = FontWeight.SemiBold, color = Jn.White) },
+        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) } },
       )
     },
   ) { padding ->
-    Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-      SectionTitle("Touchpad", inset)
-      SliderSetting("Pointer speed", s.pointerSpeed, 0.4f..3f) { v -> set { it.copy(pointerSpeed = v) } }
-      SwitchSetting("Pointer acceleration", null, s.acceleration) { v -> set { it.copy(acceleration = v) } }
-      SliderSetting("Scroll speed", s.scrollSpeed, 0.3f..3f) { v -> set { it.copy(scrollSpeed = v) } }
-      SwitchSetting("Reverse scroll direction", null, s.reverseScroll) { v -> set { it.copy(reverseScroll = v) } }
-      SwitchSetting("Tap to click", null, s.tapToClick) { v -> set { it.copy(tapToClick = v) } }
-
-      SectionTitle("Gamepad", inset)
-      SwitchSetting("Tilt to steer", null, s.tiltSteering) { v -> set { it.copy(tiltSteering = v) } }
-
-      SectionTitle("General", inset)
-      SwitchSetting("Vibrate on press", null, s.haptics) { v -> set { it.copy(haptics = v) } }
-      SwitchSetting("Keep screen on while connected", null, s.keepScreenOn) { v -> set { it.copy(keepScreenOn = v) } }
-
-      // v1.4 A settings
-      V14aSettings()
-      // /v1.4 A settings
-      // v1.4 B settings
-      // /v1.4 B settings
-
-      SectionTitle("How to use", inset)
-      Help()
-
-      SectionTitle("Paired PC", inset)
-      ListItem(headlineContent = { Text(pc.name) }, supportingContent = { Text(pc.host) })
-      FlowRow(inset, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = onChangePc) { Text("Connect to another PC") }
-        TextButton(onClick = { confirmForget = true }) { Text("Forget this PC", color = MaterialTheme.colorScheme.error) }
+    Column(
+      Modifier
+        .padding(padding)
+        .fillMaxSize()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = Ui.ScreenPadding, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+      Category("Touchpad & Controls") {
+        CompactSlider("Pointer speed", s.pointerSpeed, 0.4f..3f) { v -> set { it.copy(pointerSpeed = v) } }
+        RowDivider()
+        CompactSlider("Scroll speed", s.scrollSpeed, 0.3f..3f) { v -> set { it.copy(scrollSpeed = v) } }
+        RowDivider()
+        CompactSwitch("Pointer acceleration", s.acceleration) { v -> set { it.copy(acceleration = v) } }
+        RowDivider()
+        CompactSwitch("Reverse scroll direction", s.reverseScroll) { v -> set { it.copy(reverseScroll = v) } }
+        RowDivider()
+        CompactSwitch("Tap to click", s.tapToClick) { v -> set { it.copy(tapToClick = v) } }
+        RowDivider()
+        CompactSwitch("Tilt to steer (Gamepad)", s.tiltSteering) { v -> set { it.copy(tiltSteering = v) } }
       }
 
-      SectionTitle("About", inset)
-      ListItem(headlineContent = { Text("PC Remote ${BuildConfig.VERSION_NAME}") })
+      Category("App & Feedback") {
+        CompactSwitch("Vibrate on press", s.haptics) { v -> set { it.copy(haptics = v) } }
+        RowDivider()
+        CompactSwitch("Keep screen on while connected", s.keepScreenOn) { v -> set { it.copy(keepScreenOn = v) } }
+      }
+
+      Category("Security & Unlock") {
+        // v1.4 A settings
+        V14aSettings()
+        // /v1.4 A settings
+      }
+
+      Category("Paired PC") {
+        Row(
+          Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(Modifier.weight(1f)) {
+            Text(pc.name, style = MaterialTheme.typography.titleSmall, color = Jn.White)
+            Text(pc.host, style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+          }
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onChangePc) { Text("Switch") }
+            TextButton(onClick = { confirmForget = true }) { Text("Forget", color = Jn.Red) }
+          }
+        }
+      }
+
+      Category("Help & About") {
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .clickable { showHelp = true }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("How to use", style = MaterialTheme.typography.bodyMedium, color = Jn.White, modifier = Modifier.weight(1f))
+          Text("Gestures & tips", style = MaterialTheme.typography.labelMedium, color = Jn.Red)
+        }
+        RowDivider()
+        Row(
+          Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Version", style = MaterialTheme.typography.bodyMedium, color = Jn.Muted, modifier = Modifier.weight(1f))
+          Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.labelLarge, color = Jn.White)
+        }
+      }
+
+      Spacer(Modifier.height(12.dp))
     }
+  }
+
+  if (showHelp) {
+    HelpDialog(onDismiss = { showHelp = false })
   }
 
   if (confirmForget) {
@@ -131,88 +182,121 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
   }
 }
 
-/** Every section's features and gestures, kept here so the remote screens stay uncluttered. */
-private val helpTopics = listOf(
-  "Touchpad" to listOf(
-    "1 finger: move the pointer",
-    "Tap: left click · 2-finger tap: right click · 3-finger tap: middle click",
-    "2 fingers: scroll",
-    "Drag: tap, then quickly touch again and move",
-    "Side strip: top button = air mouse (point the phone, hold your thumb on the pad); below = scroll wheel",
-    "Bottom: left / middle / right buttons (hold to drag)",
-    "Power row: lock, screen off, sleep, sign out, restart, shut down. The last four need \"Allow power controls\" ticked in the PC's tray menu",
-  ),
-  "Keyboard" to listOf(
-    "Type box: text appears on the PC as you type, corrections included",
-    "Ctrl / Alt / Shift / Win: tap = next key only, double-tap = keep held",
-    "Keys: Esc, Tab, Delete, Backspace, Home, End, Page Up/Down, arrows (hold to repeat)",
-    "F1–F12, and 27 Windows shortcuts (editing, windows, system)",
-  ),
-  "Screen" to listOf(
-    "Shows the PC's main screen live",
-    "Mouse mode: tap = click, hold = right-click, drag = drag, pinch = zoom the picture, 2 fingers = scroll",
-    "Touch mode: your fingers act as a real touchscreen on the PC (pinch, swipe and scroll inside apps)",
-    "Top bar: exit, mouse / touch mode, PC sound on the phone, HD / SD quality, keyboard, fit to screen",
-  ),
-  "More" to listOf(
-    "Files: send phone files to the PC's Downloads\\PC Remote, or browse the PC's folders and download (tray menu → Allow phones to browse and download files). Also Share → PC Remote in any app. From the PC: tray menu → Send a file to the phone",
-    "Gamepad: Xbox controller. Double-tap and hold a stick to click it; tilt to steer. Needs the free ViGEmBus driver on the PC (tray menu → Gamepad)",
-    "Slides: previous/next, black screen, end show; start in PowerPoint (from the start or from here) or Google Slides; phone volume keys can turn slides while the Slides page is open",
-    "Phone as speaker: the PC's sound plays on this phone, also with the screen off",
-    "Clipboard: copy on one device, paste on the other",
-    "Widgets: PC sound (on / off) and PC actions (1 to 8 buttons of your choice)",
-  ),
-  "PC tray icon" to listOf(
-    "Click: pairing PIN and the PC's address",
-    "Right-click: send a file, fix firewall, run as administrator (to control admin windows), start with Windows, allow power controls, change PIN, forget phones",
-  ),
-)
-
 @Composable
-private fun Help() {
-  var open by rememberSaveable { mutableStateOf<String?>(null) }
-  helpTopics.forEach { (topic, lines) ->
-    val expanded = open == topic
-    ListItem(
-      headlineContent = { Text(topic) },
-      trailingContent = { Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null) },
-      modifier = Modifier.clickable { open = if (expanded) null else topic },
+private fun Category(title: String, content: @Composable ColumnScope.() -> Unit) {
+  Column {
+    Text(
+      title.uppercase(),
+      style = MaterialTheme.typography.labelSmall,
+      color = Jn.Muted,
+      letterSpacing = 1.5.sp,
+      modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
     )
-    if (expanded) {
-      Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        lines.forEach { line ->
-          Row {
-            Text("•  ", color = MaterialTheme.colorScheme.primary)
-            Text(line, style = MaterialTheme.typography.bodyMedium)
-          }
-        }
-      }
-    }
+    Column(
+      Modifier
+        .fillMaxWidth()
+        .neuRaised(Ui.KeyRadius, elevation = 4.dp)
+        .clip(RoundedCornerShape(Ui.KeyRadius)),
+      content = content,
+    )
   }
 }
 
-/** The whole row toggles (big target, read as one switch by TalkBack). */
 @Composable
-private fun SwitchSetting(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
-  ListItem(
-    headlineContent = { Text(title) },
-    supportingContent = subtitle?.let { { Text(it) } },
-    trailingContent = { Switch(checked = checked, onCheckedChange = null) },
-    modifier = Modifier.fillMaxWidth().toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
+private fun RowDivider() {
+  HorizontalDivider(
+    modifier = Modifier.padding(horizontal = 14.dp),
+    color = Jn.Border.copy(alpha = 0.55f),
   )
 }
 
 @Composable
-private fun SliderSetting(title: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
-  ListItem(
-    headlineContent = {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(title, modifier = Modifier.weight(1f))
-        Text("${(value * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+private fun CompactSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+  Row(
+    Modifier
+      .fillMaxWidth()
+      .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+      .padding(horizontal = 14.dp, vertical = 8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(title, style = MaterialTheme.typography.bodyMedium, color = Jn.White, modifier = Modifier.weight(1f))
+    Switch(checked = checked, onCheckedChange = null)
+  }
+}
+
+@Composable
+private fun CompactSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
+  Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Text(title, style = MaterialTheme.typography.bodyMedium, color = Jn.White, modifier = Modifier.weight(1f))
+      Text("${(value * 100).roundToInt()}%", style = MaterialTheme.typography.labelLarge, color = Jn.Red)
+    }
+    Slider(
+      value = value,
+      onValueChange = onChange,
+      valueRange = range,
+      modifier = Modifier.semantics { contentDescription = title },
+    )
+  }
+}
+
+private val helpTopics = listOf(
+  "Touchpad" to listOf(
+    "1 finger: move pointer · Tap: left click · 2-finger tap: right click · 3-finger tap: middle click",
+    "2 fingers: scroll · Tap, then touch again and move: drag",
+    "Side strip: top = air mouse · below = scroll wheel",
+    "Power row: lock, screen off, sleep, sign out, restart, shut down",
+  ),
+  "Keyboard" to listOf(
+    "Keys tab: full PC QWERTY + quick shortcuts strip",
+    "Function keys tab: F1-F12, navigation, media & Windows shortcuts",
+    "Ctrl / Alt / Shift / Win: tap = next key, double-tap = hold",
+  ),
+  "Screen" to listOf(
+    "Mouse mode: tap = click, hold = right-click, drag = drag, pinch = zoom, 2 fingers = scroll",
+    "Touch mode: direct multi-touch on the PC",
+    "Floating dot: drag to any edge, tap to open vertical or horizontal controls",
+  ),
+  "Files & More" to listOf(
+    "Files tab: browse PC folders, switch List / 2-column Grid, long-press to Download or Open in Explorer",
+    "Gamepad: Xbox controller (drag controls or corner handles in Edit mode)",
+    "Macros: custom step sequences with Lucide icons, runnable in-app or from widgets",
+  ),
+)
+
+@Composable
+private fun HelpDialog(onDismiss: () -> Unit) {
+  var open by rememberSaveable { mutableStateOf<String?>(helpTopics.first().first) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("How to use") },
+    text = {
+      Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        helpTopics.forEach { (topic, lines) ->
+          val expanded = open == topic
+          Row(
+            Modifier
+              .fillMaxWidth()
+              .clickable { open = if (expanded) null else topic }
+              .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(topic, style = MaterialTheme.typography.titleSmall, color = Jn.White, modifier = Modifier.weight(1f))
+            Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Jn.Muted)
+          }
+          if (expanded) {
+            Column(Modifier.padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+              lines.forEach { line ->
+                Row {
+                  Text("·  ", color = Jn.Red)
+                  Text(line, style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+                }
+              }
+            }
+          }
+        }
       }
     },
-    supportingContent = {
-      Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.semantics { contentDescription = title })
-    },
+    confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
   )
 }

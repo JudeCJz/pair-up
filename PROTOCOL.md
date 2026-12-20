@@ -100,8 +100,9 @@ After that every message in both directions is one frame:
 | 13 | Draw (v1.4.2) | PC replies `[1]` ready or `[0]` can't. Phone sends `[1, color u32 ARGB, width u16 (1/1000 of the screen height), x u16, y u16]` start stroke, `[2, n u8, n x (x u16, y u16)]` points (n <= 64), `[3]` end stroke, `[4]` undo, `[5]` clear, `[6]` keepalive (every 10 s). x, y are 0..65535 over the primary monitor. The PC shows the strokes in a click-through, always-on-top transparent layer (so they also appear in the screen view); closing the stream, or 45 s without any frame, removes it. At most 2 at once |
 | 14 | Read (v1.4.2) | Random access to one file, to play videos / show pictures without downloading. Phone sends the path; PC replies `[1]` can't open or `[0, size u64, modified u64]`; then per request `[offset u64, len u32]` (len up to 1 MiB) one frame with the bytes (shorter at the end, empty past it) |
 | 15 | Thumbnails (v1.4.2) | Per request phone sends `[size u16, path UTF-8]`; PC replies `[0]` + PNG (Windows' own thumbnail, at most size px) or `[1]` none. One stream serves many requests |
+| 16 | Open in Explorer | Phone sends `path UTF-8`; PC opens folder (or selects file) in Windows Explorer and replies `[0]` ok or `[1]` failed |
 
-Kinds 7, 8, 14 and 15 are refused with `[0xFF]` unless "Allow phones to browse and download files" is on
+Kinds 7, 8, 14, 15 and 16 are refused with `[0xFF]` unless "Allow phones to browse and download files" is on
 in the tray menu. Kind 10 is refused with `[0xFF]` unless "Allow phones to take camera photos" is on (default on).
 Ending tasks (kind 11, `[1]`) needs "Allow power controls"; listing always works. Never ended: pid 0 and 4, csrss,
 wininit, winlogon, lsass, smss, services, svchost, fontdrvhost, dwm, MsMpEng, System, Registry, PCRemoteUnlock and

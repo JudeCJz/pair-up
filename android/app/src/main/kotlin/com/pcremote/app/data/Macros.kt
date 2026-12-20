@@ -1,6 +1,7 @@
 package com.pcremote.app.data
 
 import android.content.Context
+import com.pcremote.app.R
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,93 +31,46 @@ sealed interface MacroStep {
 
 /**
  * A named list of steps, run in order on the PC. [id] is stable (widgets store it).
- * [icon] is the user's own icon: an emoji or 1-2 characters, already [MacroIcon.clean]ed;
- * empty = the default macro icon (`R.drawable.wic_macro`).
+ * [icon] is a Lucide icon key from [MacroIcon.entries]; empty = default (`R.drawable.wic_macro`).
  */
 data class Macro(val id: String, val name: String, val steps: List<MacroStep>, val icon: String = "")
 
-/**
- * The user's own macro icon (the one place the app shows emoji, on request). Any text is allowed,
- * cut to [MAX_GRAPHEMES] user-perceived characters (grapheme clusters), so a flag, a skin tone or
- * a ZWJ family counts as one.
- */
+/** Registry of Lucide vector icons for macros (no emojis). */
 object MacroIcon {
-  const val MAX_GRAPHEMES = 2
+  data class Entry(val key: String, val label: String, val res: Int)
 
-  /** Hard cap in UTF-16 units: the longest real emoji (tag flags, ZWJ families) are about 14 each. */
-  private const val MAX_CHARS = 32
+  val entries: List<Entry> = listOf(
+    Entry("zap", "Bolt", R.drawable.wic_m_zap),
+    Entry("terminal", "Terminal", R.drawable.wic_m_terminal),
+    Entry("play", "Play", R.drawable.wic_m_play),
+    Entry("folder", "Folder", R.drawable.wic_m_folder),
+    Entry("globe", "Browser", R.drawable.wic_m_globe),
+    Entry("gamepad", "Game", R.drawable.wic_m_gamepad),
+    Entry("music", "Music", R.drawable.wic_m_music),
+    Entry("monitor", "Monitor", R.drawable.wic_m_monitor),
+    Entry("clipboard", "Clipboard", R.drawable.wic_m_clipboard),
+    Entry("lock", "Lock", R.drawable.wic_m_lock),
+    Entry("coffee", "Coffee", R.drawable.wic_m_coffee),
+    Entry("flame", "Flame", R.drawable.wic_m_flame),
+    Entry("star", "Star", R.drawable.wic_m_star),
+    Entry("wrench", "Tools", R.drawable.wic_m_wrench),
+    Entry("search", "Search", R.drawable.wic_m_search),
+    Entry("power", "Power", R.drawable.wic_m_power),
+  )
 
-  /** Pieces that belong to the emoji before them: ZWJ, variation selectors, skin tones, tags, keycap. */
-  private fun isJoiner(cp: Int) = cp == 0x200D || cp == 0xFE0E || cp == 0xFE0F || cp in 0x1F3FB..0x1F3FF ||
-    cp in 0xE0020..0xE007F || cp == 0x20E3
+  private val byKey = entries.associateBy { it.key }
 
-  private fun invisible(cp: Int) = when (Character.getType(cp).toByte()) {
-    Character.FORMAT, Character.NON_SPACING_MARK, Character.ENCLOSING_MARK -> true
-    else -> false
-  }
+  /** Valid Lucide icon key, or "" (which uses the default macro icon). */
+  fun clean(raw: String): String = if (raw in byKey) raw else ""
 
-  /**
-   * [raw] as a storable icon: no whitespace, line breaks or control characters, at most
-   * [MAX_GRAPHEMES] grapheme clusters. "" when nothing visible is left. Safe on any input.
-   */
-  fun clean(raw: String): String {
-    val src = if (raw.length > 256) raw.substring(0, 256) else raw
-    val sb = StringBuilder()
-    var i = 0
-    while (i < src.length) {
-      val cp = src.codePointAt(i)
-      i += Character.charCount(cp)
-      // Lone surrogates come back from codePointAt as themselves: dropped too.
-      if (Character.isWhitespace(cp) || Character.isSpaceChar(cp) || Character.isISOControl(cp) || cp in 0xD800..0xDFFF) continue
-      sb.appendCodePoint(cp)
-    }
-    val s = sb.toString()
-    if (s.isEmpty()) return ""
-    var end = 0
-    runCatching {
-      val it = android.icu.text.BreakIterator.getCharacterInstance()
-      it.setText(s)
-      var count = 0
-      while (count < MAX_GRAPHEMES) {
-        val next = it.next()
-        if (next == android.icu.text.BreakIterator.DONE) break
-        if (next > MAX_CHARS) break
-        end = next
-        count++
-      }
-    }
-    // One absurdly long cluster (or no ICU): keep its first code point rather than nothing.
-    if (end == 0) end = Character.charCount(s.codePointAt(0))
-    // Older ICU (Android 8) splits some newer ZWJ emoji: never end the icon inside one.
-    while (end < s.length) {
-      val cp = s.codePointAt(end)
-      val n = Character.charCount(cp)
-      val prev = s.codePointBefore(end)
-      if (!(isJoiner(cp) || prev == 0x200D) || end + n > MAX_CHARS) break
-      end += n
-    }
-    val out = s.substring(0, end)
-    var visible = false
-    var j = 0
-    while (j < out.length) {
-      val cp = out.codePointAt(j)
-      if (!invisible(cp)) { visible = true; break }
-      j += Character.charCount(cp)
-    }
-    return if (visible) out else ""
-  }
+  /** Drawable resource for [icon], falling back to the default macro icon. */
+  fun drawable(icon: String): Int = byKey[icon]?.res ?: R.drawable.wic_macro
 
-  /** Grapheme clusters in [s] (for sizing the glyph). */
-  fun count(s: String): Int {
-    if (s.isEmpty()) return 0
-    return runCatching {
-      val it = android.icu.text.BreakIterator.getCharacterInstance()
-      it.setText(s)
-      var n = 0
-      while (it.next() != android.icu.text.BreakIterator.DONE) n++
-      n
-    }.getOrElse { s.codePointCount(0, s.length) }
-  }
+  /** Drawable resource for [icon], or null when [icon] is default / unknown. */
+  fun drawableOrNull(icon: String): Int? = byKey[icon]?.res
+
+  /** Accessible label for [icon]. */
+  fun label(icon: String): String = byKey[icon]?.label ?: "Default"
 }
 
 /**
@@ -166,6 +120,16 @@ object Macros {
     val used = all(context).map { it.name }.toSet()
     val name = generateSequence(1) { it + 1 }.map { "Macro $it" }.first { it !in used }
     return Macro(UUID.randomUUID().toString(), name, emptyList())
+  }
+
+  /** A saved copy of [macro] with a fresh id and " (copy)" name. */
+  fun duplicate(context: Context, macro: Macro): Macro {
+    val used = all(context).map { it.name }.toSet()
+    val base = "${macro.name} (copy)"
+    val name = if (base !in used) base else generateSequence(2) { it + 1 }.map { "${macro.name} ($it)" }.first { it !in used }
+    val copy = macro.copy(id = UUID.randomUUID().toString(), name = name)
+    save(context, copy)
+    return copy
   }
 
   private fun edit(context: Context, change: (List<Macro>) -> List<Macro>) {

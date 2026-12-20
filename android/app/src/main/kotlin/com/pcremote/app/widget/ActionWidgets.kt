@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.view.View
 import android.widget.RemoteViews
 import com.pcremote.app.R
+import com.pcremote.app.data.MacroIcon
 
 // ---------------------------------------------------------------- Actions (v1.4 W)
 
@@ -72,16 +73,9 @@ class ActionsWidget : AppWidgetProvider() {
 
     private fun slotViews(context: Context, id: Int, index: Int, slot: WidgetSlot, labels: Boolean, clicks: Boolean): RemoteViews {
       val s = RemoteViews(context.packageName, R.layout.widget_slot)
-      val glyph = slot.customIcon(context)
-      if (glyph.isNotEmpty()) {
-        // A macro with its own icon: the text (usually one emoji) in place of the drawable.
-        s.setViewVisibility(R.id.w_slot_icon, View.GONE)
-        s.setViewVisibility(R.id.w_slot_glyph, View.VISIBLE)
-        s.setTextViewText(R.id.w_slot_glyph, glyph)
-      } else {
-        s.setImageViewResource(R.id.w_slot_icon, slot.action.icon)
-        s.setInt(R.id.w_slot_icon, "setColorFilter", if (slot.destructive) Widgets.ACCENT else Widgets.INK)
-      }
+      val customRes = MacroIcon.drawableOrNull(slot.customIcon(context))
+      s.setImageViewResource(R.id.w_slot_icon, customRes ?: slot.action.icon)
+      s.setInt(R.id.w_slot_icon, "setColorFilter", if (slot.destructive) Widgets.ACCENT else Widgets.INK)
       s.setTextViewText(R.id.w_slot_label, slot.label(context).uppercase())
       s.setViewVisibility(R.id.w_slot_label, if (labels) View.VISIBLE else View.GONE)
       s.setContentDescription(R.id.w_slot, slot.title(context))

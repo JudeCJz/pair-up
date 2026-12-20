@@ -302,7 +302,9 @@ object PhotoProjector {
 internal fun decodePhoto(context: Context, uri: Uri, maxSide: Int): Bitmap {
   val cr = context.contentResolver
   val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-  cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: throw IOException("Can't open that picture")
+  // decodeStream returns null when inJustDecodeBounds is true, so check that openInputStream succeeded.
+  val opened = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds); true } ?: false
+  if (!opened) throw IOException("Can't open that picture")
   val w = bounds.outWidth
   val h = bounds.outHeight
   if (w <= 0 || h <= 0) throw IOException("Not a picture")
