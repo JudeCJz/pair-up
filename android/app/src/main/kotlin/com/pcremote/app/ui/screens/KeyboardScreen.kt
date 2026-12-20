@@ -1,16 +1,7 @@
 package com.pcremote.app.ui.screens
 
 import android.os.SystemClock
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,12 +10,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -48,15 +36,12 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -75,11 +60,8 @@ import com.pcremote.app.ui.ClickSound
 import com.pcremote.app.ui.ClickTone
 import com.pcremote.app.ui.HoldButton
 import com.pcremote.app.ui.Jn
-import com.pcremote.app.ui.KeyButton
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
-import com.pcremote.app.ui.neuPressed
-import com.pcremote.app.ui.neuRaised
 import kotlinx.coroutines.delay
 
 private enum class Mod { OFF, ONCE, LOCKED }
@@ -206,103 +188,72 @@ private fun iconKey(vk: Int, icon: ImageVector, desc: String, w: Float = 1f, rep
 private fun mod(vk: Int, label: String, w: Float = 1f, desc: String = label) =
   KeyDef(vk, w, label, desc = desc, kind = Kind.MOD, muted = true)
 
+/** Single unified portrait keyboard: Media, Function keys, Numpad, Navigation, Numbers, QWERTY, Symbols, and Modifiers with zero tabs and zero duplicate keys. */
 @Composable
 fun KeyboardScreen() {
   val conn = app.conn
   val kb = remember { KeyboardModel(conn) }
   val state by conn.state.collectAsState()
-  var tab by rememberSaveable { mutableIntStateOf(0) } // 0 = QWERTY, 1 = Function, 2 = Numpad
 
   DisposableEffect(Unit) { onDispose { kb.releaseAll() } }
   LifecycleEventEffect(Lifecycle.Event.ON_STOP) { kb.releaseAll() }
   LaunchedEffect(state is LinkState.Online) { if (state !is LinkState.Online) kb.releaseAll() }
 
-  Column(
-    Modifier
-      .fillMaxSize()
-      .background(Jn.Black)
-      .padding(horizontal = 8.dp, vertical = 6.dp),
-    verticalArrangement = Arrangement.spacedBy(8.dp),
-  ) {
-    KeyboardTabBar(
-      selected = tab,
-      onSelect = {
-        ClickSound.play(ClickTone.TAB)
-        tab = it
-      },
-      modifier = Modifier.fillMaxWidth(),
-    )
-
-    AnimatedContent(
-      targetState = tab,
-      modifier = Modifier.weight(1f).fillMaxWidth(),
-      transitionSpec = {
-        val dir = if (targetState > initialState) 1 else -1
-        (fadeIn(spring(stiffness = Spring.StiffnessMedium)) + slideInHorizontally { dir * it / 6 })
-          .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessHigh)) + slideOutHorizontally { -dir * it / 6 })
-      },
-      label = "kb-tab",
-    ) { current ->
-      when (current) {
-        0 -> QwertyTab(kb, Modifier.fillMaxSize())
-        1 -> FunctionKeysTab(kb, Modifier.fillMaxSize())
-        else -> NumpadTab(kb, Modifier.fillMaxSize())
-      }
-    }
-  }
-}
-
-@Composable
-private fun KeyboardTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-  val shape = RoundedCornerShape(12.dp)
-  val itemShape = RoundedCornerShape(9.dp)
-  Row(
-    modifier = modifier
-      .neuPressed(12.dp)
-      .clip(shape)
-      .padding(4.dp),
-    horizontalArrangement = Arrangement.spacedBy(4.dp),
-  ) {
-    listOf("QWERTY", "Function", "Numpad").forEachIndexed { idx, title ->
-      val active = selected == idx
-      Box(
-        modifier = Modifier
-          .weight(1f)
-          .then(if (active) Modifier.neuRaised(9.dp, elevation = 3.dp, color = Jn.Red) else Modifier)
-          .clip(itemShape)
-          .clickable { onSelect(idx) }
-          .padding(vertical = 7.dp),
-        contentAlignment = Alignment.Center,
-      ) {
-        Text(
-          text = title,
-          style = MaterialTheme.typography.labelLarge,
-          fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-          color = if (active) Jn.White else Jn.Muted,
-          maxLines = 1,
-        )
-      }
-    }
-  }
-}
-
-/** Portrait-first QWERTY layout inspired by the reference PC Remote app: comfortable key heights, no stretched rows. */
-@Composable
-private fun QwertyTab(kb: KeyboardModel, modifier: Modifier = Modifier) {
-  var symMode by rememberSaveable { mutableStateOf(false) }
-
-  val utilRow = remember {
+  val mediaRow = remember {
     listOf(
-      word(Vk.ESC, "Esc", 1f, "Escape", muted = true),
-      word(Vk.TAB, "Tab", 1f, "Tab", muted = true),
-      mod(Vk.CTRL, "Ctrl", 1.1f),
-      mod(Vk.ALT, "Alt", 1f),
-      mod(Vk.WIN, "Win", 1f, "Windows key"),
-      iconKey(Vk.LEFT, Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Left arrow", 0.9f, repeat = true, muted = true),
-      iconKey(Vk.UP, Icons.Filled.KeyboardArrowUp, "Up arrow", 0.9f, repeat = true, muted = true),
-      iconKey(Vk.DOWN, Icons.Filled.KeyboardArrowDown, "Down arrow", 0.9f, repeat = true, muted = true),
-      iconKey(Vk.RIGHT, Icons.AutoMirrored.Filled.KeyboardArrowRight, "Right arrow", 0.9f, repeat = true, muted = true),
-      word(Vk.DELETE, "Del", 1f, "Delete", repeat = true, muted = true),
+      iconKey(Vk.PREV_TRACK, Icons.Filled.SkipPrevious, "Previous track", muted = true),
+      iconKey(Vk.PLAY_PAUSE, Icons.Filled.PlayArrow, "Play or pause", muted = true),
+      iconKey(Vk.NEXT_TRACK, Icons.Filled.SkipNext, "Next track", muted = true),
+      iconKey(Vk.VOL_MUTE, Icons.AutoMirrored.Filled.VolumeOff, "Mute", muted = true),
+      iconKey(Vk.VOL_DOWN, Icons.AutoMirrored.Filled.VolumeDown, "Volume down", repeat = true, muted = true),
+      iconKey(Vk.VOL_UP, Icons.AutoMirrored.Filled.VolumeUp, "Volume up", repeat = true, muted = true),
+      word(Vk.PRTSC, "PrtSc", desc = "Print Screen", muted = true),
+      word(Vk.SCROLL, "ScrLk", desc = "Scroll Lock", muted = true),
+      word(Vk.PAUSE, "Pause", desc = "Pause", muted = true),
+    )
+  }
+
+  val fnRow1 = remember { (1..6).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } }
+  val fnRow2 = remember { (7..12).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } }
+
+  val numpadRows = remember {
+    listOf(
+      listOf(
+        word(VK_NUMLOCK, "Num", desc = "Num Lock", muted = true),
+        word(0x6F, "N /", desc = "Numpad divide", repeat = true, muted = true),
+        word(0x6A, "N *", desc = "Numpad multiply", repeat = true, muted = true),
+        word(0x6D, "N -", desc = "Numpad minus", repeat = true, muted = true),
+        word(0x6B, "N +", desc = "Numpad plus", repeat = true, muted = true),
+      ),
+      listOf(
+        word(0x67, "N7", desc = "Numpad 7", repeat = true),
+        word(0x68, "N8", desc = "Numpad 8", repeat = true),
+        word(0x69, "N9", desc = "Numpad 9", repeat = true),
+        word(0x64, "N4", desc = "Numpad 4", repeat = true),
+        word(0x65, "N5", desc = "Numpad 5", repeat = true),
+      ),
+      listOf(
+        word(0x66, "N6", desc = "Numpad 6", repeat = true),
+        word(0x61, "N1", desc = "Numpad 1", repeat = true),
+        word(0x62, "N2", desc = "Numpad 2", repeat = true),
+        word(0x63, "N3", desc = "Numpad 3", repeat = true),
+        word(0x60, "N0", desc = "Numpad 0", repeat = true),
+        word(0x6E, "N.", desc = "Numpad decimal", repeat = true),
+      ),
+    )
+  }
+
+  val navRow = remember {
+    listOf(
+      word(Vk.ESC, "Esc", desc = "Escape", muted = true),
+      word(Vk.TAB, "Tab", desc = "Tab", muted = true),
+      word(Vk.INSERT, "Ins", desc = "Insert", muted = true),
+      word(Vk.HOME, "Home", desc = "Home", muted = true),
+      word(Vk.PGUP, "PgUp", desc = "Page Up", repeat = true, muted = true),
+      word(Vk.PGDN, "PgDn", desc = "Page Down", repeat = true, muted = true),
+      word(Vk.END, "End", desc = "End", muted = true),
+      word(Vk.MENU, "Menu", desc = "Menu key", muted = true),
+      word(Vk.DELETE, "Del", desc = "Delete", repeat = true, muted = true),
     )
   }
 
@@ -329,202 +280,58 @@ private fun QwertyTab(kb: KeyboardModel, modifier: Modifier = Modifier) {
       sym(Vk.QUOTE, "'", "\"", "Apostrophe"),
     )
   }
-  val symRow2 = remember {
+
+  val symArrowRow = remember {
     listOf(
       sym(Vk.COMMA, ",", "<", "Comma"),
       sym(Vk.PERIOD, ".", ">", "Period"),
       sym(Vk.SLASH, "/", "?", "Slash"),
-      word(Vk.HOME, "Home", 1.2f, muted = true),
-      word(Vk.END, "End", 1.2f, muted = true),
-      word(Vk.PGUP, "PgUp", 1.2f, repeat = true, muted = true),
-      word(Vk.PGDN, "PgDn", 1.2f, repeat = true, muted = true),
-      iconKey(Vk.BACK, Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", 1.4f, repeat = true, muted = true),
+      iconKey(Vk.LEFT, Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Left arrow", repeat = true, muted = true),
+      iconKey(Vk.UP, Icons.Filled.KeyboardArrowUp, "Up arrow", repeat = true, muted = true),
+      iconKey(Vk.DOWN, Icons.Filled.KeyboardArrowDown, "Down arrow", repeat = true, muted = true),
+      iconKey(Vk.RIGHT, Icons.AutoMirrored.Filled.KeyboardArrowRight, "Right arrow", repeat = true, muted = true),
+    )
+  }
+
+  val bottomRow = remember {
+    listOf(
+      KeyDef(Vk.CAPS, 1.15f, "Caps", desc = "Caps Lock", kind = Kind.CAPS, muted = true),
+      mod(Vk.CTRL, "Ctrl", 1.15f),
+      mod(Vk.WIN, "Win", 1.05f, "Windows key"),
+      mod(Vk.ALT, "Alt", 1.05f),
+      iconKey(Vk.SPACE, Icons.Filled.SpaceBar, "Space", 3.6f, repeat = true, muted = true),
+      iconKey(Vk.ENTER, Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", 1.6f),
     )
   }
 
   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Column(
-      modifier = modifier.verticalScroll(rememberScrollState()),
-      verticalArrangement = Arrangement.Bottom,
+      Modifier
+        .fillMaxSize()
+        .background(Jn.Black)
+        .padding(horizontal = 6.dp, vertical = 6.dp),
+      verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-      Spacer(Modifier.weight(1f, fill = true))
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        KeyRow(utilRow, kb, height = 40.dp)
-        KeyRow(numRow, kb, height = 46.dp)
-        if (!symMode) {
-          KeyRow(qRow, kb, height = 48.dp)
-          KeyRow(aRow, kb, height = 48.dp, horizontalPad = 14.dp)
-          KeyRow(zRow, kb, height = 48.dp)
-        } else {
-          KeyRow(symRow1, kb, height = 48.dp)
-          KeyRow(symRow2, kb, height = 48.dp)
-        }
-        // Bottom row: ?123 / ABC toggle, Caps, Space, comma, period, Enter
-        Row(Modifier.fillMaxWidth().height(50.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-          val shape = RoundedCornerShape(Ui.KeyRadius)
-          Box(
-            modifier = Modifier
-              .weight(1.4f)
-              .fillMaxHeight()
-              .then(if (symMode) Modifier.neuPressed(Ui.KeyRadius, Jn.Red) else Modifier.neuRaised(Ui.KeyRadius, elevation = 3.dp, color = Jn.Card))
-              .clip(shape)
-              .clickable {
-                ClickSound.play(ClickTone.MOD)
-                symMode = !symMode
-              },
-            contentAlignment = Alignment.Center,
-          ) {
-            Text(
-              if (symMode) "ABC" else "?123",
-              fontSize = 13.sp,
-              fontWeight = FontWeight.SemiBold,
-              color = if (symMode) Jn.White else Jn.Muted,
-              maxLines = 1,
-            )
-          }
-          Box(Modifier.weight(1.1f).fillMaxHeight()) {
-            KeyCap(KeyDef(Vk.CAPS, 1f, "Caps", desc = "Caps Lock", kind = Kind.CAPS, muted = true), kb, Modifier.fillMaxSize())
-          }
-          Box(Modifier.weight(3.8f).fillMaxHeight()) {
-            KeyCap(iconKey(Vk.SPACE, Icons.Filled.SpaceBar, "Space", 1f, repeat = true, muted = true), kb, Modifier.fillMaxSize())
-          }
-          Box(Modifier.weight(1f).fillMaxHeight()) {
-            KeyCap(sym(Vk.COMMA, ",", "<", "Comma"), kb, Modifier.fillMaxSize())
-          }
-          Box(Modifier.weight(1f).fillMaxHeight()) {
-            KeyCap(sym(Vk.PERIOD, ".", ">", "Period"), kb, Modifier.fillMaxSize())
-          }
-          Box(Modifier.weight(1.7f).fillMaxHeight()) {
-            KeyCap(iconKey(Vk.ENTER, Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", 1f), kb, Modifier.fillMaxSize())
-          }
-        }
-      }
+      KeyRow(mediaRow, kb, Modifier.weight(0.9f))
+      KeyRow(fnRow1, kb, Modifier.weight(0.9f))
+      KeyRow(fnRow2, kb, Modifier.weight(0.9f))
+      numpadRows.forEach { row -> KeyRow(row, kb, Modifier.weight(0.9f)) }
+      KeyRow(navRow, kb, Modifier.weight(0.95f))
+      KeyRow(numRow, kb, Modifier.weight(1.05f))
+      KeyRow(qRow, kb, Modifier.weight(1.1f))
+      KeyRow(aRow, kb, Modifier.weight(1.1f), horizontalPad = 14.dp)
+      KeyRow(zRow, kb, Modifier.weight(1.1f))
+      KeyRow(symRow1, kb, Modifier.weight(1.0f))
+      KeyRow(symArrowRow, kb, Modifier.weight(1.0f))
+      KeyRow(bottomRow, kb, Modifier.weight(1.15f))
     }
   }
 }
 
 @Composable
-private fun FunctionKeysTab(kb: KeyboardModel, modifier: Modifier = Modifier) {
-  val fnGrid = remember { (1..12).map { word(Vk.f(it), "F$it", desc = "F$it") }.chunked(4) }
-  val navGrid = remember {
-    listOf(
-      listOf(
-        word(Vk.ESC, "Esc", desc = "Escape", muted = true),
-        word(Vk.INSERT, "Ins", desc = "Insert"),
-        word(Vk.HOME, "Home", desc = "Home"),
-        word(Vk.PGUP, "PgUp", desc = "Page Up", repeat = true),
-      ),
-      listOf(
-        word(Vk.PRTSC, "PrtSc", desc = "Print Screen"),
-        word(Vk.DELETE, "Del", desc = "Delete", repeat = true),
-        word(Vk.END, "End", desc = "End"),
-        word(Vk.PGDN, "PgDn", desc = "Page Down", repeat = true),
-      ),
-      listOf(
-        word(Vk.SCROLL, "ScrLk", desc = "Scroll Lock", muted = true),
-        word(Vk.PAUSE, "Pause", desc = "Pause", muted = true),
-        word(Vk.MENU, "Menu", desc = "Menu key", muted = true),
-        word(Vk.TAB, "Tab", desc = "Tab", muted = true),
-      ),
-    )
-  }
-  val modRow = remember {
-    listOf(mod(Vk.CTRL, "Ctrl"), mod(Vk.SHIFT, "Shift"), mod(Vk.ALT, "Alt"), mod(Vk.WIN, "Win", desc = "Windows key"))
-  }
-  val mediaGrid = remember {
-    listOf(
-      listOf(
-        iconKey(Vk.PREV_TRACK, Icons.Filled.SkipPrevious, "Previous track"),
-        iconKey(Vk.PLAY_PAUSE, Icons.Filled.PlayArrow, "Play or pause"),
-        iconKey(Vk.NEXT_TRACK, Icons.Filled.SkipNext, "Next track"),
-      ),
-      listOf(
-        iconKey(Vk.VOL_MUTE, Icons.AutoMirrored.Filled.VolumeOff, "Mute"),
-        iconKey(Vk.VOL_DOWN, Icons.AutoMirrored.Filled.VolumeDown, "Volume down", repeat = true),
-        iconKey(Vk.VOL_UP, Icons.AutoMirrored.Filled.VolumeUp, "Volume up", repeat = true),
-      ),
-    )
-  }
-
-  Column(
-    modifier = modifier.verticalScroll(rememberScrollState()).padding(top = 4.dp),
-    verticalArrangement = Arrangement.spacedBy(10.dp),
-  ) {
-    SectionLabel("Function keys")
-    fnGrid.forEach { row -> KeyRow(row, kb, height = 48.dp) }
-    SectionLabel("Navigation & system")
-    navGrid.forEach { row -> KeyRow(row, kb, height = 46.dp) }
-    SectionLabel("Modifiers")
-    KeyRow(modRow, kb, height = 46.dp)
-    SectionLabel("Media")
-    mediaGrid.forEach { row -> KeyRow(row, kb, height = 48.dp) }
-  }
-}
-
-@Composable
-private fun NumpadTab(kb: KeyboardModel, modifier: Modifier = Modifier) {
-  val rows = remember {
-    listOf(
-      listOf(
-        word(VK_NUMLOCK, "Num", desc = "Num Lock", muted = true),
-        word(0x6F, "/", desc = "Divide", repeat = true, muted = true),
-        word(0x6A, "*", desc = "Multiply", repeat = true, muted = true),
-        word(0x6D, "-", desc = "Subtract", repeat = true, muted = true),
-      ),
-      listOf(
-        word(0x67, "7", desc = "Numpad 7", repeat = true),
-        word(0x68, "8", desc = "Numpad 8", repeat = true),
-        word(0x69, "9", desc = "Numpad 9", repeat = true),
-        word(0x6B, "+", desc = "Add", repeat = true, muted = true),
-      ),
-      listOf(
-        word(0x64, "4", desc = "Numpad 4", repeat = true),
-        word(0x65, "5", desc = "Numpad 5", repeat = true),
-        word(0x66, "6", desc = "Numpad 6", repeat = true),
-        iconKey(Vk.BACK, Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", repeat = true, muted = true),
-      ),
-      listOf(
-        word(0x61, "1", desc = "Numpad 1", repeat = true),
-        word(0x62, "2", desc = "Numpad 2", repeat = true),
-        word(0x63, "3", desc = "Numpad 3", repeat = true),
-        iconKey(Vk.ENTER, Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", muted = false),
-      ),
-      listOf(
-        word(0x60, "0", w = 2f, desc = "Numpad 0", repeat = true),
-        word(0x6E, ".", desc = "Decimal", repeat = true),
-        word(Vk.DELETE, "Del", desc = "Delete", repeat = true, muted = true),
-      ),
-    )
-  }
-
-  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-    Column(
-      modifier = modifier.verticalScroll(rememberScrollState()),
-      verticalArrangement = Arrangement.Bottom,
-    ) {
-      Spacer(Modifier.weight(1f, fill = true))
-      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { row -> KeyRow(row, kb, height = 58.dp, gap = 8.dp) }
-      }
-    }
-  }
-}
-
-@Composable
-private fun SectionLabel(text: String) {
-  Text(
-    text.uppercase(),
-    style = MaterialTheme.typography.labelSmall,
-    color = Jn.Muted,
-    letterSpacing = 1.sp,
-    modifier = Modifier.padding(horizontal = 4.dp),
-  )
-}
-
-@Composable
-private fun KeyRow(keys: List<KeyDef>, kb: KeyboardModel, height: Dp, gap: Dp = 5.dp, horizontalPad: Dp = 0.dp) {
+private fun KeyRow(keys: List<KeyDef>, kb: KeyboardModel, modifier: Modifier, gap: Dp = 4.dp, horizontalPad: Dp = 0.dp) {
   Row(
-    Modifier.fillMaxWidth().padding(horizontal = horizontalPad).height(height),
+    modifier.fillMaxWidth().padding(horizontal = horizontalPad),
     horizontalArrangement = Arrangement.spacedBy(gap),
   ) {
     keys.forEach { k ->
@@ -587,14 +394,13 @@ private fun KeyCap(k: KeyDef, kb: KeyboardModel, modifier: Modifier) {
     }
   }
 
-  val shape = RoundedCornerShape(Ui.KeyRadius)
   HoldButton(
     onDown = onDown,
     onUp = { onUp() },
     modifier = modifier,
     description = k.desc ?: text,
     color = containerColor,
-    shape = shape,
+    shape = RoundedCornerShape(Ui.KeyRadius),
   ) { pressed ->
     KeyFace(text, sub, k.icon, k.desc, pressed, lit, k.muted)
   }

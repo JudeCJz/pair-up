@@ -6,40 +6,39 @@ import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
@@ -66,6 +65,9 @@ import com.pcremote.app.SpeakerState
 import com.pcremote.app.data.TransferState
 import com.pcremote.app.data.Transfers
 import com.pcremote.app.net.Streams
+import com.pcremote.app.ui.ClickSound
+import com.pcremote.app.ui.ClickTone
+import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.NeuCard
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
@@ -87,8 +89,28 @@ fun MoreScreen(onGamepad: () -> Unit) {
     ScreenshotsGalleryScreen(onBack = { showScreenshots = false })
     return
   }
+  var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  clipboardHistory?.let { items ->
+    val cm = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    ClipboardHistoryScreen(
+      items = items,
+      onBack = { clipboardHistory = null },
+      onCopy = { entry ->
+        ClickSound.play(ClickTone.SOFT)
+        cm?.setPrimaryClip(ClipData.newPlainText("From PC", entry))
+        Toast.makeText(context, "Copied to phone", Toast.LENGTH_SHORT).show()
+      },
+      onRefresh = {
+        scope.launch {
+          val list = runCatching { withContext(Dispatchers.IO) { Streams.getPcClipboardHistory(context) } }.getOrNull()
+          if (list != null) clipboardHistory = list
+        }
+      },
+    )
+    return
+  }
   val stats by com.pcremote.app.ui.app.conn.stats.collectAsState()
   val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
   androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -124,7 +146,7 @@ fun MoreScreen(onGamepad: () -> Unit) {
     OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
     OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
     SpeakerCard()
-    ClipboardCard()
+    ClipboardCard(onOpenHistory = { clipboardHistory = it })
     // v1.4 A entries
     V14aMoreEntries()
     // /v1.4 A entries
@@ -222,12 +244,11 @@ private fun SpeakerCard() {
  * browse the PC's folders and download from them, and how files come from the PC by themselves.
  */
 @Composable
-private fun ClipboardCard() {
+private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var busy by remember { mutableStateOf(false) }
   var result by remember { mutableStateOf<String?>(null) }
-  var history by remember { mutableStateOf<List<String>?>(null) }
   val cm = context.getSystemService(ClipboardManager::class.java)
 
   fun run(block: suspend () -> String) {
@@ -283,7 +304,7 @@ private fun ClipboardCard() {
             null
           }
           if (list != null) {
-            if (list.isEmpty()) result = "PC clipboard history is empty" else history = list
+            if (list.isEmpty()) result = "PC clipboard history is empty" else onOpenHistory(list)
           }
           busy = false
         }
@@ -298,34 +319,83 @@ private fun ClipboardCard() {
       Note(it)
     }
   }
-  history?.let { items ->
-    AlertDialog(
-      onDismissRequest = { history = null },
-      title = { Text("PC clipboard history") },
-      text = {
-        LazyColumn(Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-          items(items) { entry ->
-            NeuCard(
-              onClick = {
-                cm?.setPrimaryClip(ClipData.newPlainText("From PC", entry))
-                Toast.makeText(context, "Copied to phone", Toast.LENGTH_SHORT).show()
-                history = null
-              },
-              modifier = Modifier.fillMaxWidth(),
-            ) {
+}
+
+@Composable
+private fun ClipboardHistoryScreen(
+  items: List<String>,
+  onBack: () -> Unit,
+  onCopy: (String) -> Unit,
+  onRefresh: () -> Unit,
+) {
+  BackHandler(onBack = onBack)
+  var expandedIdx by remember { mutableStateOf<Int?>(null) }
+
+  Column(Modifier.fillMaxSize().background(Jn.Black)) {
+    Row(
+      Modifier.fillMaxWidth().padding(top = 8.dp, end = Ui.ScreenPadding),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
+      Column(Modifier.weight(1f)) {
+        Text("PC clipboard history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
+        Text("${items.size} ${if (items.size == 1) "entry" else "entries"} · tap to copy", style = MaterialTheme.typography.labelSmall, color = Jn.Muted)
+      }
+      IconButton(onClick = onRefresh) {
+        Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Jn.Red)
+      }
+    }
+
+    if (items.isEmpty()) {
+      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Note("PC clipboard history is empty.")
+      }
+    } else {
+      LazyColumn(
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        contentPadding = PaddingValues(Ui.ScreenPadding),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+      ) {
+        itemsIndexed(items) { idx, entry ->
+          val expanded = expandedIdx == idx
+          NeuCard(onClick = { onCopy(entry) }, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                  if (idx == 0) "#1 · Latest" else "#${idx + 1}",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = if (idx == 0) Jn.Red else Jn.Muted,
+                  modifier = Modifier.weight(1f),
+                )
+                Text(
+                  "${entry.length} chars",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Jn.Muted,
+                )
+                IconButton(onClick = { onCopy(entry) }, modifier = Modifier.size(32.dp)) {
+                  Icon(Icons.Filled.ContentCopy, contentDescription = "Copy", tint = Jn.White, modifier = Modifier.size(16.dp))
+                }
+              }
               Text(
                 entry,
-                style = MaterialTheme.typography.bodySmall,
-                color = com.pcremote.app.ui.Jn.White,
-                maxLines = 3,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Jn.White,
+                maxLines = if (expanded) Int.MAX_VALUE else 8,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(12.dp),
               )
+              if (entry.length > 220 || entry.count { it == '\n' } >= 7) {
+                TextButton(
+                  onClick = { expandedIdx = if (expanded) null else idx },
+                  contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                ) {
+                  Text(if (expanded) "Show less" else "Show full text", color = Jn.Red)
+                }
+              }
             }
           }
         }
-      },
-      confirmButton = { TextButton(onClick = { history = null }) { Text("Close") } },
-    )
+      }
+    }
   }
 }
