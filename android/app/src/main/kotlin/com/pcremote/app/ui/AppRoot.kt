@@ -117,8 +117,8 @@ enum class Tab(val title: String, val icon: ImageVector) {
   }
 }
 
-/** Top-level tabs hosted in the horizontal pager (Screen View is separate and never paged). */
-private val PAGER_TABS = listOf(Tab.TOUCHPAD, Tab.KEYBOARD, Tab.FILES, Tab.MORE)
+/** Top-level tabs hosted in the horizontal pager (full-screen Screen View opens separately). */
+private val PAGER_TABS = listOf(Tab.TOUCHPAD, Tab.KEYBOARD, Tab.SCREEN, Tab.FILES, Tab.MORE)
 
 /** Wording shared with the PC tray menu (desktop/src/tray.rs POWER_LABEL). */
 const val POWER_LABEL = "Allow power controls (sleep, sign out, restart, shut down)"
@@ -183,14 +183,13 @@ private fun FollowPcAddress(pc: SavedPc, state: LinkState) {
 @Composable
 private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () -> Unit) {
   var tab by tabState
-  var lastTab by rememberSaveable { mutableIntStateOf(Tab.TOUCHPAD.ordinal) }
   // A saved index from before a tab was removed falls back to Touchpad instead of crashing.
   if (tab !in Tab.entries.indices) tab = Tab.TOUCHPAD.ordinal
-  if (lastTab !in Tab.entries.indices || lastTab == Tab.SCREEN.ordinal) lastTab = Tab.TOUCHPAD.ordinal
   var showSettings by rememberSaveable { mutableStateOf(false) }
   var showSheet by rememberSaveable { mutableStateOf(false) }
   var showPowerBar by rememberSaveable { mutableStateOf(false) }
   var showGamepad by rememberSaveable { mutableStateOf(false) }
+  var streamingScreen by rememberSaveable { mutableStateOf(false) }
   var screenDisplayIndex by rememberSaveable { mutableIntStateOf(0) }
   val state by app.conn.state.collectAsState()
   val caps by app.conn.caps.collectAsState()
@@ -234,8 +233,14 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     return
   }
 
-  if (tab == Tab.SCREEN.ordinal) {
-    ScreenViewScreen(displayIndex = screenDisplayIndex, onExit = { screenDisplayIndex = 0; tab = lastTab })
+  if (streamingScreen) {
+    ScreenViewScreen(
+      displayIndex = screenDisplayIndex,
+      onExit = {
+        streamingScreen = false
+        screenDisplayIndex = 0
+      },
+    )
     return
   }
 
@@ -278,7 +283,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 
   val inMoreSub = tab == Tab.MORE.ordinal &&
     (com.pcremote.app.ui.screens.MoreNav.macros || com.pcremote.app.ui.screens.MoreNav.inSubPage)
-  val useSubHeader = tab == Tab.FILES.ordinal || inMoreSub
+  val useSubHeader = tab == Tab.FILES.ordinal || tab == Tab.SCREEN.ordinal || inMoreSub
   val barTitle = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subTitle ?: "" else Tab.entries[tab].title
   val subBack = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subBack else null
   val subAction = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subAction else null
@@ -334,24 +339,19 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
               .clip(shape)
               .clickable {
                 ClickSound.play(ClickTone.TAB)
-                if (t == Tab.SCREEN) {
-                  lastTab = tab
+                val target = PAGER_TABS.indexOf(t)
+                if (target >= 0 && target != pagerState.currentPage) {
+                  pendingPillTarget = target
                   tab = t.ordinal
-                } else {
-                  val target = PAGER_TABS.indexOf(t)
-                  if (target >= 0 && target != pagerState.currentPage) {
-                    pendingPillTarget = target
-                    tab = t.ordinal
-                    scope.launch {
-                      try {
-                        pagerState.animateScrollToPage(target)
-                      } finally {
-                        if (pendingPillTarget == target) pendingPillTarget = -1
-                      }
+                  scope.launch {
+                    try {
+                      pagerState.animateScrollToPage(target)
+                    } finally {
+                      if (pendingPillTarget == target) pendingPillTarget = -1
                     }
-                  } else if (target >= 0) {
-                    tab = t.ordinal
                   }
+                } else if (target >= 0) {
+                  tab = t.ordinal
                 }
               },
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -378,6 +378,14 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
           when (PAGER_TABS[page]) {
             Tab.TOUCHPAD -> TouchpadScreen()
             Tab.KEYBOARD -> KeyboardScreen()
+            Tab.SCREEN -> com.pcremote.app.ui.screens.SecondDisplayScreen(
+              onBack = null,
+              isActive = PAGER_TABS[pagerState.currentPage] == Tab.SCREEN,
+              onOpenDisplay = { idx ->
+                screenDisplayIndex = idx
+                streamingScreen = true
+              },
+            )
             Tab.FILES -> FileBrowserScreen(
               onBack = { tab = Tab.TOUCHPAD.ordinal },
               isActive = PAGER_TABS[pagerState.currentPage] == Tab.FILES,
@@ -389,8 +397,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
               onGamepad = { showGamepad = true },
               onOpenDisplay = { idx ->
                 screenDisplayIndex = idx
-                lastTab = tab
-                tab = Tab.SCREEN.ordinal
+                streamingScreen = true
               },
             )
             Tab.SCREEN -> {}

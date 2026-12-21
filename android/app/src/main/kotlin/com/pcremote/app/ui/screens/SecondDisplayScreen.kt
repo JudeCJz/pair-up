@@ -64,10 +64,11 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun SecondDisplayScreen(
-  onBack: () -> Unit,
+  onBack: (() -> Unit)? = null,
+  isActive: Boolean = true,
   onOpenDisplay: (Int) -> Unit,
 ) {
-  BackHandler(onBack = onBack)
+  if (onBack != null) BackHandler(enabled = isActive, onBack = onBack)
 
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -105,18 +106,22 @@ fun SecondDisplayScreen(
     }
   }
 
-  DisposableEffect(Unit) {
-    MoreNav.subTitle = "Second display"
-    MoreNav.subBack = onBack
-    MoreNav.subAction = {
-      IconButton(onClick = { ClickSound.play(ClickTone.SOFT); loadDisplays() }) {
-        Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Jn.Red)
+  DisposableEffect(isActive) {
+    if (isActive) {
+      MoreNav.subTitle = if (onBack != null) "Second display" else "Display"
+      MoreNav.subBack = onBack
+      MoreNav.subAction = {
+        IconButton(onClick = { ClickSound.play(ClickTone.SOFT); loadDisplays() }) {
+          Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Jn.Red)
+        }
       }
     }
     onDispose {
-      MoreNav.subTitle = null
-      MoreNav.subBack = null
-      MoreNav.subAction = null
+      if (isActive) {
+        MoreNav.subTitle = null
+        MoreNav.subBack = null
+        MoreNav.subAction = null
+      }
     }
   }
 
@@ -130,7 +135,8 @@ fun SecondDisplayScreen(
       .padding(Ui.ScreenPadding),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // Prominent action: Duplicate PC screen on phone
+    // Watch PC on phone
+    SectionTitle("WATCH PC ON PHONE")
     Button(
       onClick = {
         ClickSound.play(ClickTone.ACTION)
@@ -142,7 +148,7 @@ fun SecondDisplayScreen(
     ) {
       Icon(Icons.Filled.Smartphone, contentDescription = null, modifier = Modifier.size(20.dp))
       Spacer(Modifier.size(10.dp))
-      Text("Duplicate PC screen on phone", fontWeight = FontWeight.SemiBold)
+      Text("Watch PC screen on phone", fontWeight = FontWeight.SemiBold)
     }
 
     // Connected PC displays
@@ -227,6 +233,29 @@ fun SecondDisplayScreen(
       }
     }
 
+    // Show phone on PC
+    SectionTitle("SHOW PHONE ON PC")
+    NeuCard(
+      onClick = {
+        ClickSound.play(ClickTone.ACTION)
+        ExtraScreens.show(ExtraScreen.PROJECTOR)
+      },
+      modifier = Modifier.fillMaxWidth(),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth().padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(Icons.Filled.CastConnected, contentDescription = null, tint = Jn.Red, modifier = Modifier.size(26.dp))
+        Spacer(Modifier.size(14.dp))
+        Column(Modifier.weight(1f)) {
+          Text("Cast phone to PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
+          Text("Show phone screen, camera, or photos on the PC", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Jn.Muted)
+      }
+    }
+
     // Windows display mode
     SectionTitle("WINDOWS DISPLAY MODE")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -267,29 +296,6 @@ fun SecondDisplayScreen(
         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Jn.Red)
       }
       modeNote?.let { Note(it) }
-    }
-
-    // Shortcut to Show phone on PC
-    SectionTitle("PHONE TO PC")
-    NeuCard(
-      onClick = {
-        ClickSound.play(ClickTone.ACTION)
-        ExtraScreens.show(ExtraScreen.PROJECTOR)
-      },
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Row(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(Icons.Filled.CastConnected, contentDescription = null, tint = Jn.Red, modifier = Modifier.size(26.dp))
-        Spacer(Modifier.size(14.dp))
-        Column(Modifier.weight(1f)) {
-          Text("Show phone on PC", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
-          Text("Cast this phone's screen to the PC", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
-        }
-        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Jn.Muted)
-      }
     }
 
     Spacer(Modifier.height(8.dp))

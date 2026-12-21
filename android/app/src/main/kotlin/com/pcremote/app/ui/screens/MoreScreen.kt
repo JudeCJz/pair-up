@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,22 +32,31 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeDown
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.Button
@@ -56,6 +66,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -63,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -70,6 +83,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -98,7 +113,6 @@ fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
   var showSlides by rememberSaveable { mutableStateOf(false) }
   var showScreenshots by rememberSaveable { mutableStateOf(false) }
   var showStorage by rememberSaveable { mutableStateOf(false) }
-  var showMedia by rememberSaveable { mutableStateOf(false) }
   var showSecondDisplay by rememberSaveable { mutableStateOf(false) }
   var storageInitialRoot by remember { mutableStateOf<com.pcremote.app.data.PhoneRoot?>(null) }
   var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
@@ -109,14 +123,13 @@ fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
       showStorage = true
     }
   }
-  val inSub = showSlides || showScreenshots || showStorage || showMedia || showSecondDisplay || clipboardHistory != null
+  val inSub = showSlides || showScreenshots || showStorage || showSecondDisplay || clipboardHistory != null
   LaunchedEffect(inSub) { MoreNav.inSubPage = inSub }
   LaunchedEffect(MoreNav.inSubPage) {
     if (!MoreNav.inSubPage) {
       showSlides = false
       showScreenshots = false
       showStorage = false
-      showMedia = false
       showSecondDisplay = false
       clipboardHistory = null
     }
@@ -135,10 +148,6 @@ fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
       initialRoot = storageInitialRoot,
       onBack = { showStorage = false; storageInitialRoot = null },
     )
-    return
-  }
-  if (showMedia) {
-    MediaScreen(onBack = { showMedia = false })
     return
   }
   if (showSecondDisplay) {
@@ -199,7 +208,7 @@ fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
         }
         "gamepad" -> OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
         "slides" -> OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
-        "media" -> OpenCard(Icons.Outlined.MusicNote, "Media controls", "Playback & volume") { showMedia = true }
+        "media" -> MediaCard()
         "phone_storage" -> OpenCard(Icons.Filled.Folder, "Phone storage", "") { showStorage = true }
         "speaker" -> SpeakerCard()
         "clipboard" -> ClipboardCard(onOpenHistory = { clipboardHistory = it })
@@ -246,6 +255,164 @@ private fun FeatureCard(icon: ImageVector, title: String, subtitle: String, trai
         trailing?.invoke()
       }
       body()
+    }
+  }
+}
+
+@Composable
+private fun MediaCard() {
+  val conn = com.pcremote.app.ui.app.conn
+  val media by conn.media.collectAsState()
+  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+  val scope = rememberCoroutineScope()
+  var expanded by rememberSaveable { mutableStateOf(false) }
+  var draggingVolume by remember { mutableStateOf(false) }
+  var sliderVolume by remember { mutableFloatStateOf((media?.volume ?: 50).toFloat()) }
+  var optimisticPlaying by remember { mutableStateOf<Boolean?>(null) }
+  var optimisticMuted by remember { mutableStateOf<Boolean?>(null) }
+
+  LaunchedEffect(Unit) {
+    lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+      while (true) {
+        conn.requestMediaInfo()
+        kotlinx.coroutines.delay(1500)
+      }
+    }
+  }
+  LaunchedEffect(media) {
+    optimisticPlaying = null
+    optimisticMuted = null
+  }
+  LaunchedEffect(media?.volume, draggingVolume) {
+    if (!draggingVolume) {
+      media?.volume?.let { sliderVolume = it.toFloat().coerceIn(0f, 100f) }
+    }
+  }
+
+  val playing = optimisticPlaying ?: (media?.playing == true)
+  val muted = optimisticMuted ?: (media?.muted == true)
+
+  fun sendMediaKey(vk: Int) {
+    ClickSound.play(ClickTone.ACTION)
+    when (vk) {
+      com.pcremote.app.data.Vk.PLAY_PAUSE -> optimisticPlaying = !playing
+      com.pcremote.app.data.Vk.STOP -> optimisticPlaying = false
+      com.pcremote.app.data.Vk.VOL_MUTE -> optimisticMuted = !muted
+    }
+    conn.tap(vk)
+    scope.launch {
+      kotlinx.coroutines.delay(150)
+      conn.requestMediaInfo()
+    }
+  }
+
+  val title = media?.title?.takeIf { it.isNotBlank() } ?: "Nothing playing"
+  val artist = media?.artist?.takeIf { it.isNotBlank() }
+
+  NeuCard(modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.size(16.dp))
+        Column(Modifier.weight(1f)) {
+          Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(
+            text = artist ?: if (playing) "Playing" else "Media controls",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+        Icon(
+          if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+          contentDescription = if (expanded) "Collapse" else "Expand",
+          tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+      Spacer(Modifier.height(10.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.PREV_TRACK) }) {
+          Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track", tint = Jn.White)
+        }
+        Box(
+          modifier = Modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Jn.Red)
+            .clickable { sendMediaKey(com.pcremote.app.data.Vk.PLAY_PAUSE) },
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            imageVector = if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            contentDescription = if (playing) "Pause" else "Play",
+            tint = Color.White,
+          )
+        }
+        IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.STOP) }) {
+          Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = Jn.White)
+        }
+        IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.NEXT_TRACK) }) {
+          Icon(Icons.Filled.SkipNext, contentDescription = "Next track", tint = Jn.White)
+        }
+        IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.VOL_MUTE) }) {
+          Icon(
+            if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+            contentDescription = "Mute",
+            tint = if (muted) Jn.Red else Jn.White,
+          )
+        }
+      }
+      AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(spring(stiffness = Spring.StiffnessMediumLow)),
+        exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(spring(stiffness = Spring.StiffnessMedium)),
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.VOL_DOWN) }, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Volume down", tint = Jn.Muted)
+          }
+          Slider(
+            value = sliderVolume,
+            onValueChange = {
+              draggingVolume = true
+              sliderVolume = it
+            },
+            onValueChangeFinished = {
+              draggingVolume = false
+              conn.setVolume(sliderVolume.toInt().coerceIn(0, 100))
+              conn.requestMediaInfo()
+            },
+            valueRange = 0f..100f,
+            modifier = Modifier.weight(1f),
+            colors = SliderDefaults.colors(
+              thumbColor = Jn.Red,
+              activeTrackColor = Jn.Red,
+              inactiveTrackColor = Jn.Raised,
+            ),
+          )
+          IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.VOL_UP) }, modifier = Modifier.size(36.dp)) {
+            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Volume up", tint = Jn.Muted)
+          }
+          Text(
+            text = "${sliderVolume.toInt()}%",
+            fontFamily = com.pcremote.app.ui.dotFamily(),
+            style = MaterialTheme.typography.bodySmall,
+            color = Jn.White,
+          )
+        }
+      }
     }
   }
 }
