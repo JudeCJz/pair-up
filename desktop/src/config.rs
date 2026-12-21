@@ -21,6 +21,12 @@ pub struct Config {
     pub files_allowed: bool,
     /// Phones may take a photo with this PC's camera (v1.4).
     pub camera_allowed: bool,
+    /// Allow control over the internet via the WebSocket relay.
+    pub relay_enabled: bool,
+    /// Unique 16-char room ID for this PC on the relay.
+    pub relay_id: String,
+    /// Relay base URL (wss://...).
+    pub relay_url: String,
     pub devices: Vec<Device>,
     /// True only the very first time the app runs (used for the welcome message).
     pub first_run: bool,
@@ -67,6 +73,9 @@ impl Config {
             power_allowed: true,
             files_allowed: true,
             camera_allowed: true,
+            relay_enabled: false,
+            relay_id: String::new(),
+            relay_url: String::new(),
             devices: Vec::new(),
             first_run: false,
         }
@@ -82,6 +91,9 @@ impl Config {
                 "power" => cfg.power_allowed = v.trim() == "1",
                 "files" => cfg.files_allowed = v.trim() == "1",
                 "camera" => cfg.camera_allowed = v.trim() == "1",
+                "relay" => cfg.relay_enabled = v.trim() == "1",
+                "relay_id" => cfg.relay_id = v.trim().to_string(),
+                "relay_url" => cfg.relay_url = v.trim().to_string(),
                 // device=<id hex>|<key hex>|<name>. Lines from v1 (no key) are dropped:
                 // those phones simply pair again.
                 "device" => {
@@ -102,6 +114,9 @@ impl Config {
             Ok(text) => Config::parse(&text),
             Err(_) => Config { first_run: true, ..Config::empty() },
         };
+        if cfg.relay_id.is_empty() {
+            cfg.relay_id = new_qr_code();
+        }
         if cfg.pin.is_empty() {
             cfg.pin = new_pin();
             cfg.save();
@@ -138,11 +153,14 @@ impl Config {
 
     pub fn save(&self) {
         let mut out = format!(
-            "pin={}\npower={}\nfiles={}\ncamera={}\n",
+            "pin={}\npower={}\nfiles={}\ncamera={}\nrelay={}\nrelay_id={}\nrelay_url={}\n",
             self.pin,
             self.power_allowed as u8,
             self.files_allowed as u8,
-            self.camera_allowed as u8
+            self.camera_allowed as u8,
+            self.relay_enabled as u8,
+            self.relay_id,
+            self.relay_url,
         );
         for d in &self.devices {
             let name: String = d.name.chars().filter(|c| !c.is_control() && *c != '|').collect();

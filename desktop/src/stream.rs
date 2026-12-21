@@ -16,8 +16,38 @@ use std::time::Duration;
 
 const MAX_FRAME: usize = 8 << 20;
 
+pub enum StreamIo {
+    Tcp(TcpStream),
+    Relay(crate::relay::RelayStream),
+}
+
+impl Read for StreamIo {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            StreamIo::Tcp(s) => s.read(buf),
+            StreamIo::Relay(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for StreamIo {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            StreamIo::Tcp(s) => s.write(buf),
+            StreamIo::Relay(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            StreamIo::Tcp(s) => s.flush(),
+            StreamIo::Relay(s) => s.flush(),
+        }
+    }
+}
+
 pub struct Secure {
-    s: TcpStream,
+    s: StreamIo,
     c: Cipher,
     kind: u8,
 }
@@ -44,17 +74,27 @@ impl Secure {
     }
 
     pub fn try_clone(&self) -> std::io::Result<Secure> {
-        Ok(Secure { s: self.s.try_clone()?, c: self.c.clone(), kind: self.kind })
+        let s = match &self.s {
+            StreamIo::Tcp(t) => StreamIo::Tcp(t.try_clone()?),
+            StreamIo::Relay(r) => StreamIo::Relay(r.try_clone()?),
+        };
+        Ok(Secure { s, c: self.c.clone(), kind: self.kind })
     }
 
     /// A `recv` waiting longer than this fails (TimedOut / WouldBlock). None = wait forever.
     pub fn set_read_timeout(&self, t: Option<Duration>) {
-        let _ = self.s.set_read_timeout(t);
+        match &self.s {
+            StreamIo::Tcp(s) => { let _ = s.set_read_timeout(t); }
+            StreamIo::Relay(s) => s.set_read_timeout(t),
+        }
     }
 
     /// Closes the connection both ways, which also wakes a thread blocked in `recv` on a clone.
     pub fn shutdown(&self) {
-        let _ = self.s.shutdown(std::net::Shutdown::Both);
+        match &self.s {
+            StreamIo::Tcp(s) => { let _ = s.shutdown(std::net::Shutdown::Both); }
+            StreamIo::Relay(s) => s.shutdown(),
+        }
     }
 }
 
@@ -80,6 +120,15 @@ pub fn run(shared: Arc<Mutex<Shared>>) {
 fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
+    handle_io(StreamIo::Tcp(s), shared)
+}
+
+pub fn handle_relay(s: crate::relay::RelayStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
+    s.set_read_timeout(Some(Duration::from_secs(10)));
+    handle_io(StreamIo::Relay(s), shared)
+}
+
+fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
     let mut hello = [0u8; 12 + 12 + 5 + 16];
     s.read_exact(&mut hello)?;
     if &hello[0..2] != proto::MAGIC || hello[2] != proto::VERSION {
@@ -98,8 +147,8 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
     if c.open(&hello[..12], &hello[12..]).as_deref() != Some(b"hello".as_slice()) {
         return Ok(());
     }
-    s.set_read_timeout(None)?;
     let mut sec = Secure { s, c, kind };
+    sec.set_read_timeout(None);
     match kind {
         proto::STREAM_SCREEN => crate::screen::serve(sec),
         proto::STREAM_AUDIO => crate::audio::serve(sec),

@@ -28,11 +28,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SportsEsports
@@ -42,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -140,18 +143,8 @@ fun MoreScreen(onGamepad: () -> Unit) {
       ).joinToString("   ")
       Text(line, fontFamily = com.pcremote.app.ui.dotFamily(), style = MaterialTheme.typography.titleMedium)
     }
-    FeatureCard(Icons.Filled.Screenshot, "Screenshots", "Capture or browse saved screenshots") {
-      Spacer(Modifier.height(12.dp))
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
-          onClick = { scope.launch { Transfers.screenshot(context) } },
-          modifier = Modifier.weight(1f),
-        ) { Text("Take", maxLines = 1) }
-        OutlinedButton(
-          onClick = { showScreenshots = true },
-          modifier = Modifier.weight(1f),
-        ) { Text("Gallery", maxLines = 1) }
-      }
+    OpenCard(Icons.Filled.Screenshot, "Take screenshot", "") {
+      scope.launch { Transfers.screenshot(context) }
     }
     OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
     OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
@@ -341,6 +334,12 @@ private fun ClipboardHistoryScreen(
 ) {
   BackHandler(onBack = onBack)
   var expandedIdx by remember { mutableStateOf<Int?>(null) }
+  var query by remember { mutableStateOf("") }
+  val filtered = remember(items, query) {
+    val q = query.trim()
+    if (q.isEmpty()) items.withIndex().toList()
+    else items.withIndex().filter { it.value.contains(q, ignoreCase = true) }
+  }
   androidx.compose.runtime.DisposableEffect(Unit) {
     MoreNav.subTitle = "Clipboard"
     MoreNav.subBack = onBack
@@ -357,9 +356,28 @@ private fun ClipboardHistoryScreen(
   }
 
   Column(Modifier.fillMaxSize().background(Jn.Black)) {
+    if (items.isNotEmpty()) {
+      OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        singleLine = true,
+        placeholder = { Text("Search clipboard…") },
+        leadingIcon = { Icon(Icons.Filled.Search, null, tint = Jn.Muted) },
+        trailingIcon = {
+          if (query.isNotEmpty()) {
+            IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear", tint = Jn.Muted) }
+          }
+        },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding, vertical = 6.dp),
+      )
+    }
     if (items.isEmpty()) {
       Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         Note("PC clipboard history is empty.")
+      }
+    } else if (filtered.isEmpty()) {
+      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Note("No matching clipboard entries.")
       }
     } else {
       LazyColumn(
@@ -367,7 +385,7 @@ private fun ClipboardHistoryScreen(
         contentPadding = PaddingValues(Ui.ScreenPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        itemsIndexed(items) { idx, entry ->
+        itemsIndexed(filtered, key = { _, pair -> pair.index }) { _, (idx, entry) ->
           val expanded = expandedIdx == idx
           NeuCard(onClick = { onCopy(entry) }, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

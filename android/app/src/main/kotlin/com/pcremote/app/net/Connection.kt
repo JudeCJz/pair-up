@@ -218,7 +218,10 @@ class Connection(private val context: Context) {
   @Volatile private var token = 0L
   @Volatile private var sealer: Sealer? = null
   @Volatile private var lastPong = 0L
+  @Volatile private var lastUdpPong = 0L
   @Volatile private var startedAt = 0L
+  @Volatile var viaInternet = false
+    private set
   // v1.4 A: seqs come from the process-wide [Seq] (shared with OneShot), still clock-seeded so
   // the PC sees them as newer than the previous run's (it ignores "older" key events).
   private val pending = ConcurrentHashMap<Int, ByteArray>()
@@ -264,12 +267,23 @@ class Connection(private val context: Context) {
     socket = null
     target = null
     pending.clear()
+    viaInternet = false
+    RelayClient.disconnect()
   }
 
   private fun tick() {
     val now = SystemClock.elapsedRealtime()
-    send(Proto.PING, 4) { putInt(now.toInt()) }
+    val pingPkt = packet(Proto.PING, 4) { putInt(now.toInt()) }
+    rawSend(pingPkt, forceUdp = true)
     val silentFor = if (lastPong == 0L) now - startedAt else now - lastPong
+    val udpSilent = if (lastUdpPong == 0L) now - startedAt else now - lastUdpPong
+    if (udpSilent > 2000) {
+      val pc = com.pcremote.app.App.instance.prefs.pc.value
+      if (pc != null && pc.relayId.isNotEmpty() && pc.relayUrl.isNotEmpty()) {
+        RelayClient.ensureConnected(pc.relayUrl, pc.relayId) { b -> handle(b, b.size, fromRelay = true) }
+        if (RelayClient.isConnected) RelayClient.sendUdp(pingPkt)
+      }
+    }
     if (silentFor > 3500 && _state.value !is LinkState.Unauthorized) _state.value = LinkState.Lost
   }
 
@@ -288,7 +302,7 @@ class Connection(private val context: Context) {
     }
   }
 
-  private fun handle(b: ByteArray, len: Int) {
+  private fun handle(b: ByteArray, len: Int, fromRelay: Boolean = false) {
     if (!Proto.isValid(b, len)) return
     if ((b[3].toInt() and 0xFF) == Proto.UNAUTHORIZED) {
       _state.value = LinkState.Unauthorized
@@ -306,6 +320,23 @@ class Connection(private val context: Context) {
         _player.value = if (p.size >= 6) p[5].toInt() and 0xFF else 0
         // v1.4 A: trailing 6-byte LAN MAC, kept with the paired PC for Wake-on-LAN.
         if (p.size >= 12) Wol.learn(p.copyOfRange(6, 12))
+        if (p.size > 12) {
+          val ridLen = p[12].toInt() and 0xFF
+          if (p.size >= 13 + ridLen + 1) {
+            val rid = String(p, 13, ridLen, Charsets.UTF_8)
+            val urlLen = p[13 + ridLen].toInt() and 0xFF
+            if (p.size >= 14 + ridLen + urlLen) {
+              val rurl = String(p, 14 + ridLen, urlLen, Charsets.UTF_8)
+              com.pcremote.app.App.instance.prefs.savePcRelay(rid, rurl)
+            }
+          }
+        }
+        if (!fromRelay) {
+          lastUdpPong = now
+          viaInternet = false
+        } else if (lastUdpPong == 0L || now - lastUdpPong > 2500) {
+          viaInternet = true
+        }
         lastPong = now
         _state.value = LinkState.Online(rtt)
       }
@@ -331,7 +362,11 @@ class Connection(private val context: Context) {
     return Proto.seal(sealer!!, token, type, Seq.next(), payload)
   }
 
-  private fun rawSend(data: ByteArray) {
+  private fun rawSend(data: ByteArray, forceUdp: Boolean = false) {
+    if (!forceUdp && viaInternet && RelayClient.isConnected) {
+      RelayClient.sendUdp(data)
+      return
+    }
     val s = socket ?: return
     val t = target ?: return
     try {

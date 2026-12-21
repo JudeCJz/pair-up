@@ -13,41 +13,67 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/**
- * Encrypted TCP stream to the PC. Every message is one frame:
- * len u32 | AES-GCM seal(aad = [direction, kind], data); direction 0 = phone→PC, 1 = PC→phone.
- */
-class SecureSocket(private val socket: Socket, private val sealer: Sealer, private val kind: Int) : Closeable {
+interface StreamChannel : Closeable {
+  fun sendFrame(sealed: ByteArray)
+  fun recvFrame(): ByteArray
+  fun setReadTimeout(ms: Int)
+}
+
+private class TcpStreamChannel(private val socket: Socket) : StreamChannel {
   private val out = BufferedOutputStream(socket.getOutputStream(), 64 * 1024)
   private val inp = DataInputStream(BufferedInputStream(socket.getInputStream(), 128 * 1024))
-  private val sendAad = byteArrayOf(0, kind.toByte())
-  private val recvAad = byteArrayOf(1, kind.toByte())
 
-  fun send(data: ByteArray, off: Int = 0, len: Int = data.size - off) {
+  override fun sendFrame(sealed: ByteArray) {
     synchronized(out) {
-      val sealed = sealer.seal(sendAad, data, off, len)
       out.write(le32(sealed.size))
       out.write(sealed)
       out.flush()
     }
   }
 
-  fun recv(): ByteArray {
+  override fun recvFrame(): ByteArray {
     val b = ByteArray(4)
     inp.readFully(b)
     val n = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).int
     if (n < 0 || n > (8 shl 20)) throw IOException("bad frame size")
     val data = ByteArray(n)
     inp.readFully(data)
+    return data
+  }
+
+  override fun setReadTimeout(ms: Int) {
+    runCatching { socket.soTimeout = ms }
+  }
+
+  override fun close() {
+    runCatching { socket.close() }
+  }
+
+  private fun le32(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
+}
+
+/**
+ * Encrypted stream to the PC (LAN TCP or Internet WebSocket relay). Every message is one frame:
+ * len u32 | AES-GCM seal(aad = [direction, kind], data); direction 0 = phone→PC, 1 = PC→phone.
+ */
+class SecureSocket(private val channel: StreamChannel, private val sealer: Sealer, private val kind: Int) : Closeable {
+  private val sendAad = byteArrayOf(0, kind.toByte())
+  private val recvAad = byteArrayOf(1, kind.toByte())
+
+  fun send(data: ByteArray, off: Int = 0, len: Int = data.size - off) {
+    val sealed = sealer.seal(sendAad, data, off, len)
+    channel.sendFrame(sealed)
+  }
+
+  fun recv(): ByteArray {
+    val data = channel.recvFrame()
     return sealer.open(recvAad, data) ?: throw IOException("frame failed authentication")
   }
 
-  override fun close() = runCatching { socket.close() }.let { }
+  override fun close() = runCatching { channel.close() }.let { }
 
   /** Read timeout for [recv] in ms (0 = wait forever, the default). */
-  fun setReadTimeout(ms: Int) { runCatching { socket.soTimeout = ms } }
-
-  private fun le32(v: Int) = byteArrayOf(v.toByte(), (v shr 8).toByte(), (v shr 16).toByte(), (v shr 24).toByte())
+  fun setReadTimeout(ms: Int) = channel.setReadTimeout(ms)
 }
 
 /** One entry of a PC folder listing. */
@@ -61,19 +87,32 @@ object Streams {
     val pc = App.instance.prefs.pc.value ?: throw NotPaired()
     val key = pc.key ?: throw NotPaired()
     val sealer = Sealer(key)
-    val s = Socket()
-    // Use Wi-Fi even when Android prefers mobile data (Wi-Fi without internet).
-    Discovery.localNetwork(context)?.let { runCatching { it.bindSocket(s) } }
-    s.tcpNoDelay = true
-    s.connect(InetSocketAddress(pc.host, Proto.PORT), connectTimeoutMs)
     val hello = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
       .put('P'.code.toByte()).put('R'.code.toByte()).put(Proto.VERSION).put(kind.toByte())
       .putLong(pc.token).array()
-    s.getOutputStream().apply {
-      write(hello + sealer.seal(hello, "hello".toByteArray()))
-      flush()
+    val fullHello = hello + sealer.seal(hello, "hello".toByteArray())
+    if (App.instance.conn.viaInternet && RelayClient.isConnected) {
+      return SecureSocket(RelayClient.openStream(fullHello), sealer, kind)
     }
-    return SecureSocket(s, sealer, kind)
+    val s = Socket()
+    return try {
+      // Use Wi-Fi even when Android prefers mobile data (Wi-Fi without internet).
+      Discovery.localNetwork(context)?.let { runCatching { it.bindSocket(s) } }
+      s.tcpNoDelay = true
+      s.connect(InetSocketAddress(pc.host, Proto.PORT), connectTimeoutMs)
+      s.getOutputStream().apply {
+        write(fullHello)
+        flush()
+      }
+      SecureSocket(TcpStreamChannel(s), sealer, kind)
+    } catch (e: IOException) {
+      runCatching { s.close() }
+      if (RelayClient.isConnected) {
+        SecureSocket(RelayClient.openStream(fullHello), sealer, kind)
+      } else {
+        throw e
+      }
+    }
   }
 
   fun OutputStream.u16le(v: Int) = write(byteArrayOf(v.toByte(), (v shr 8).toByte()))

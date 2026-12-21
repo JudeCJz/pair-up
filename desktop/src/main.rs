@@ -16,6 +16,7 @@ mod media;
 mod projector;
 mod proto;
 mod qr;
+mod relay;
 mod screen;
 mod server;
 mod stats;

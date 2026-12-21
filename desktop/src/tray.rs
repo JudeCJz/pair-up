@@ -32,6 +32,7 @@ const ID_FILES_ALLOWED: usize = 14;
 const ID_CAMERA: usize = 15;
 const ID_LOCKSCREEN: usize = 16;
 const ID_LOCKSCREEN_REMOVE: usize = 17;
+const ID_RELAY: usize = 18;
 
 /// Same wording is quoted by the phone app; keep them in sync.
 const POWER_LABEL: &str = "Allow power controls (sleep, sign out, restart, shut down)";
@@ -743,7 +744,7 @@ fn show_pairing(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND) {
-    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, camera) = {
+    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, _camera, relay_enabled) = {
         let sh = shared();
         let sh = sh.lock().unwrap();
         (
@@ -755,6 +756,7 @@ fn show_menu(hwnd: HWND) {
             sh.error.is_some(),
             sh.cfg.files_allowed,
             sh.cfg.camera_allowed,
+            sh.cfg.relay_enabled,
         )
     };
     let autostart = autostart_enabled();
@@ -792,6 +794,7 @@ fn show_menu(hwnd: HWND) {
         add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
         add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, "Allow power controls");
         add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow file browsing");
+        add(sub, MF_STRING | if relay_enabled { MF_CHECKED } else { 0 }, ID_RELAY, "Allow internet control");
         add(sub, MF_SEPARATOR, 0, "");
         add(sub, MF_STRING, ID_NEW_PIN, "Change PIN");
         add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget paired phones…");
@@ -846,6 +849,26 @@ fn on_command(hwnd: HWND, cmd: usize) {
             let mut s = sh.lock().unwrap();
             s.cfg.files_allowed = !s.cfg.files_allowed;
             s.cfg.save();
+        }
+        ID_RELAY => {
+            let (next, has_url, rid) = {
+                let mut s = sh.lock().unwrap();
+                s.cfg.relay_enabled = !s.cfg.relay_enabled;
+                s.cfg.save();
+                (s.cfg.relay_enabled, !s.cfg.relay_url.is_empty(), s.cfg.relay_id.clone())
+            };
+            if next && !has_url {
+                message(
+                    hwnd,
+                    "PC Remote: Internet control",
+                    &format!(
+                        "Internet control is enabled (Room ID: {rid}), but no relay URL is set yet.\n\n\
+                         1. Deploy the Cloudflare Worker in the repo's relay/ folder (npx wrangler deploy).\n\
+                         2. Set relay_url=wss://your-worker.workers.dev in %APPDATA%\\PCRemote\\config.txt and restart PC Remote."
+                    ),
+                    MB_ICONINFORMATION,
+                );
+            }
         }
         ID_LOCKSCREEN => setup_lockscreen(hwnd),
         ID_LOCKSCREEN_REMOVE => remove_lockscreen(hwnd),

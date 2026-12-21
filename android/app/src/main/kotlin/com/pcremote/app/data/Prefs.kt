@@ -23,8 +23,16 @@ data class Settings(
  * The paired PC. [token] is this phone's public id on that PC; [key] the AES-256 key agreed at
  * pairing (null = paired with an older, unencrypted version: pair again).
  */
-class SavedPc(val host: String, val name: String, val token: Long, val key: ByteArray?) {
-  fun copy(host: String = this.host) = SavedPc(host, name, token, key)
+class SavedPc(
+  val host: String,
+  val name: String,
+  val token: Long,
+  val key: ByteArray?,
+  val relayId: String = "",
+  val relayUrl: String = "",
+) {
+  fun copy(host: String = this.host, relayId: String = this.relayId, relayUrl: String = this.relayUrl) =
+    SavedPc(host, name, token, key, relayId, relayUrl)
   override fun equals(other: Any?) = other is SavedPc && other.host == host && other.token == token && other.name == name
   override fun hashCode() = host.hashCode() * 31 + token.hashCode()
 }
@@ -73,7 +81,14 @@ class Prefs(context: Context) {
     val host = sp.getString("pcHost", null) ?: return null
     // Pairings from before encryption have no key: treat as unpaired so the app asks to pair again.
     val key = sp.getString("pcKey", null)?.let { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) } ?: return null
-    return SavedPc(host, sp.getString("pcName", host) ?: host, sp.getLong("pcToken", 0), key)
+    return SavedPc(
+      host,
+      sp.getString("pcName", host) ?: host,
+      sp.getLong("pcToken", 0),
+      key,
+      sp.getString("pcRelayId", "") ?: "",
+      sp.getString("pcRelayUrl", "") ?: "",
+    )
   }
 
   fun savePc(pc: SavedPc?) {
@@ -84,10 +99,18 @@ class Prefs(context: Context) {
     // /v1.4 A
     _pc.value = pc
     sp.edit().apply {
-      if (pc == null) remove("pcHost").remove("pcName").remove("pcToken").remove("pcKey")
+      if (pc == null) remove("pcHost").remove("pcName").remove("pcToken").remove("pcKey").remove("pcRelayId").remove("pcRelayUrl")
       else putString("pcHost", pc.host).putString("pcName", pc.name).putLong("pcToken", pc.token)
         .putString("pcKey", pc.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) })
+        .putString("pcRelayId", pc.relayId)
+        .putString("pcRelayUrl", pc.relayUrl)
     }.apply()
+  }
+
+  fun savePcRelay(relayId: String, relayUrl: String) {
+    val cur = _pc.value ?: return
+    if (cur.relayId == relayId && cur.relayUrl == relayUrl) return
+    savePc(cur.copy(relayId = relayId, relayUrl = relayUrl))
   }
 
   // v1.4 A prefs: Wake-on-LAN MAC, app lock, PC unlock, speaker boost.

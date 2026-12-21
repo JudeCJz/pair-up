@@ -14,8 +14,15 @@ use crate::proto::{self, Reader};
 use crate::{notify_ui, Shared, NOTIFY_DISPLAY_OFF, NOTIFY_REFRESH};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+enum Peer {
+    Udp(SocketAddr),
+    Relay(u16),
+}
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 const PAD_TIMEOUT: Duration = Duration::from_secs(1);
@@ -25,7 +32,7 @@ const PUBKEY_LEN: usize = 65;
 
 struct Session {
     name: String,
-    addr: SocketAddr,
+    peer: Peer,
     last_seen: Instant,
     held_keys: HashSet<u16>,
     held_buttons: HashSet<u8>,
@@ -51,10 +58,10 @@ fn newer<K: std::hash::Hash + Eq>(map: &mut HashMap<K, u32>, k: K, seq: u32) -> 
 }
 
 impl Session {
-    fn new(name: String, addr: SocketAddr) -> Session {
+    fn new(name: String, peer: Peer) -> Session {
         Session {
             name,
-            addr,
+            peer,
             last_seen: Instant::now(),
             held_keys: HashSet::new(),
             held_buttons: HashSet::new(),
@@ -107,6 +114,7 @@ struct Server {
     pc_name: String,
     /// Sign-in screen receiver (see unlock.rs): no pairing, input + power only.
     signin: bool,
+    relay: Option<crate::relay::RelayHandle>,
 }
 
 /// What the sign-in screen receiver answers. Everything else is ignored there.
@@ -188,8 +196,14 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
             return;
         }
     };
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(20)));
     let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "My PC".into());
+    let (relay_tx, relay_rx) = mpsc::channel();
+    let relay_handle = if !signin {
+        Some(crate::relay::start(shared.clone(), relay_tx))
+    } else {
+        None
+    };
     let mut srv = Server {
         sock,
         shared,
@@ -204,6 +218,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
         locked_until: None,
         pc_name,
         signin,
+        relay: relay_handle,
     };
     if !signin {
         let ok = srv.pads.available();
@@ -215,7 +230,10 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
     let mut last_house = Instant::now();
     loop {
         if let Ok((n, addr)) = srv.sock.recv_from(&mut buf) {
-            srv.handle(&buf[..n], addr);
+            srv.handle(&buf[..n], Peer::Udp(addr));
+        }
+        while let Ok(pkt) = relay_rx.try_recv() {
+            srv.handle(&pkt.data, Peer::Relay(pkt.slot));
         }
         if last_house.elapsed() >= Duration::from_millis(250) {
             last_house = Instant::now();
@@ -225,8 +243,15 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
 }
 
 impl Server {
-    fn send(&self, data: &[u8], addr: SocketAddr) {
-        let _ = self.sock.send_to(data, addr);
+    fn send(&self, data: &[u8], peer: Peer) {
+        match peer {
+            Peer::Udp(addr) => { let _ = self.sock.send_to(data, addr); }
+            Peer::Relay(slot) => {
+                if let Some(ref r) = self.relay {
+                    r.send_udp(slot, data);
+                }
+            }
+        }
     }
 
     fn cipher(&mut self, token: u64) -> Option<Cipher> {
@@ -240,10 +265,10 @@ impl Server {
     }
 
     /// Sends a sealed reply: header(id) | seal(type, seq, payload).
-    fn reply(&mut self, token: u64, addr: SocketAddr, ty: u8, seq: u32, payload: &[u8]) {
+    fn reply(&mut self, token: u64, peer: Peer, ty: u8, seq: u32, payload: &[u8]) {
         let Some(c) = self.cipher(token) else { return };
         let out = sealed_packet(&c, token, ty, seq, payload);
-        self.send(&out, addr);
+        self.send(&out, peer);
     }
 
     fn publish_sessions(&self) {
@@ -252,9 +277,12 @@ impl Server {
         let mut names: Vec<String> = self
             .sessions
             .values()
-            .map(|s| match s.addr.ip() {
-                std::net::IpAddr::V4(ip) if crate::tray::in_subnets(ip, &usb) => format!("{} (USB)", s.name),
-                _ => s.name.clone(),
+            .map(|s| match s.peer {
+                Peer::Udp(addr) => match addr.ip() {
+                    std::net::IpAddr::V4(ip) if crate::tray::in_subnets(ip, &usb) => format!("{} (USB)", s.name),
+                    _ => s.name.clone(),
+                },
+                Peer::Relay(_) => format!("{} (Internet)", s.name),
             })
             .collect();
         names.sort();
@@ -314,7 +342,7 @@ impl Server {
         }
     }
 
-    fn handle(&mut self, p: &[u8], addr: SocketAddr) {
+    fn handle(&mut self, p: &[u8], peer: Peer) {
         if p.len() < 4 || &p[0..2] != proto::MAGIC || p[2] != proto::VERSION {
             return;
         }
@@ -322,14 +350,14 @@ impl Server {
             proto::DISCOVER => {
                 let mut out = proto::open_header(proto::DISCOVER_REPLY);
                 out.extend_from_slice(self.pc_name.as_bytes());
-                self.send(&out, addr);
+                self.send(&out, peer);
             }
             // Nobody can pair on the sign-in screen (the PIN belongs to a signed-in user).
             proto::PAIR_HELLO if self.signin => {}
             proto::PAIR if self.signin => {
                 let mut out = proto::open_header(proto::PAIR_REPLY);
                 out.push(proto::PAIR_LOCKED);
-                self.send(&out, addr);
+                self.send(&out, peer);
             }
             proto::PAIR_HELLO => {
                 let Some(phone_pub) = p.get(4..4 + PUBKEY_LEN) else { return };
@@ -340,9 +368,9 @@ impl Server {
                 let mut out = proto::open_header(proto::PAIR_HELLO_REPLY);
                 out.extend_from_slice(&eph.public_bytes());
                 self.pending.insert(phone_pub.to_vec(), (eph, Instant::now()));
-                self.send(&out, addr);
+                self.send(&out, peer);
             }
-            proto::PAIR => self.pair(p, addr),
+            proto::PAIR => self.pair(p, peer),
             proto::SEALED if p.len() >= proto::SEALED_HEADER + 28 => {
                 let token = u64::from_le_bytes(p[4..12].try_into().unwrap());
                 let plain = self.cipher(token).and_then(|c| c.open(&p[..proto::SEALED_HEADER], &p[proto::SEALED_HEADER..]));
@@ -354,25 +382,25 @@ impl Server {
                     }
                     let mut out = proto::open_header(proto::UNAUTHORIZED);
                     out.extend_from_slice(&token.to_le_bytes());
-                    self.send(&out, addr);
+                    self.send(&out, peer);
                     return;
                 };
                 if plain.len() >= 5 {
                     let ty = plain[0];
                     let seq = u32::from_le_bytes(plain[1..5].try_into().unwrap());
-                    self.authed(token, ty, seq, &plain[5..], addr);
+                    self.authed(token, ty, seq, &plain[5..], peer);
                 }
             }
             _ => {}
         }
     }
 
-    fn pair(&mut self, p: &[u8], addr: SocketAddr) {
+    fn pair(&mut self, p: &[u8], peer: Peer) {
         let header = proto::open_header(proto::PAIR_REPLY);
         let plain_reply = |srv: &Server, status: u8| {
             let mut out = header.clone();
             out.push(status);
-            srv.send(&out, addr);
+            srv.send(&out, peer);
         };
         if self.locked_until.is_some_and(|t| Instant::now() < t) {
             return plain_reply(self, proto::PAIR_LOCKED);
@@ -437,27 +465,32 @@ impl Server {
         body.extend_from_slice(self.pc_name.as_bytes());
         let sealed = cipher.seal(&out, &body);
         out.extend_from_slice(&sealed);
-        self.send(&out, addr);
+        self.send(&out, peer);
     }
 
-    fn authed(&mut self, token: u64, ty: u8, seq: u32, payload: &[u8], addr: SocketAddr) {
+    fn authed(&mut self, token: u64, ty: u8, seq: u32, payload: &[u8], peer: Peer) {
         let mut r = Reader::new(payload);
-        let (name, power_allowed, files_waiting, files_allowed, camera_allowed) = {
+        let (name, power_allowed, files_waiting, files_allowed, camera_allowed, relay_info) = {
             let sh = self.shared.lock().unwrap();
             let Some(d) = sh.cfg.device(token) else { return };
-            (d.name.clone(), sh.cfg.power_allowed, !sh.outbox.is_empty(), sh.cfg.files_allowed, sh.cfg.camera_allowed)
+            let r = if sh.cfg.relay_enabled && !sh.cfg.relay_url.is_empty() && !sh.cfg.relay_id.is_empty() {
+                Some((sh.cfg.relay_id.clone(), sh.cfg.relay_url.clone()))
+            } else {
+                None
+            };
+            (d.name.clone(), sh.cfg.power_allowed, !sh.outbox.is_empty(), sh.cfg.files_allowed, sh.cfg.camera_allowed, r)
         };
 
         let is_new = !self.sessions.contains_key(&token);
-        let s = self.sessions.entry(token).or_insert_with(|| Session::new(name, addr));
-        s.addr = addr;
+        let s = self.sessions.entry(token).or_insert_with(|| Session::new(name, peer));
+        s.peer = peer;
         s.last_seen = Instant::now();
         if is_new {
             self.publish_sessions();
         }
 
         if proto::is_reliable(ty) {
-            self.reply(token, addr, proto::ACK, seq, &[]);
+            self.reply(token, peer, proto::ACK, seq, &[]);
             if !self.sessions.get_mut(&token).unwrap().first_time(seq) {
                 return;
             }
@@ -476,7 +509,7 @@ impl Server {
                 out.push(caps);
                 out.push(0); // no controller here
                 out.extend_from_slice(&self.mac.unwrap_or([0; 6]));
-                self.reply(token, addr, proto::PONG, seq, &out);
+                self.reply(token, peer, proto::PONG, seq, &out);
             }
             proto::PING => {
                 let t = r.u32().unwrap_or(0);
@@ -516,7 +549,17 @@ impl Server {
                 // Trailing 6-byte LAN MAC so the phone can send Wake-on-LAN packets while the
                 // PC is off. Older phones ignore bytes past the player number.
                 out.extend_from_slice(&self.mac.unwrap_or([0; 6]));
-                self.reply(token, addr, proto::PONG, seq, &out);
+                if let Some((rid, rurl)) = relay_info {
+                    let rb = rid.as_bytes();
+                    let ub = rurl.as_bytes();
+                    if rb.len() <= 255 && ub.len() <= 255 {
+                        out.push(rb.len() as u8);
+                        out.extend_from_slice(rb);
+                        out.push(ub.len() as u8);
+                        out.extend_from_slice(ub);
+                    }
+                }
+                self.reply(token, peer, proto::PONG, seq, &out);
             }
             proto::BYE => {
                 self.drop_session(token);
@@ -552,11 +595,11 @@ impl Server {
                     out.extend_from_slice(&(b.len() as u16).to_le_bytes());
                     out.extend_from_slice(b.as_bytes());
                 }
-                self.reply(token, addr, proto::MEDIA_INFO_REPLY, seq, &out);
+                self.reply(token, peer, proto::MEDIA_INFO_REPLY, seq, &out);
             }
             proto::STATS => {
                 let out = self.stats.sample().encode();
-                self.reply(token, addr, proto::STATS_REPLY, seq, &out);
+                self.reply(token, peer, proto::STATS_REPLY, seq, &out);
             }
             proto::SET_VOLUME => {
                 if let Some(v) = r.u8() {
