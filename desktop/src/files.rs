@@ -553,11 +553,15 @@ pub fn set_display_mode(mode: &str) -> Result<(), String> {
         }
         other => return Err(format!("Unknown display mode: {other}")),
     };
-    std::process::Command::new("DisplaySwitch.exe")
-        .arg(flag)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    if shell_open(r"C:\Windows\System32\DisplaySwitch.exe", Some(flag), None) {
+        Ok(())
+    } else {
+        std::process::Command::new("DisplaySwitch.exe")
+            .arg(flag)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// Renames `old_path` to `new_name` in the same parent folder.

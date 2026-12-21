@@ -188,8 +188,6 @@ class Prefs(context: Context) {
       "clipboard",
       "macros",
       "tasks",
-      "second_display",
-      "projector",
     )
 
     val MORE_ITEM_LABELS = mapOf(
@@ -202,8 +200,6 @@ class Prefs(context: Context) {
       "clipboard" to "Clipboard",
       "macros" to "Macros",
       "tasks" to "Task manager",
-      "second_display" to "Second display",
-      "projector" to "Show on PC",
     )
 
     private fun normalizeMoreOrder(raw: String?): List<String> {

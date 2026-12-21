@@ -108,12 +108,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
+fun MoreScreen(onGamepad: () -> Unit) {
   // Sub-pages drawn in the More tab's place (back arrow / back gesture returns here).
   var showSlides by rememberSaveable { mutableStateOf(false) }
   var showScreenshots by rememberSaveable { mutableStateOf(false) }
   var showStorage by rememberSaveable { mutableStateOf(false) }
-  var showSecondDisplay by rememberSaveable { mutableStateOf(false) }
   var storageInitialRoot by remember { mutableStateOf<com.pcremote.app.data.PhoneRoot?>(null) }
   var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
   LaunchedEffect(MoreNav.openPhonePictures) {
@@ -123,14 +122,13 @@ fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
       showStorage = true
     }
   }
-  val inSub = showSlides || showScreenshots || showStorage || showSecondDisplay || clipboardHistory != null
+  val inSub = showSlides || showScreenshots || showStorage || clipboardHistory != null
   LaunchedEffect(inSub) { MoreNav.inSubPage = inSub }
   LaunchedEffect(MoreNav.inSubPage) {
     if (!MoreNav.inSubPage) {
       showSlides = false
       showScreenshots = false
       showStorage = false
-      showSecondDisplay = false
       clipboardHistory = null
     }
   }
@@ -147,16 +145,6 @@ fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
     PhoneStorageScreen(
       initialRoot = storageInitialRoot,
       onBack = { showStorage = false; storageInitialRoot = null },
-    )
-    return
-  }
-  if (showSecondDisplay) {
-    SecondDisplayScreen(
-      onBack = { showSecondDisplay = false },
-      onOpenDisplay = { idx ->
-        showSecondDisplay = false
-        onOpenDisplay(idx)
-      },
     )
     return
   }
@@ -215,10 +203,6 @@ fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
         "macros" -> V14aMoreEntries()
         "tasks" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "") {
           com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TASKS)
-        }
-        "second_display" -> OpenCard(Icons.Outlined.Monitor, "Second display", "Displays & duplicate") { showSecondDisplay = true }
-        "projector" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Show on PC", "") {
-          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.PROJECTOR)
         }
       }
     }

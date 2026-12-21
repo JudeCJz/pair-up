@@ -105,7 +105,7 @@ import kotlinx.coroutines.launch // v1.4 A
 enum class Tab(val title: String, val icon: ImageVector) {
   TOUCHPAD("Touchpad", Icons.Filled.Mouse),
   KEYBOARD("Keyboard", Icons.Filled.Keyboard),
-  SCREEN("Screen", Icons.Filled.DesktopWindows),
+  SCREEN("Display", Icons.Filled.DesktopWindows),
   FILES("Files", Icons.Filled.Folder),
   // 1.4.1: the Controls tab is gone (its Slides page lives in More now).
   MORE("More", Icons.Filled.GridView),
@@ -393,13 +393,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
             // v1.4 A: Macros page shows in the More tab's place (opened from its "Macros" card).
             Tab.MORE -> if (com.pcremote.app.ui.screens.MoreNav.macros) {
               com.pcremote.app.ui.screens.MacrosScreen(onBack = { com.pcremote.app.ui.screens.MoreNav.macros = false })
-            } else MoreScreen(
-              onGamepad = { showGamepad = true },
-              onOpenDisplay = { idx ->
-                screenDisplayIndex = idx
-                streamingScreen = true
-              },
-            )
+            } else MoreScreen(onGamepad = { showGamepad = true })
             Tab.SCREEN -> {}
           }
         }
