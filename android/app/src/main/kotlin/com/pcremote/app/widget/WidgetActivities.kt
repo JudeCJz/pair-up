@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
+import com.pcremote.app.actions.ActionRunner
+import com.pcremote.app.actions.PcAction
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.AlertDialog
@@ -99,6 +101,30 @@ class ClipActivity : ComponentActivity() {
       }
       msg?.let { Toast.makeText(this@ClipActivity, it, Toast.LENGTH_SHORT).show() }
       finish()
+    }
+  }
+}
+
+/** Fingerprint / screen-lock gate before running a locked macro from a home-screen widget. */
+class MacroAuthActivity : ComponentActivity() {
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    val macroId = intent.getStringExtra("macroId")
+    val macro = macroId?.let { com.pcremote.app.data.Macros.get(this, it) }
+    if (macroId == null || macro == null) {
+      finish()
+      return
+    }
+    com.pcremote.app.actions.DeviceAuth(this).prompt("Run ${macro.name}", "Verify fingerprint") { r ->
+      if (r == com.pcremote.app.actions.DeviceAuth.Result.CANCELLED) {
+        finish()
+      } else {
+        lifecycleScope.launch {
+          val err = withContext(Dispatchers.IO) { ActionRunner.runDirect(this@MacroAuthActivity, PcAction.MACRO, macroId) }
+          err?.let { Toast.makeText(this@MacroAuthActivity, it, Toast.LENGTH_SHORT).show() }
+          finish()
+        }
+      }
     }
   }
 }

@@ -157,5 +157,48 @@ class Prefs(context: Context) {
     _gamepadOverlayOpacity.value = v
     sp.edit().putFloat("gamepad_overlay_opacity", v).apply()
   }
+
+  private val _moreOrder = MutableStateFlow(normalizeMoreOrder(sp.getString("more_order", null)))
+  val moreOrder: StateFlow<List<String>> = _moreOrder.asStateFlow()
+  fun setMoreOrder(order: List<String>) {
+    val norm = normalizeMoreOrder(order.joinToString(","))
+    _moreOrder.value = norm
+    sp.edit().putString("more_order", norm.joinToString(",")).apply()
+  }
   // /v1.4 A prefs
+
+  companion object {
+    val MORE_ITEMS_DEFAULT = listOf(
+      "screenshot",
+      "gamepad",
+      "slides",
+      "phone_storage",
+      "speaker",
+      "clipboard",
+      "macros",
+      "tasks",
+      "projector",
+    )
+
+    val MORE_ITEM_LABELS = mapOf(
+      "screenshot" to "Take screenshot",
+      "gamepad" to "Gamepad",
+      "slides" to "Slides",
+      "phone_storage" to "Phone storage",
+      "speaker" to "Phone as speaker",
+      "clipboard" to "Clipboard",
+      "macros" to "Macros",
+      "tasks" to "Task manager",
+      "projector" to "Show on PC",
+    )
+
+    private fun normalizeMoreOrder(raw: String?): List<String> {
+      val parsed = raw?.split(',')?.filter { it in MORE_ITEM_LABELS }.orEmpty()
+      val seen = HashSet<String>(parsed.size)
+      val out = ArrayList<String>(MORE_ITEMS_DEFAULT.size)
+      for (k in parsed) if (seen.add(k)) out.add(k)
+      for (k in MORE_ITEMS_DEFAULT) if (seen.add(k)) out.add(k)
+      return out
+    }
+  }
 }

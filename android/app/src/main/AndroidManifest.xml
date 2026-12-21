@@ -112,6 +112,12 @@
             android:excludeFromRecents="true"
             android:taskAffinity=""
             android:theme="@style/Theme.PCRemote.Dialog" />
+        <activity
+            android:name=".widget.MacroAuthActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.PCRemote.Dialog" />
 
         <service
             android:name=".SpeakerService"

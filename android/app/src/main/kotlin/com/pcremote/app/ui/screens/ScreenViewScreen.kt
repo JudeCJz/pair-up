@@ -357,7 +357,7 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   var video by remember { mutableStateOf<IntSize?>(null) }
   var cursor by remember { mutableStateOf(Offset(-1f, -1f)) }
   var status by remember { mutableStateOf<String?>("Connecting…") }
-  var half by rememberSaveable { mutableStateOf(false) }
+  var half by rememberSaveable { mutableStateOf(true) }
   var typing by rememberSaveable { mutableStateOf(false) }
   // Mouse mode: relative pointer (moves with the finger), tap = click, hold = right click,
   // tap + touch again and move = drag, pinch zooms the picture.

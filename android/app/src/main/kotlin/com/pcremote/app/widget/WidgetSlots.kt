@@ -118,7 +118,7 @@ object WidgetRun {
   fun pending(context: Context, provider: Class<out AppWidgetProvider>, widgetId: Int, slotIndex: Int, slot: WidgetSlot): PendingIntent {
     val code = requestCode(widgetId, slotIndex)
     val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-    if (ActionRunner.needsActivity(slot.action)) {
+    if (ActionRunner.needsActivity(context, slot.action, slot.macroId)) {
       ActionRunner.activityIntent(context, slot.action, slot.macroId)?.let {
         return PendingIntent.getActivity(context, code, it, flags)
       }
@@ -145,7 +145,7 @@ object WidgetRun {
         if (SpeakerService.isOn) SpeakerService.stop(context) else SpeakerService.start(context)
       }
       // Belt and braces: an activity action reaching here (an old PendingIntent) gets opened properly.
-      ActionRunner.needsActivity(action) -> ActionRunner.activityIntent(context, action, macroId)?.let {
+      ActionRunner.needsActivity(context, action, macroId) -> ActionRunner.activityIntent(context, action, macroId)?.let {
         runCatching { context.startActivity(it) }.onFailure { Widgets.toast(context, "Open PC Remote to do that") }
       }
       !ActionService.start(context, action, macroId) -> {

@@ -75,10 +75,10 @@ private fun Slides() {
   val conn = app.conn
   val s = settings()
   val haptic by rememberUpdatedState(rememberHaptic())
-  // While this page is open, the phone's volume buttons can change slides (up = previous, down = next).
+  // While this page is open, the phone's volume buttons can change slides (up = next, down = previous).
   DisposableEffect(s.volumeKeysForSlides) {
     VolumeKeys.handler = if (s.volumeKeysForSlides) { dir: Int ->
-      conn.tap(if (dir > 0) Vk.LEFT else Vk.RIGHT)
+      conn.tap(if (dir > 0) Vk.RIGHT else Vk.LEFT)
       haptic()
     } else null
     onDispose { VolumeKeys.handler = null }
@@ -108,8 +108,8 @@ private fun Slides() {
         role = Role.Switch,
         onValueChange = { v -> app.prefs.update { it.copy(volumeKeysForSlides = v) } },
       ),
-      headlineContent = { Text("Volume keys turn slides") },
-      supportingContent = { Note("While this page is open: volume down = next, volume up = previous") },
+      headlineContent = { Text("Volume buttons") },
+      supportingContent = { Note("Up = next · Down = previous") },
       trailingContent = { Switch(checked = s.volumeKeysForSlides, onCheckedChange = null) },
     )
   }

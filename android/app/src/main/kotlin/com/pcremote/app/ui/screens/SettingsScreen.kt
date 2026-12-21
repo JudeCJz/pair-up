@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -144,6 +145,65 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         // v1.4 A settings
         V14aSettings()
         // /v1.4 A settings
+      }
+
+      val moreOrder by app.prefs.moreOrder.collectAsState()
+      var editMoreOrder by remember { mutableStateOf(false) }
+      Category("More page") {
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .clickable { editMoreOrder = !editMoreOrder }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Arrange More tools", style = MaterialTheme.typography.bodyMedium, color = Jn.White, modifier = Modifier.weight(1f))
+          Icon(if (editMoreOrder) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Jn.Muted)
+        }
+        if (editMoreOrder) {
+          moreOrder.forEachIndexed { idx, key ->
+            RowDivider()
+            Row(
+              Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                com.pcremote.app.data.Prefs.MORE_ITEM_LABELS[key] ?: key,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Jn.White,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(
+                enabled = idx > 0,
+                onClick = {
+                  val next = moreOrder.toMutableList()
+                  val item = next.removeAt(idx)
+                  next.add(idx - 1, item)
+                  app.prefs.setMoreOrder(next)
+                },
+              ) {
+                Icon(Icons.Filled.ExpandLess, "Move up", tint = if (idx > 0) Jn.White else Jn.Muted)
+              }
+              IconButton(
+                enabled = idx < moreOrder.lastIndex,
+                onClick = {
+                  val next = moreOrder.toMutableList()
+                  val item = next.removeAt(idx)
+                  next.add(idx + 1, item)
+                  app.prefs.setMoreOrder(next)
+                },
+              ) {
+                Icon(Icons.Filled.ExpandMore, "Move down", tint = if (idx < moreOrder.lastIndex) Jn.White else Jn.Muted)
+              }
+            }
+          }
+          RowDivider()
+          Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = { app.prefs.setMoreOrder(com.pcremote.app.data.Prefs.MORE_ITEMS_DEFAULT) }) {
+              Text("Reset order", color = Jn.Red)
+            }
+          }
+        }
       }
 
       Category("Paired PC") {

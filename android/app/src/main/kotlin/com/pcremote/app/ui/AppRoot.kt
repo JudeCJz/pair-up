@@ -320,8 +320,9 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
         AnimatedContent(
           targetState = Tab.at(tab),
           transitionSpec = {
-            (fadeIn(spring(stiffness = Spring.StiffnessMedium)) + scaleIn(initialScale = 0.98f))
-              .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessHigh)))
+            (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
+              scaleIn(initialScale = 0.985f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)))
+              .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMedium)))
           },
           label = "main-tab",
         ) { activeTab ->

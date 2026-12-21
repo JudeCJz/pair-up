@@ -24,6 +24,7 @@ object VolumeKeys {
 class MainActivity : ComponentActivity() {
   // v1.4 A: "Lock the app" (fingerprint / screen lock); see ui/AppLock.kt.
   private lateinit var appLock: com.pcremote.app.ui.AppLockController
+  private lateinit var deviceAuth: com.pcremote.app.actions.DeviceAuth
   private var tapDownX = 0f
   private var tapDownY = 0f
   private var tapDownAt = 0L
@@ -32,10 +33,20 @@ class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     appLock = com.pcremote.app.ui.AppLockController(this, savedInstanceState) // v1.4 A
+    deviceAuth = com.pcremote.app.actions.DeviceAuth(this)
     // Portrait for the remote screens; the gamepad switches to landscape itself.
     // (In landscape the top and bottom bars would leave almost no room for the keys.)
     requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
     enableEdgeToEdge()
+    val bestMode = if (android.os.Build.VERSION.SDK_INT >= 30) {
+      display?.supportedModes?.maxByOrNull { it.refreshRate }
+    } else {
+      @Suppress("DEPRECATION")
+      windowManager.defaultDisplay?.supportedModes?.maxByOrNull { it.refreshRate }
+    }
+    if (bestMode != null) {
+      window.attributes = window.attributes.apply { preferredDisplayModeId = bestMode.modeId }
+    }
     setContent {
       val s by App.instance.prefs.settings.collectAsState()
       // v1.4 A: while locked the app isn't composed at all (no dialogs or streams behind the
@@ -75,6 +86,10 @@ class MainActivity : ComponentActivity() {
   }
 
   // Connect only while the app is on screen: nothing runs in the background, so no battery drain.
+  fun promptAuth(title: String, subtitle: String? = null, onResult: (com.pcremote.app.actions.DeviceAuth.Result) -> Unit) {
+    deviceAuth.prompt(title, subtitle, onResult)
+  }
+
   override fun onStart() {
     super.onStart()
     appLock.onStart() // v1.4 A

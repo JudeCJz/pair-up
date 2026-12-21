@@ -42,7 +42,7 @@ sealed interface MacroStep {
  * A named list of steps, run in order on the PC. [id] is stable (widgets store it).
  * [icon] is an icon key from [MacroIcon.entries]; empty = default (`R.drawable.wic_macro`).
  */
-data class Macro(val id: String, val name: String, val steps: List<MacroStep>, val icon: String = "")
+data class Macro(val id: String, val name: String, val steps: List<MacroStep>, val icon: String = "", val locked: Boolean = false)
 
 /** Vast catalog of Material Outlined vector icons for macros (works in Compose and widgets). */
 object MacroIcon {
@@ -242,6 +242,7 @@ object Macros {
         put("id", m.id)
         put("name", m.name)
         if (m.icon.isNotEmpty()) put("icon", m.icon)
+        if (m.locked) put("locked", true)
         put("steps", JSONArray().apply {
           m.steps.forEach { s ->
             put(when (s) {
@@ -265,6 +266,7 @@ object Macros {
         id = o.optString("id").ifEmpty { UUID.randomUUID().toString() },
         name = o.optString("name").ifEmpty { "Macro" },
         icon = MacroIcon.clean(o.optString("icon")),
+        locked = o.optBoolean("locked", false),
         steps = (0 until steps.length()).mapNotNull { j ->
           val st = steps.optJSONObject(j) ?: return@mapNotNull null
           when (st.optString("t")) {

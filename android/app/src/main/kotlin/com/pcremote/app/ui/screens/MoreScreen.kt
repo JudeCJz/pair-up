@@ -9,6 +9,13 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -32,6 +39,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Search
@@ -154,25 +163,26 @@ fun MoreScreen(onGamepad: () -> Unit) {
       ).joinToString("   ")
       Text(line, fontFamily = com.pcremote.app.ui.dotFamily(), style = MaterialTheme.typography.titleMedium)
     }
-    OpenCard(Icons.Filled.Screenshot, "Take screenshot", "") {
-      scope.launch { Transfers.screenshot(context) }
+    val moreOrder by com.pcremote.app.ui.app.prefs.moreOrder.collectAsState()
+    moreOrder.forEach { key ->
+      when (key) {
+        "screenshot" -> OpenCard(Icons.Filled.Screenshot, "Take screenshot", "") {
+          scope.launch { Transfers.screenshot(context) }
+        }
+        "gamepad" -> OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
+        "slides" -> OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
+        "phone_storage" -> OpenCard(Icons.Filled.Folder, "Phone storage", "") { showStorage = true }
+        "speaker" -> SpeakerCard()
+        "clipboard" -> ClipboardCard(onOpenHistory = { clipboardHistory = it })
+        "macros" -> V14aMoreEntries()
+        "tasks" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "") {
+          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TASKS)
+        }
+        "projector" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Show on PC", "") {
+          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.PROJECTOR)
+        }
+      }
     }
-    OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
-    OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
-    OpenCard(Icons.Filled.Folder, "Phone storage", "") { showStorage = true }
-    SpeakerCard()
-    ClipboardCard(onOpenHistory = { clipboardHistory = it })
-    // v1.4 A entries
-    V14aMoreEntries()
-    // /v1.4 A entries
-    // v1.4 B entries
-    OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "") {
-      com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TASKS)
-    }
-    OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Show on PC", "") {
-      com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.PROJECTOR)
-    }
-    // /v1.4 B entries
   }
 }
 
@@ -248,7 +258,7 @@ private fun SpeakerCard() {
         Switch(checked = on, onCheckedChange = ::toggle)
       }
       // v1.4 A boost
-      SpeakerBoostPercent() // v1.4.1: real gain in %, see SpeakerGain.kt
+      if (on) SpeakerBoostPercent() // v1.4.1: real gain in %, see SpeakerGain.kt
       // /v1.4 A boost
     }
   }
@@ -263,6 +273,7 @@ private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var busy by remember { mutableStateOf(false) }
+  var expanded by remember { mutableStateOf(false) }
   var result by remember { mutableStateOf<String?>(null) }
   val cm = context.getSystemService(ClipboardManager::class.java)
 
@@ -276,62 +287,78 @@ private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
     }
   }
 
-  FeatureCard(Icons.Filled.ContentPaste, "Clipboard", "Copy ↔ paste") {
-    Spacer(Modifier.height(12.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-      OutlinedButton(
-        enabled = !busy,
-        modifier = Modifier.weight(1f),
-        onClick = {
-          val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-          if (text.isNullOrEmpty()) {
-            result = "Phone clipboard is empty"
-          } else run {
-            withContext(Dispatchers.IO) { Streams.setPcClipboard(context, text) }
-            "Sent to the PC"
+  NeuCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.ContentPaste, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.size(16.dp))
+        Text("Clipboard", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null)
+      }
+      AnimatedVisibility(
+        visible = expanded,
+        enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(spring(stiffness = Spring.StiffnessMediumLow)),
+        exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(spring(stiffness = Spring.StiffnessMedium)),
+      ) {
+        Column {
+          Spacer(Modifier.height(12.dp))
+          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+              enabled = !busy,
+              modifier = Modifier.weight(1f),
+              onClick = {
+                val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+                if (text.isNullOrEmpty()) {
+                  result = "Phone clipboard is empty"
+                } else run {
+                  withContext(Dispatchers.IO) { Streams.setPcClipboard(context, text) }
+                  "Sent to the PC"
+                }
+              },
+            ) { Text("Phone → PC") }
+            OutlinedButton(
+              enabled = !busy,
+              modifier = Modifier.weight(1f),
+              onClick = {
+                run {
+                  val text = withContext(Dispatchers.IO) { Streams.getPcClipboard(context) }
+                  if (text.isEmpty()) "PC clipboard is empty" else {
+                    cm?.setPrimaryClip(ClipData.newPlainText("From PC", text))
+                    if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied from the PC", Toast.LENGTH_SHORT).show()
+                    "Copied to phone"
+                  }
+                }
+              },
+            ) { Text("PC → Phone", maxLines = 1) }
           }
-        },
-      ) { Text("Phone → PC") }
-      OutlinedButton(
-        enabled = !busy,
-        modifier = Modifier.weight(1f),
-        onClick = {
-          run {
-            val text = withContext(Dispatchers.IO) { Streams.getPcClipboard(context) }
-            if (text.isEmpty()) "PC clipboard is empty" else {
-              cm?.setPrimaryClip(ClipData.newPlainText("From PC", text))
-              if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied from the PC", Toast.LENGTH_SHORT).show()
-              "Copied to phone"
-            }
+          Spacer(Modifier.height(8.dp))
+          OutlinedButton(
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+              busy = true
+              scope.launch {
+                val list = runCatching { withContext(Dispatchers.IO) { Streams.getPcClipboardHistory(context) } }.getOrElse {
+                  result = if (it is Streams.NotPaired) "Pair with a PC first." else "Update PC Remote on the PC or check connection"
+                  null
+                }
+                if (list != null) {
+                  if (list.isEmpty()) result = "PC clipboard history is empty" else onOpenHistory(list)
+                }
+                busy = false
+              }
+            },
+          ) { Text("View PC clipboard history") }
+          if (busy) {
+            Spacer(Modifier.height(8.dp))
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
           }
-        },
-      ) { Text("PC → Phone", maxLines = 1) }
-    }
-    Spacer(Modifier.height(8.dp))
-    OutlinedButton(
-      enabled = !busy,
-      modifier = Modifier.fillMaxWidth(),
-      onClick = {
-        busy = true
-        scope.launch {
-          val list = runCatching { withContext(Dispatchers.IO) { Streams.getPcClipboardHistory(context) } }.getOrElse {
-            result = if (it is Streams.NotPaired) "Pair with a PC first." else "Update PC Remote on the PC or check connection"
-            null
+          result?.let {
+            Spacer(Modifier.height(8.dp))
+            Note(it)
           }
-          if (list != null) {
-            if (list.isEmpty()) result = "PC clipboard history is empty" else onOpenHistory(list)
-          }
-          busy = false
         }
-      },
-    ) { Text("View PC clipboard history") }
-    if (busy) {
-      Spacer(Modifier.height(8.dp))
-      CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-    }
-    result?.let {
-      Spacer(Modifier.height(8.dp))
-      Note(it)
+      }
     }
   }
 }

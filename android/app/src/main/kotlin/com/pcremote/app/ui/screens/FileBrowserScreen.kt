@@ -57,6 +57,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -229,7 +231,7 @@ fun FileBrowserScreen(onBack: () -> Unit) {
 
   DisposableEffect(folderTitle, currentPath, isStart, gridView) {
     MoreNav.subTitle = folderTitle
-    MoreNav.subBack = ::goBack
+    MoreNav.subBack = if (isStart) null else ::goBack
     MoreNav.subAction = {
       if (!isStart) {
         IconButton(onClick = { copyPath(currentPath) }) {
@@ -255,6 +257,76 @@ fun FileBrowserScreen(onBack: () -> Unit) {
       MoreNav.subBack = null
       MoreNav.subAction = null
     }
+  }
+
+  @Composable
+  fun entryDropdown(entry: RemoteEntry) {
+    EntryMenu(
+      entry = entry,
+      onDismiss = { menuFor = null },
+      onOpen = {
+        menuFor = null
+        open(entry)
+      },
+      onDownload = {
+        menuFor = null
+        if (entry.dir) Transfers.downloadPcFolder(context, entry) else Transfers.downloadPcFileInBackground(context, entry)
+      },
+      onOpenInExplorer = {
+        menuFor = null
+        scope.launch {
+          val msg = try {
+            withContext(Dispatchers.IO) { Streams.openInExplorer(context, entry.path) }
+            "Opened in Explorer"
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            when (e) {
+              is Streams.BrowsingOff -> "File browsing is turned off on the PC"
+              is Streams.CantOpen -> "Can't open that path on the PC"
+              is java.io.EOFException -> "Update PC Remote on the PC to open in Explorer"
+              else -> "Couldn't reach the PC"
+            }
+          }
+          Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+      },
+      onSendHere = if (entry.dir) ({
+        menuFor = null
+        sendToFolder(entry.path)
+      }) else null,
+      onRunOnPc = if (!entry.dir) ({
+        menuFor = null
+        scope.launch {
+          val msg = try {
+            withContext(Dispatchers.IO) { Streams.launchOnPc(context, entry.path) }
+            "Opened on PC"
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            when (e) {
+              is Streams.BrowsingOff -> "File browsing is turned off on the PC"
+              is Streams.CantOpen -> "Can't open that file on the PC"
+              is java.io.EOFException -> "Update PC Remote on the PC to run files"
+              else -> "Couldn't reach the PC"
+            }
+          }
+          Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+      }) else null,
+      onCopyPath = {
+        menuFor = null
+        copyPath(entry.path)
+      },
+      onRename = if (!isStart) ({
+        menuFor = null
+        renameFor = entry
+      }) else null,
+      onDelete = if (!isStart) ({
+        menuFor = null
+        deleteFor = entry
+      }) else null,
+    )
   }
 
   Box(
@@ -340,14 +412,17 @@ fun FileBrowserScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 items(entries, key = { "${it.dir}:${it.path}:${it.name}" }) { entry ->
-                  EntryGridCard(
-                    entry = entry,
-                    isStart = isStart,
-                    thumbs = thumbs,
-                    thumbPx = gridThumbPx,
-                    onClick = { open(entry) },
-                    onLongClick = { menuFor = entry },
-                  )
+                  Box {
+                    EntryGridCard(
+                      entry = entry,
+                      isStart = isStart,
+                      thumbs = thumbs,
+                      thumbPx = gridThumbPx,
+                      onClick = { open(entry) },
+                      onLongClick = { menuFor = entry },
+                    )
+                    if (menuFor == entry) entryDropdown(entry)
+                  }
                 }
               }
             } else {
@@ -365,14 +440,17 @@ fun FileBrowserScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 items(entries, key = { "${it.dir}:${it.path}:${it.name}" }) { entry ->
-                  EntryRow(
-                    entry = entry,
-                    isStart = isStart,
-                    thumbs = thumbs,
-                    thumbPx = thumbPx,
-                    onClick = { open(entry) },
-                    onLongClick = { menuFor = entry },
-                  )
+                  Box {
+                    EntryRow(
+                      entry = entry,
+                      isStart = isStart,
+                      thumbs = thumbs,
+                      thumbPx = thumbPx,
+                      onClick = { open(entry) },
+                      onLongClick = { menuFor = entry },
+                    )
+                    if (menuFor == entry) entryDropdown(entry)
+                  }
                 }
               }
             }
@@ -394,75 +472,6 @@ fun FileBrowserScreen(onBack: () -> Unit) {
 
   viewing?.let { file ->
     FileViewerDialog(start = file, siblings = entries, onClose = { viewing = null })
-  }
-
-  menuFor?.let { entry ->
-    EntryMenu(
-      entry = entry,
-      onDismiss = { menuFor = null },
-      onOpen = {
-        menuFor = null
-        open(entry)
-      },
-      onDownload = {
-        menuFor = null
-        if (entry.dir) Transfers.downloadPcFolder(context, entry) else Transfers.downloadPcFileInBackground(context, entry)
-      },
-      onOpenInExplorer = {
-        menuFor = null
-        scope.launch {
-          val msg = try {
-            withContext(Dispatchers.IO) { Streams.openInExplorer(context, entry.path) }
-            "Opened in Explorer"
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            when (e) {
-              is Streams.BrowsingOff -> "File browsing is turned off on the PC"
-              is Streams.CantOpen -> "Can't open that path on the PC"
-              is java.io.EOFException -> "Update PC Remote on the PC to open in Explorer"
-              else -> "Couldn't reach the PC"
-            }
-          }
-          Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        }
-      },
-      onSendHere = if (entry.dir) ({
-        menuFor = null
-        sendToFolder(entry.path)
-      }) else null,
-      onRunOnPc = if (!entry.dir) ({
-        menuFor = null
-        scope.launch {
-          val msg = try {
-            withContext(Dispatchers.IO) { Streams.launchOnPc(context, entry.path) }
-            "Opened on PC"
-          } catch (e: CancellationException) {
-            throw e
-          } catch (e: Exception) {
-            when (e) {
-              is Streams.BrowsingOff -> "File browsing is turned off on the PC"
-              is Streams.CantOpen -> "Can't open that file on the PC"
-              is java.io.EOFException -> "Update PC Remote on the PC to run files"
-              else -> "Couldn't reach the PC"
-            }
-          }
-          Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-        }
-      }) else null,
-      onCopyPath = {
-        menuFor = null
-        copyPath(entry.path)
-      },
-      onRename = if (!isStart) ({
-        menuFor = null
-        renameFor = entry
-      }) else null,
-      onDelete = if (!isStart) ({
-        menuFor = null
-        deleteFor = entry
-      }) else null,
-    )
   }
 
   renameFor?.let { entry ->
@@ -746,56 +755,13 @@ private fun EntryMenu(
     if (onDelete != null) add(SheetAction(Icons.Filled.Delete, "Delete", danger = true, onClick = onDelete))
   }
 
-  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Jn.Black, contentColor = Jn.White) {
-    Column(
-      Modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 16.dp, vertical = 4.dp)
-        .padding(bottom = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(FileKinds.icon(entry, false), null, tint = Jn.White, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-          Text(entry.name, style = MaterialTheme.typography.titleSmall, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          Text(
-            if (entry.dir) entry.path else buildFileMeta(entry.size, entry.modified),
-            style = MaterialTheme.typography.labelSmall,
-            color = Jn.Muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-        }
-      }
-      actions.chunked(2).forEach { pair ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          pair.forEach { act ->
-            val shape = RoundedCornerShape(12.dp)
-            Row(
-              Modifier
-                .weight(1f)
-                .neuRaised(12.dp, elevation = 3.dp)
-                .clip(shape)
-                .clickable(onClick = act.onClick)
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Icon(act.icon, null, tint = if (act.danger) Jn.Red else Jn.White, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(10.dp))
-              Text(
-                act.label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (act.danger) Jn.Red else Jn.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-          if (pair.size == 1) Spacer(Modifier.weight(1f))
-        }
-      }
+  DropdownMenu(expanded = true, onDismissRequest = onDismiss, containerColor = Jn.Card) {
+    actions.forEach { act ->
+      DropdownMenuItem(
+        leadingIcon = { Icon(act.icon, null, tint = if (act.danger) Jn.Red else Jn.White, modifier = Modifier.size(18.dp)) },
+        text = { Text(act.label, color = if (act.danger) Jn.Red else Jn.White) },
+        onClick = act.onClick,
+      )
     }
   }
 }

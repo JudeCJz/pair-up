@@ -50,6 +50,9 @@ object ActionRunner {
   )
 
   /** True when [action] must run through [activityIntent] (a visible Activity). */
+  fun needsActivity(context: Context, action: PcAction, macroId: String? = null): Boolean =
+    action in needsUi || (action == PcAction.MACRO && macroId != null && Macros.get(context, macroId)?.locked == true)
+
   fun needsActivity(action: PcAction): Boolean = action in needsUi
 
   /** The Activity to start for [action], or null when it runs without one (use [run]). */
@@ -76,6 +79,12 @@ object ActionRunner {
       .setAction(Intent.ACTION_MAIN)
       .addCategory(Intent.CATEGORY_LAUNCHER)
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+    PcAction.MACRO -> if (macroId != null) {
+      Intent(context, com.pcremote.app.widget.MacroAuthActivity::class.java)
+        .putExtra("macroId", macroId)
+        .setData(Uri.parse("pcremote://macro_auth/$macroId"))
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_HISTORY or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+    } else null
     else -> null
   }
 
@@ -87,10 +96,15 @@ object ActionRunner {
    */
   fun run(context: Context, action: PcAction, macroId: String? = null): String? {
     val ctx = context.applicationContext
-    if (needsActivity(action)) {
+    if (needsActivity(ctx, action, macroId)) {
       val i = activityIntent(ctx, action, macroId) ?: return null
       return runCatching { ctx.startActivity(i); null }.getOrElse { "Open PC Remote to do that" }
     }
+    return runDirect(ctx, action, macroId)
+  }
+
+  fun runDirect(context: Context, action: PcAction, macroId: String? = null): String? {
+    val ctx = context.applicationContext
     // Wake-on-LAN and the phone speaker work without (or before) a reachable PC.
     if (action != PcAction.WAKE_PC && action != PcAction.SPEAKER_TOGGLE && !PcLink.paired()) return "Pair with a PC first"
     return try {

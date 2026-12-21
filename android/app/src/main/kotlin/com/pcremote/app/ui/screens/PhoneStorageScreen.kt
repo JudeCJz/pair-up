@@ -54,6 +54,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -259,6 +261,38 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
     if (selecting) MoreNav.subTitle = "${selected.size} selected"
   }
 
+  @Composable
+  fun phoneDropdown(target: PhoneEntry) {
+    PhoneEntryMenu(
+      entry = target,
+      onDismiss = { menuTarget = null },
+      onOpen = { menuTarget = null; openEntry(target) },
+      onShare = {
+        menuTarget = null
+        val send = Intent(Intent.ACTION_SEND).apply {
+          type = target.mime
+          putExtra(Intent.EXTRA_STREAM, target.uri)
+          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching { context.startActivity(Intent.createChooser(send, "Share ${target.name}")) }
+      },
+      onSendToPc = {
+        menuTarget = null
+        scope.launch {
+          val ok = Transfers.send(context, listOf(target.uri))
+          Toast.makeText(context, if (ok) "Sent to PC" else "Couldn't send to PC", Toast.LENGTH_SHORT).show()
+        }
+      },
+      onSelect = { menuTarget = null; toggle(target) },
+      onRename = {
+        menuTarget = null
+        renameText = target.name
+        renameTarget = target
+      },
+      onDelete = { menuTarget = null; deleteTarget = target },
+    )
+  }
+
   Column(Modifier.fillMaxSize().background(Jn.Black)) {
     Box(Modifier.weight(1f).fillMaxWidth()) {
       when {
@@ -319,12 +353,15 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
         ) {
           items(entries, key = { it.uri.toString() }) { entry ->
             val isSel = entry.uri.toString() in selected
-            PhoneGridItem(
-              entry,
-              selected = isSel,
-              onClick = { if (selecting) toggle(entry) else openEntry(entry) },
-              onLongClick = { haptic(); if (selecting) toggle(entry) else menuTarget = entry },
-            )
+            Box {
+              PhoneGridItem(
+                entry,
+                selected = isSel,
+                onClick = { if (selecting) toggle(entry) else openEntry(entry) },
+                onLongClick = { haptic(); if (selecting) toggle(entry) else menuTarget = entry },
+              )
+              if (menuTarget == entry) phoneDropdown(entry)
+            }
           }
         }
         else -> LazyColumn(
@@ -334,47 +371,19 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
         ) {
           items(entries, key = { it.uri.toString() }) { entry ->
             val isSel = entry.uri.toString() in selected
-            PhoneListItem(
-              entry,
-              selected = isSel,
-              onClick = { if (selecting) toggle(entry) else openEntry(entry) },
-              onLongClick = { haptic(); if (selecting) toggle(entry) else menuTarget = entry },
-            )
+            Box {
+              PhoneListItem(
+                entry,
+                selected = isSel,
+                onClick = { if (selecting) toggle(entry) else openEntry(entry) },
+                onLongClick = { haptic(); if (selecting) toggle(entry) else menuTarget = entry },
+              )
+              if (menuTarget == entry) phoneDropdown(entry)
+            }
           }
         }
       }
     }
-  }
-
-  menuTarget?.let { target ->
-    PhoneEntryMenu(
-      entry = target,
-      onDismiss = { menuTarget = null },
-      onOpen = { menuTarget = null; openEntry(target) },
-      onShare = {
-        menuTarget = null
-        val send = Intent(Intent.ACTION_SEND).apply {
-          type = target.mime
-          putExtra(Intent.EXTRA_STREAM, target.uri)
-          addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        runCatching { context.startActivity(Intent.createChooser(send, "Share ${target.name}")) }
-      },
-      onSendToPc = {
-        menuTarget = null
-        scope.launch {
-          val ok = Transfers.send(context, listOf(target.uri))
-          Toast.makeText(context, if (ok) "Sent to PC" else "Couldn't send to PC", Toast.LENGTH_SHORT).show()
-        }
-      },
-      onSelect = { menuTarget = null; toggle(target) },
-      onRename = {
-        menuTarget = null
-        renameText = target.name
-        renameTarget = target
-      },
-      onDelete = { menuTarget = null; deleteTarget = target },
-    )
   }
 
   if (confirmDeleteSelected) {
@@ -668,51 +677,13 @@ private fun PhoneEntryMenu(
     StorageAction(Icons.Filled.Edit, "Rename", onClick = onRename),
     StorageAction(Icons.Filled.Delete, "Delete", danger = true, onClick = onDelete),
   )
-  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Jn.Black, contentColor = Jn.White) {
-    Column(
-      Modifier
-        .fillMaxWidth()
-        .navigationBarsPadding()
-        .padding(horizontal = 16.dp, vertical = 4.dp)
-        .padding(bottom = 12.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-      Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(entryIcon(entry.mime), null, tint = Jn.White, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-          Text(entry.name, style = MaterialTheme.typography.titleSmall, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          val ctx = LocalContext.current
-          Text("${Formatter.formatShortFileSize(ctx, entry.sizeBytes)} · ${entry.relFolder}", style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-      }
-      actions.chunked(2).forEach { pair ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-          pair.forEach { act ->
-            val shape = RoundedCornerShape(12.dp)
-            Row(
-              Modifier
-                .weight(1f)
-                .neuRaised(12.dp, elevation = 3.dp)
-                .clip(shape)
-                .clickable(onClick = act.onClick)
-                .padding(horizontal = 12.dp, vertical = 11.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Icon(act.icon, null, tint = if (act.danger) Jn.Red else Jn.White, modifier = Modifier.size(18.dp))
-              Spacer(Modifier.width(10.dp))
-              Text(
-                act.label,
-                style = MaterialTheme.typography.labelLarge,
-                color = if (act.danger) Jn.Red else Jn.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-              )
-            }
-          }
-          if (pair.size == 1) Spacer(Modifier.weight(1f))
-        }
-      }
+  DropdownMenu(expanded = true, onDismissRequest = onDismiss, containerColor = Jn.Card) {
+    actions.forEach { act ->
+      DropdownMenuItem(
+        leadingIcon = { Icon(act.icon, null, tint = if (act.danger) Jn.Red else Jn.White, modifier = Modifier.size(18.dp)) },
+        text = { Text(act.label, color = if (act.danger) Jn.Red else Jn.White) },
+        onClick = act.onClick,
+      )
     }
   }
 }

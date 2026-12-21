@@ -27,7 +27,7 @@ object ClickSound {
   fun init(context: Context) {
     if (pool != null) return
     val attrs = AudioAttributes.Builder()
-      .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+      .setUsage(AudioAttributes.USAGE_GAME)
       .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
       .build()
     val sp = SoundPool.Builder()
@@ -35,7 +35,10 @@ object ClickSound {
       .setAudioAttributes(attrs)
       .build()
     sp.setOnLoadCompleteListener { _, sampleId, status ->
-      if (status == 0 && sampleId == soundId) loaded = true
+      if (status == 0 && sampleId == soundId) {
+        loaded = true
+        sp.play(sampleId, 0f, 0f, 0, 0, 1f)
+      }
     }
     soundId = sp.load(context.applicationContext, R.raw.gtag_click, 1)
     pool = sp

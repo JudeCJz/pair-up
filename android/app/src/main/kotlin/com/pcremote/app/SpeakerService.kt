@@ -182,7 +182,7 @@ class SpeakerService : Service() {
 
     fun process(b: ByteArray, off: Int, len: Int, percent: Int) {
       val steps = (percent.coerceIn(MIN_PCT, MAX_PCT) - 100) / 100f
-      val target = 2.2f.pow(steps)
+      val target = 2.5f.pow(steps)
       if (target == 1f && gain == 1f) {
         return // fast path: untouched
       }
@@ -202,7 +202,7 @@ class SpeakerService : Service() {
     }
 
     private fun saturate(v: Float): Float =
-      if (abs(v) <= 0.90f) v else (0.90f + 0.09f * tanh((abs(v) - 0.90f) / 0.09f)) * if (v < 0f) -1f else 1f
+      if (abs(v) <= 0.88f) v else (0.88f + 0.11f * tanh((abs(v) - 0.88f) / 0.11f)) * if (v < 0f) -1f else 1f
 
     private fun put(b: ByteArray, i: Int, v: Float) {
       val s = (v * 32767f).roundToInt().coerceIn(-32768, 32767)
@@ -225,7 +225,7 @@ class SpeakerService : Service() {
       .setAudioFormat(AudioFormat.Builder().setEncoding(AudioFormat.ENCODING_PCM_16BIT).setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
       .setBufferSizeInBytes(maxOf(min * 2, rate / 10 * 4))
       .setTransferMode(AudioTrack.MODE_STREAM)
-      .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_NONE)
+      .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
       .build()
   }
 

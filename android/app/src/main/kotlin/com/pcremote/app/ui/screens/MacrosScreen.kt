@@ -2,6 +2,7 @@ package com.pcremote.app.ui.screens
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,6 +34,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -258,13 +261,21 @@ private fun rememberMacroRunner(): Pair<Boolean, (Macro) -> Unit> {
 
 @Composable
 private fun MacroCard(m: Macro, onEdit: () -> Unit) {
+  val activity = LocalActivity.current as? com.pcremote.app.MainActivity
   val (running, run) = rememberMacroRunner()
   val shape = RoundedCornerShape(Ui.KeyRadius)
-  val summary = remember(m.steps) {
-    when (m.steps.size) {
-      0 -> "No steps yet"
-      1 -> m.steps.first().describe()
+  val summary = remember(m.steps, m.locked) {
+    when {
+      m.locked -> "Protected with fingerprint"
+      m.steps.isEmpty() -> "No steps yet"
+      m.steps.size == 1 -> m.steps.first().describe()
       else -> "${m.steps.size} steps · ${m.steps.first().describe()}"
+    }
+  }
+  fun withUnlock(title: String, action: () -> Unit) {
+    if (!m.locked || activity == null) return action()
+    activity.promptAuth(title, "Verify fingerprint") { r ->
+      if (r != com.pcremote.app.actions.DeviceAuth.Result.CANCELLED) action()
     }
   }
   Row(
@@ -272,19 +283,22 @@ private fun MacroCard(m: Macro, onEdit: () -> Unit) {
       .fillMaxWidth()
       .neuRaised(Ui.KeyRadius, elevation = 4.dp)
       .clip(shape)
-      .clickable(onClick = onEdit)
+      .clickable { withUnlock("Open ${m.name}", onEdit) }
       .padding(start = 12.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
     MacroIconTile(m.icon, 42.dp)
     Spacer(Modifier.width(12.dp))
     Column(Modifier.weight(1f)) {
-      Text(m.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(m.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (m.locked) Icon(Icons.Filled.Lock, "Protected", tint = Jn.Red, modifier = Modifier.size(15.dp))
+      }
       Text(summary, style = MaterialTheme.typography.bodySmall, color = Jn.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     Spacer(Modifier.width(8.dp))
     Button(
-      onClick = { run(m) },
+      onClick = { withUnlock("Run ${m.name}") { run(m) } },
       enabled = !running && m.steps.isNotEmpty(),
       contentPadding = PaddingValues(horizontal = 14.dp),
       modifier = Modifier.height(38.dp),
@@ -330,6 +344,17 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Un
 
   Column(Modifier.fillMaxSize().background(Jn.Black)) {
     Header(m.name, onBack, "Back to macros") {
+      IconButton(onClick = {
+        Macros.save(context, m.copy(locked = !m.locked))
+        refreshWidgets(context)
+        Toast.makeText(context, if (!m.locked) "Fingerprint lock enabled" else "Fingerprint lock removed", Toast.LENGTH_SHORT).show()
+      }) {
+        Icon(
+          if (m.locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+          if (m.locked) "Protected with fingerprint" else "Protect with fingerprint",
+          tint = if (m.locked) Jn.Red else Jn.White,
+        )
+      }
       IconButton(onClick = {
         val copy = Macros.duplicate(context, m)
         onSelectId(copy.id)
