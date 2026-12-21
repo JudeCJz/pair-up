@@ -236,7 +236,21 @@ class Connection(private val context: Context) {
   private val pending = ConcurrentHashMap<Int, ByteArray>()
   private var pingTask: ScheduledFuture<*>? = null
 
+  private val _userDisconnected = MutableStateFlow(false)
+  /**
+   * True after the user tapped Disconnect: nothing reconnects by itself (address following, USB
+   * switch) until they tap Connect or reopen the app.
+   */
+  val userDisconnected: StateFlow<Boolean> = _userDisconnected.asStateFlow()
+
+  /** User-requested disconnect from the connection sheet. */
+  fun disconnect() {
+    _userDisconnected.value = true
+    stop()
+  }
+
   fun start(host: String, pairedToken: Long, key: ByteArray) {
+    _userDisconnected.value = false
     io.execute {
       closeNow()
       try {

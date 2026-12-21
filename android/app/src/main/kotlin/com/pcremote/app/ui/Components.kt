@@ -1,8 +1,16 @@
 package com.pcremote.app.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -297,16 +305,56 @@ fun statusColor(state: LinkState): Color {
 
 fun statusText(state: LinkState, @Suppress("UNUSED_PARAMETER") caps: Int = 0): String = when (state) {
   // v1.4 B: " · USB" while the saved PC is reached over the USB cable.
-  is LinkState.Online -> "Connected · ${state.rttMs} ms" +
+  is LinkState.Online -> (if (state.rttMs <= STRONG_RTT_MS) "Connected" else "Weak connection") + " · ${state.rttMs} ms" +
     (if (com.pcremote.app.net.Discovery.viaUsb) " · USB" else if (com.pcremote.app.App.instance.conn.viaInternet) " · Internet" else "")
-  LinkState.Connecting, LinkState.Idle -> "Connecting…"
+  LinkState.Idle -> if (App.instance.conn.userDisconnected.value) "Disconnected" else "Connecting…"
+  LinkState.Connecting -> "Connecting…"
   LinkState.Lost -> "Not reachable"
   LinkState.Unauthorized -> "Needs pairing"
 }
 
+/** Round trip at or under this is a strong (green) link; above it is weak (orange). */
+const val STRONG_RTT_MS = 80
+
+private val LinkGreen = Color(0xFF22C55E)
+private val LinkOrange = Color(0xFFF59E0B)
+private val LinkRed = Color(0xFFEF4444)
+
+/** Green = strong link, orange = weak or still connecting, red = nothing (lost, unpaired, disconnected). */
+fun linkColor(state: LinkState, userDisconnected: Boolean): Color = when (state) {
+  is LinkState.Online -> if (state.rttMs <= STRONG_RTT_MS) LinkGreen else LinkOrange
+  LinkState.Connecting -> LinkOrange
+  LinkState.Idle -> if (userDisconnected) LinkRed else LinkOrange
+  LinkState.Lost, LinkState.Unauthorized -> LinkRed
+}
+
+/** Connection dot with a soft glow in the link colour; pulses while connecting. [size] = the solid core. */
 @Composable
 fun StatusDot(state: LinkState, size: Dp = 10.dp) {
-  Box(Modifier.size(size).background(statusColor(state), CircleShape))
+  val userOff by App.instance.conn.userDisconnected.collectAsState()
+  val target = linkColor(state, userOff)
+  val color by animateColorAsState(target, label = "link-color")
+  val connecting = state == LinkState.Connecting || (state == LinkState.Idle && !userOff)
+  val glow = if (connecting) {
+    val t = rememberInfiniteTransition(label = "link-pulse")
+    val a by t.animateFloat(
+      initialValue = 0.15f, targetValue = 0.55f,
+      animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+      label = "link-glow",
+    )
+    a
+  } else 0.45f
+  // The glow draws past the core's bounds, so layouts that size around the dot don't change.
+  Canvas(Modifier.size(size)) {
+    val r = this.size.minDimension / 2f
+    drawCircle(
+      Brush.radialGradient(
+        listOf(color.copy(alpha = glow), Color.Transparent), center = center, radius = r * 2.4f,
+      ),
+      radius = r * 2.4f,
+    )
+    drawCircle(color, r)
+  }
 }
 
 @Composable

@@ -177,6 +177,31 @@ class Prefs(context: Context) {
   }
   // /v1.4 A prefs
 
+  // Top header power bar: button order and which buttons are hidden (Settings > Power bar).
+  private val _powerOrder = MutableStateFlow(normalizePowerOrder(sp.getString("power_order", null)))
+  val powerOrder: StateFlow<List<String>> = _powerOrder.asStateFlow()
+  fun setPowerOrder(order: List<String>) {
+    val norm = normalizePowerOrder(order.joinToString(","))
+    _powerOrder.value = norm
+    sp.edit().putString("power_order", norm.joinToString(",")).apply()
+  }
+
+  private val _powerHidden = MutableStateFlow(
+    sp.getString("power_hidden", null)?.split(',')?.filter { it in POWER_ITEM_LABELS }?.toSet().orEmpty(),
+  )
+  val powerHidden: StateFlow<Set<String>> = _powerHidden.asStateFlow()
+  fun setPowerHidden(key: String, hidden: Boolean) {
+    if (key !in POWER_ITEM_LABELS) return
+    val next = if (hidden) _powerHidden.value + key else _powerHidden.value - key
+    _powerHidden.value = next
+    sp.edit().putString("power_hidden", next.joinToString(",")).apply()
+  }
+  fun resetPowerBar() {
+    _powerOrder.value = POWER_ITEMS_DEFAULT
+    _powerHidden.value = emptySet()
+    sp.edit().remove("power_order").remove("power_hidden").apply()
+  }
+
   companion object {
     val MORE_ITEMS_DEFAULT = listOf(
       "screenshot",
@@ -210,6 +235,26 @@ class Prefs(context: Context) {
       val out = ArrayList<String>(MORE_ITEMS_DEFAULT.size)
       for (k in parsed) if (seen.add(k)) out.add(k)
       for (k in MORE_ITEMS_DEFAULT) if (seen.add(k)) out.add(k)
+      return out
+    }
+
+    val POWER_ITEMS_DEFAULT = listOf("lock", "screen_off", "sleep", "sign_out", "restart", "shutdown")
+
+    val POWER_ITEM_LABELS = mapOf(
+      "lock" to "Lock",
+      "screen_off" to "Screen off",
+      "sleep" to "Sleep",
+      "sign_out" to "Sign out",
+      "restart" to "Restart",
+      "shutdown" to "Shut down",
+    )
+
+    private fun normalizePowerOrder(raw: String?): List<String> {
+      val parsed = raw?.split(',')?.filter { it in POWER_ITEM_LABELS }.orEmpty()
+      val seen = HashSet<String>(parsed.size)
+      val out = ArrayList<String>(POWER_ITEMS_DEFAULT.size)
+      for (k in parsed) if (seen.add(k)) out.add(k)
+      for (k in POWER_ITEMS_DEFAULT) if (seen.add(k)) out.add(k)
       return out
     }
   }

@@ -169,7 +169,9 @@ private fun FollowPcAddress(pc: SavedPc, state: LinkState) {
   // v1.4 B: also runs while connected, to move onto the USB cable when it is plugged in and back
   // to Wi-Fi when it is pulled out (Discovery.followPc). An answer over the cable is preferred.
   val lost = state == LinkState.Lost
-  LaunchedEffect(pc, lost) {
+  val userOff by app.conn.userDisconnected.collectAsState()
+  LaunchedEffect(pc, lost, userOff) {
+    if (userOff) return@LaunchedEffect // the user disconnected: don't reconnect behind their back
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       Discovery.followPc(context, pc, lost = { lost }) { moved ->
         app.prefs.savePc(moved)
@@ -516,11 +518,7 @@ private fun ConnectionChip(pc: SavedPc, state: LinkState, onClick: () -> Unit) {
     onClick = onClick,
     modifier = Modifier.semantics { stateDescription = statusText(state) },
   ) {
-    Box(
-      Modifier
-        .size(10.dp)
-        .background(if (state is LinkState.Online) Color(0xFF22C55E) else Jn.Red, CircleShape),
-    )
+    StatusDot(state, 10.dp)
   }
 }
 
@@ -533,6 +531,16 @@ private fun ConnectionBanner(pc: SavedPc, state: LinkState, onChangePc: () -> Un
     while (true) {
       value = Discovery.onLocalNetwork(context)
       delay(2000)
+    }
+  }
+  val userOff by app.conn.userDisconnected.collectAsState()
+  AnimatedVisibility(visible = userOff && state == LinkState.Idle) {
+    Row(
+      Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Note("Disconnected from ${pc.name}", Modifier.weight(1f))
+      TextButton(onClick = { app.conn.start(pc) }) { Text("Connect") }
     }
   }
   AnimatedVisibility(visible = state == LinkState.Connecting) {
@@ -623,7 +631,15 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
       )
       Gap(8)
       FlowRow(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { app.conn.start(pc); onDismiss() }) { Text("Reconnect") }
+        val userOff by app.conn.userDisconnected.collectAsState()
+        OutlinedButton(onClick = { app.conn.start(pc); onDismiss() }) { Text(if (userOff) "Connect" else "Reconnect") }
+        if (!userOff) {
+          OutlinedButton(
+            onClick = { app.conn.disconnect(); onDismiss() },
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Jn.Red),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Jn.Red.copy(alpha = 0.6f)),
+          ) { Text("Disconnect") }
+        }
         // v1.4 A
         if (!online) {
           val wake = rememberWakePc()

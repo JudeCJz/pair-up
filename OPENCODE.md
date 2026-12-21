@@ -81,7 +81,7 @@ testing themselves, the agent builds and publishes.
 - **Keyboard tab** (`KeyboardScreen.kt`): the "Type here" field is gone; a full PC QWERTY keyboard (15
   units per row) with an Fn layer (Esc, F1-F12, PrtSc/ScrLk/Pause/Menu, Ins/Home/PgUp/Del/End/PgDn,
   media and volume keys). Press = key down, release = key up, auto-repeat 450 ms then 55 ms. Modifiers:
-  tap = next key, double-tap = held. Caps state is the phone's guess. The 27 shortcuts sit above
+  (1.4.25: tap = normal tap, long-press = locked until tapped, hold + key = chord.) Caps state is the phone's guess. The 27 shortcuts sit above
   (portrait) or beside (landscape) the keyboard.
 - **Screen view**: the toolbar is a draggable dot (`ui/screens/screenview/Dock.kt`, position in prefs
   `screen_view_dock`) that snaps to the left/right edge and expands into a vertical column. **Draw mode**

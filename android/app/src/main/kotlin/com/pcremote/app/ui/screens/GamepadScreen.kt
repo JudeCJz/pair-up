@@ -297,8 +297,16 @@ private fun GamepadContent(onExit: () -> Unit) {
   var showProfiles by remember { mutableStateOf(false) }
   var confirmReset by remember { mutableStateOf(false) }
 
+  // Spot when the size slider drag began, so resizing near an edge doesn't creep the piece inward.
+  var sizeBase by remember(selected) { mutableStateOf<PieceSpot?>(null) }
+
   fun persist() = GamepadProfiles.saveSpots(profile.id, spots.toMap())
   fun finishEditing() { persist(); editing = false; selected = null }
+
+  // Save mid-edit work if the app goes to the background or the screen closes (a slider drag
+  // cut short never calls onValueChangeFinished).
+  val persistOnLeave by rememberUpdatedState(::persist)
+  LifecycleStartEffect(Unit) { onStopOrDispose { if (editingNow) persistOnLeave() } }
 
   BackHandler(onBack = onExit)
   BackHandler(enabled = editing) { finishEditing() }
@@ -423,12 +431,16 @@ private fun GamepadContent(onExit: () -> Unit) {
               return best
             }
 
-            fun spanOf(changes: List<androidx.compose.ui.input.pointer.PointerInputChange>): Float {
-              if (changes.size < 2) return 0f
+            fun centroidOf(changes: List<androidx.compose.ui.input.pointer.PointerInputChange>): Offset {
               var sx = 0f
               var sy = 0f
               for (c in changes) { sx += c.position.x; sy += c.position.y }
-              val center = Offset(sx / changes.size, sy / changes.size)
+              return Offset(sx / changes.size, sy / changes.size)
+            }
+
+            fun spanOf(changes: List<androidx.compose.ui.input.pointer.PointerInputChange>): Float {
+              if (changes.size < 2) return 0f
+              val center = centroidOf(changes)
               var sum = 0f
               for (c in changes) sum += (c.position - center).getDistance()
               return sum / changes.size
@@ -437,16 +449,20 @@ private fun GamepadContent(onExit: () -> Unit) {
             awaitEachGesture {
               val down = awaitFirstDown(requireUnconsumed = false)
               down.consume()
-              val hit = hitPiece(down.position)
-              if (hit != null) selected = hit
+              // The piece this gesture moves or resizes. A pinch whose first finger misses every
+              // piece picks the one between the fingers (then under a finger, then the selected one).
+              var target = hitPiece(down.position)
+              if (target != null) selected = target
 
               var dragStarted = false
               var dragAnchor = down.position
-              var dragStartSpot = hit?.let { spotOfNow(it) }
+              var dragStartSpot = target?.let { spotOfNow(it) }
 
               var pinchActive = false
               var startSpan = 0f
-              var startSize = 0f
+              // Spot when the pinch began: sizes scale from it, so a piece pushed in from an edge
+              // while growing goes back to where it was when shrunk again.
+              var pinchStartSpot: PieceSpot? = null
               var changed = false
 
               while (true) {
@@ -455,50 +471,60 @@ private fun GamepadContent(onExit: () -> Unit) {
                 if (pressed.isEmpty()) break
 
                 if (pressed.size >= 2) {
-                  val target = hit ?: selected
                   val curSpan = spanOf(pressed)
-                  if (target != null && curSpan > 1f) {
-                    if (!pinchActive) {
+                  if (!pinchActive) {
+                    if (target == null) {
+                      target = hitPiece(centroidOf(pressed))
+                        ?: pressed.firstNotNullOfOrNull { hitPiece(it.position) }
+                        ?: selected
+                      if (target != null) selected = target
+                    }
+                    val t = target
+                    if (t != null && curSpan > 1f) {
                       pinchActive = true
                       startSpan = curSpan
-                      startSize = spotOfNow(target).size
-                    } else if (startSpan > 1f) {
-                      val base = spotOfNow(target)
-                      val nextSize = startSize * (curSpan / startSpan).coerceIn(0.25f, 4f)
-                      spots[target.id] = clampSpot(target, base.copy(size = nextSize), w, h, minPx)
+                      pinchStartSpot = spotOfNow(t)
+                    }
+                  } else {
+                    val t = target
+                    val base = pinchStartSpot
+                    if (t != null && base != null) {
+                      val nextSize = base.size * (curSpan / startSpan).coerceIn(0.25f, 4f)
+                      spots[t.id] = clampSpot(t, base.copy(size = nextSize), w, h, minPx)
                       changed = true
                     }
                   }
                   dragStarted = false
                 } else {
                   val p0 = pressed[0]
+                  val t = target
                   if (pinchActive) {
                     // Returned from 2-finger pinch to 1 finger: re-anchor cleanly without jumping.
                     pinchActive = false
-                    if (hit != null) {
+                    if (t != null) {
                       dragStarted = true
                       dragAnchor = p0.position
-                      dragStartSpot = spotOfNow(hit)
+                      dragStartSpot = spotOfNow(t)
                     }
-                  } else if (hit != null) {
+                  } else if (t != null) {
                     if (!dragStarted) {
                       if ((p0.position - down.position).getDistance() > dragStartPx) {
                         dragStarted = true
                         dragAnchor = p0.position
-                        dragStartSpot = spotOfNow(hit)
+                        dragStartSpot = spotOfNow(t)
                       }
                     } else {
-                      val s0 = dragStartSpot ?: spotOfNow(hit)
+                      val s0 = dragStartSpot ?: spotOfNow(t)
                       val dx = (p0.position.x - dragAnchor.x) / w
                       val dy = (p0.position.y - dragAnchor.y) / h
-                      spots[hit.id] = clampSpot(hit, s0.copy(x = s0.x + dx, y = s0.y + dy), w, h, minPx)
+                      spots[t.id] = clampSpot(t, s0.copy(x = s0.x + dx, y = s0.y + dy), w, h, minPx)
                       changed = true
                     }
                   }
                 }
                 ev.changes.forEach { it.consume() }
               }
-              if (changed) persistNow() else if (hit == null) selected = null
+              if (changed) persistNow() else if (target == null) selected = null
             }
           },
         )
@@ -522,8 +548,13 @@ private fun GamepadContent(onExit: () -> Unit) {
           range = sel?.let { sizeRange(it, w, h, minPx) },
           barAtBottom = barAtBottom,
           onProfiles = { persist(); showProfiles = true },
-          onSize = { v -> sel?.let { p -> val c = spotOf(p); spots[p.id] = clampSpot(p, c.copy(size = v), w, h, minPx) } },
-          onSizeDone = { persist() },
+          onSize = { v ->
+            sel?.let { p ->
+              val base = sizeBase ?: spotOf(p).also { sizeBase = it }
+              spots[p.id] = clampSpot(p, base.copy(size = v), w, h, minPx)
+            }
+          },
+          onSizeDone = { sizeBase = null; persist() },
           onFlip = { barAtBottom = !barAtBottom },
           onResetPiece = { sel?.let { p -> spots.remove(p.id); persist() } },
           onReset = { confirmReset = true },

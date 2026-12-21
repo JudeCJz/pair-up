@@ -29,6 +29,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -202,6 +204,70 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
             TextButton(onClick = { app.prefs.setMoreOrder(com.pcremote.app.data.Prefs.MORE_ITEMS_DEFAULT) }) {
               Text("Reset order", color = Jn.Red)
             }
+          }
+        }
+      }
+
+      val powerOrder by app.prefs.powerOrder.collectAsState()
+      val powerHidden by app.prefs.powerHidden.collectAsState()
+      var editPowerBar by remember { mutableStateOf(false) }
+      Category("Power bar") {
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .clickable { editPowerBar = !editPowerBar }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(Modifier.weight(1f)) {
+            Text("Arrange and hide power buttons", style = MaterialTheme.typography.bodyMedium, color = Jn.White)
+            Text("The bar under the top header power button", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+          }
+          Icon(if (editPowerBar) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Jn.Muted)
+        }
+        if (editPowerBar) {
+          RowDivider()
+          ReorderableColumn(
+            items = powerOrder,
+            onMove = { from, to ->
+              val next = powerOrder.toMutableList()
+              next.add(to, next.removeAt(from))
+              app.prefs.setPowerOrder(next)
+            },
+          ) { idx, key, isDragging ->
+            val isHidden = key in powerHidden
+            val label = com.pcremote.app.data.Prefs.POWER_ITEM_LABELS[key] ?: key
+            Column(Modifier.fillMaxWidth().background(if (isDragging) Jn.Card else Color.Transparent)) {
+              Row(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                com.pcremote.app.ui.powerItemIcon(key)?.let {
+                  Icon(it, null, tint = if (isHidden) Jn.Muted else Jn.White, modifier = Modifier.size(18.dp))
+                  Spacer(Modifier.size(12.dp))
+                }
+                Text(
+                  label,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = if (isHidden) Jn.Muted else Jn.White,
+                  modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { app.prefs.setPowerHidden(key, !isHidden) }) {
+                  Icon(
+                    if (isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    if (isHidden) "Show $label in the power bar" else "Hide $label from the power bar",
+                    tint = if (isHidden) Jn.Muted else Jn.White,
+                  )
+                }
+                Icon(Icons.Rounded.DragHandle, "Long-press and drag to reorder", tint = if (isDragging) Jn.White else Jn.Muted)
+              }
+              if (idx < powerOrder.lastIndex) RowDivider()
+            }
+          }
+          RowDivider()
+          Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Long-press a row and drag to move it.", style = MaterialTheme.typography.bodySmall, color = Jn.Muted, modifier = Modifier.weight(1f))
+            TextButton(onClick = { app.prefs.resetPowerBar() }) { Text("Reset", color = Jn.Red) }
           }
         }
       }

@@ -1,6 +1,5 @@
 package com.pcremote.app.ui.screens
 
-import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -57,63 +57,80 @@ import com.pcremote.app.data.Vk
 import com.pcremote.app.net.Connection
 import com.pcremote.app.net.LinkState
 import com.pcremote.app.ui.ClickTone
+import com.pcremote.app.ui.rememberHaptic
 import com.pcremote.app.ui.HoldButton
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.app
 import kotlinx.coroutines.delay
 
-private enum class Mod { OFF, ONCE, LOCKED }
+private enum class Mod { OFF, LOCKED }
 
 private const val VK_NONE = 0xE8
-private const val DOUBLE_TAP_MS = 350L
+private const val LONG_PRESS_MS = 450L
 private const val REPEAT_DELAY_MS = 450L
 private const val REPEAT_EVERY_MS = 55L
 
 /**
- * Sticky modifiers (Ctrl / Alt / Shift / Win):
- * tap = applies to next key, tap again = off, double-tap = locked until tapped again.
+ * Modifiers (Ctrl / Alt / Shift / Win):
+ * - short tap = a normal key tap (Win alone opens Start),
+ * - hold it while pressing other keys = a normal chord (Ctrl+C with two fingers),
+ * - long press on its own = locked down (lit red) until tapped again; keys pressed meanwhile combine with it.
  */
 private class Modifiers(private val conn: Connection) {
   val state = mutableStateMapOf<Int, Mod>().apply { Vk.modifiers.forEach { put(it, Mod.OFF) } }
+  /** Modifiers a finger is on right now (so Shift held shows the shifted labels). */
+  val pressed = mutableStateMapOf<Int, Boolean>()
   private val used = HashMap<Int, Boolean>()
-  private val lastTap = HashMap<Int, Long>()
+  private val latchedThisHold = HashSet<Int>()
+  private val unlocking = HashSet<Int>()
 
   fun down(vk: Int) {
-    val cur = state[vk] ?: Mod.OFF
-    if (cur == Mod.OFF) {
-      conn.keyDown(vk)
-      used[vk] = false
+    pressed[vk] = true
+    if (state[vk] == Mod.LOCKED) {
+      unlocking.add(vk) // the tap that unlocks it; released on lift
+      return
     }
+    conn.keyDown(vk)
+    used[vk] = false
+  }
+
+  /** Called while the key is still held, [LONG_PRESS_MS] after it went down. True if it just locked. */
+  fun longPress(vk: Int): Boolean {
+    if (pressed[vk] != true || vk in unlocking || state[vk] != Mod.OFF || used[vk] == true) return false
+    state[vk] = Mod.LOCKED
+    latchedThisHold.add(vk)
+    return true
   }
 
   fun up(vk: Int) {
-    val now = SystemClock.uptimeMillis()
-    val cur = state[vk] ?: Mod.OFF
-    val prevTap = lastTap[vk] ?: 0L
-    lastTap[vk] = now
-    when (cur) {
-      Mod.OFF -> if (used[vk] == true) release(vk) else state[vk] = Mod.ONCE
-      Mod.ONCE -> if (now - prevTap <= DOUBLE_TAP_MS) state[vk] = Mod.LOCKED else release(vk)
-      Mod.LOCKED -> release(vk)
+    pressed.remove(vk)
+    when {
+      unlocking.remove(vk) -> release(vk)
+      // Locked by this hold: stays down, unless it was used as a chord after locking.
+      latchedThisHold.remove(vk) -> if (used[vk] == true) release(vk)
+      state[vk] == Mod.OFF -> release(vk, suppressMenu = false) // short tap or chord: a normal key
     }
   }
 
   fun afterKey() {
-    Vk.modifiers.forEach { vk ->
-      when (state[vk]) {
-        Mod.OFF -> used[vk] = true
-        Mod.ONCE -> release(vk)
-        Mod.LOCKED, null -> {}
-      }
-    }
+    Vk.modifiers.forEach { vk -> if (pressed[vk] == true || state[vk] == Mod.LOCKED) used[vk] = true }
   }
 
-  fun releaseAll() = Vk.modifiers.forEach { if (state[it] != Mod.OFF) release(it) }
+  fun releaseAll() {
+    Vk.modifiers.forEach { if (state[it] != Mod.OFF || pressed[it] == true) release(it) }
+    pressed.clear()
+    latchedThisHold.clear()
+    unlocking.clear()
+  }
 
-  private fun release(vk: Int) {
+  /**
+   * [suppressMenu]: a Win/Alt that was locked and let go unused sends a blank key first, so
+   * Windows doesn't open Start or the menu bar. A plain short tap leaves it off, so Win opens Start.
+   */
+  private fun release(vk: Int, suppressMenu: Boolean = used[vk] != true) {
     state[vk] = Mod.OFF
-    if ((vk == Vk.WIN || vk == Vk.ALT) && used[vk] != true) {
+    if ((vk == Vk.WIN || vk == Vk.ALT) && suppressMenu && used[vk] != true) {
       conn.keyDown(VK_NONE)
       conn.keyUp(VK_NONE)
     }
@@ -127,7 +144,7 @@ private class KeyboardModel(private val conn: Connection) {
     private set
   private val held = LinkedHashSet<Int>()
 
-  val shift get() = (mods.state[Vk.SHIFT] ?: Mod.OFF) != Mod.OFF
+  val shift get() = mods.state[Vk.SHIFT] == Mod.LOCKED || mods.pressed[Vk.SHIFT] == true
 
   fun down(vk: Int) {
     held.add(vk)
@@ -331,6 +348,14 @@ private fun KeyCap(k: KeyDef, kb: KeyboardModel, modifier: Modifier) {
       }
     }
   }
+  if (k.kind == Kind.MOD) {
+    val haptic by rememberUpdatedState(rememberHaptic(ClickTone.MOD))
+    LaunchedEffect(holding) {
+      if (!holding) return@LaunchedEffect
+      delay(LONG_PRESS_MS)
+      if (kb.mods.longPress(k.vk)) haptic() // locked: lights red now, so you know to let go
+    }
+  }
 
   val modState = if (k.kind == Kind.MOD) kb.mods.state[k.vk] ?: Mod.OFF else Mod.OFF
   val capsOn = k.kind == Kind.CAPS && kb.caps
@@ -347,7 +372,6 @@ private fun KeyCap(k: KeyDef, kb: KeyboardModel, modifier: Modifier) {
 
   val containerColor = when {
     locked -> Jn.Red
-    modState == Mod.ONCE -> Jn.Red.copy(alpha = 0.45f)
     k.muted -> Jn.Card
     else -> MaterialTheme.colorScheme.surfaceContainerHigh
   }

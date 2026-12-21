@@ -55,6 +55,8 @@ import com.pcremote.app.net.SystemAction
 import kotlinx.coroutines.delay
 
 private data class PowerAction(
+  /** Settings key (Prefs.POWER_ITEMS_DEFAULT) for order and hiding. */
+  val key: String,
   val label: String,
   val name: String,
   val icon: ImageVector,
@@ -66,13 +68,16 @@ private data class PowerAction(
 )
 
 private val actions = listOf(
-  PowerAction("Lock", "Lock", Icons.Filled.Lock, SystemAction.LOCK, false, null),
-  PowerAction("Screen", "Screen off", Icons.Filled.TvOff, SystemAction.DISPLAY_OFF, false, null),
-  PowerAction("Sleep", "Sleep", Icons.Filled.Bedtime, SystemAction.SLEEP, true, "Put the PC to sleep?"),
-  PowerAction("Sign out", "Sign out", Icons.AutoMirrored.Filled.Logout, SystemAction.SIGN_OUT, true, "Sign out of Windows? Unsaved work may be lost."),
-  PowerAction("Restart", "Restart", Icons.Filled.RestartAlt, SystemAction.RESTART, true, "Restart the PC in 20 seconds?"),
-  PowerAction("Off", "Shut down", Icons.Filled.PowerSettingsNew, SystemAction.SHUTDOWN, true, "Shut down the PC in 20 seconds?"),
+  PowerAction("lock", "Lock", "Lock", Icons.Filled.Lock, SystemAction.LOCK, false, null),
+  PowerAction("screen_off", "Screen", "Screen off", Icons.Filled.TvOff, SystemAction.DISPLAY_OFF, false, null),
+  PowerAction("sleep", "Sleep", "Sleep", Icons.Filled.Bedtime, SystemAction.SLEEP, true, "Put the PC to sleep?"),
+  PowerAction("sign_out", "Sign out", "Sign out", Icons.AutoMirrored.Filled.Logout, SystemAction.SIGN_OUT, true, "Sign out of Windows? Unsaved work may be lost."),
+  PowerAction("restart", "Restart", "Restart", Icons.Filled.RestartAlt, SystemAction.RESTART, true, "Restart the PC in 20 seconds?"),
+  PowerAction("shutdown", "Off", "Shut down", Icons.Filled.PowerSettingsNew, SystemAction.SHUTDOWN, true, "Shut down the PC in 20 seconds?"),
 )
+
+/** Icon for a power bar key, for the Settings arrange list. */
+fun powerItemIcon(key: String): ImageVector? = actions.firstOrNull { it.key == key }?.icon
 
 /** Expandable horizontal power bar placed under the top bar, with proper labels. */
 @Composable
@@ -86,6 +91,9 @@ fun PowerBar(
   val state by conn.state.collectAsState()
   val online = state is LinkState.Online
   val allowed = caps and Proto.CAP_POWER != 0
+  val order by app.prefs.powerOrder.collectAsState()
+  val hidden by app.prefs.powerHidden.collectAsState()
+  val shown = order.mapNotNull { k -> actions.firstOrNull { it.key == k } }.filter { it.key !in hidden }
   var confirm by remember { mutableStateOf<PowerAction?>(null) }
   var notAllowed by remember { mutableStateOf(false) }
   var secondsLeft by remember { mutableIntStateOf(0) }
@@ -117,7 +125,13 @@ fun PowerBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        actions.forEach { a ->
+        if (shown.isEmpty()) {
+          Text(
+            "All power buttons are hidden. Show them in Settings > Power bar.",
+            fontSize = 12.sp, color = Jn.Muted, modifier = Modifier.padding(vertical = 10.dp),
+          )
+        }
+        shown.forEach { a ->
           val dim = a.gated && !allowed
           val enabled = online
           val tint = if (!enabled || dim) Jn.Muted.copy(alpha = 0.45f) else Jn.White
