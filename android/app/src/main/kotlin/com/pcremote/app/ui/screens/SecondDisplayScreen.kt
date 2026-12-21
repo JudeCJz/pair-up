@@ -281,7 +281,7 @@ fun SecondDisplayScreen(
       },
       modifier = Modifier.fillMaxWidth(),
     ) {
-      Column(modifier = Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+      Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
         Box(
           modifier = Modifier
             .fillMaxWidth()
@@ -313,23 +313,11 @@ fun SecondDisplayScreen(
             Icon(Icons.Filled.PlayArrow, contentDescription = "Watch full screen", tint = Color.White, modifier = Modifier.size(28.dp))
           }
         }
-        Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-          Column(Modifier.weight(1f)) {
-            Text("Watch PC screen on phone", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
-            Text("Tap preview to watch and control at 60 FPS", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
-          }
-          Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Jn.Muted)
-        }
       }
     }
 
     // 2. Connected monitors list (pick which monitor to stream)
     SectionTitle("CONNECTED MONITORS")
-    Note("Monitors detected on your PC. Tap one to stream and control that screen.")
     when {
       loading -> {
         NeuCard(modifier = Modifier.fillMaxWidth()) {
