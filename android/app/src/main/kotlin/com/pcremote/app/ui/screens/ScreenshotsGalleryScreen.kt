@@ -1,5 +1,6 @@
 package com.pcremote.app.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -23,9 +24,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,11 +36,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.SelectAll
@@ -118,6 +123,8 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
   var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
   var confirmDeleteSelected by remember { mutableStateOf(false) }
   val selecting = selected.isNotEmpty()
+  val browserPrefs = remember { context.getSharedPreferences("file_browser", Context.MODE_PRIVATE) }
+  var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", true)) }
 
   BackHandler(enabled = selecting) { selected = emptySet() }
   BackHandler(enabled = !selecting, onBack = onBack)
@@ -135,7 +142,7 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
     loading = false
   }
 
-  androidx.compose.runtime.DisposableEffect(selecting) {
+  androidx.compose.runtime.DisposableEffect(selecting, gridView) {
     if (selecting) {
       MoreNav.subTitle = "${selected.size} selected"
       MoreNav.subBack = { selected = emptySet() }
@@ -151,6 +158,16 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
           }
         }) {
           Icon(Icons.Filled.Screenshot, contentDescription = "Take screenshot", tint = Jn.Red)
+        }
+        IconButton(onClick = {
+          gridView = !gridView
+          browserPrefs.edit().putBoolean("grid_view", gridView).apply()
+        }) {
+          Icon(
+            if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+            if (gridView) "List view" else "Grid view",
+            tint = Jn.White,
+          )
         }
       }
     }
@@ -221,6 +238,39 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
             Icon(Icons.Filled.Screenshot, null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text("Take screenshot")
+          }
+        }
+        !gridView -> LazyColumn(
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(Ui.ScreenPadding),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          lazyListItemsIndexed(items, key = { _, it -> it.uri.toString() }) { idx, item ->
+            val isSel = item.uri.toString() in selected
+            val dateStr = remember(item.dateMs) {
+              SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(item.dateMs))
+            }
+            val shape = RoundedCornerShape(14.dp)
+            Row(
+              Modifier
+                .fillMaxWidth()
+                .then(if (isSel) Modifier.neuPressed(14.dp) else Modifier.neuRaised(14.dp, elevation = 3.dp))
+                .then(if (isSel) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
+                .clip(shape)
+                .combinedClickable(
+                  onClick = { if (selecting) toggle(item) else viewerIdx = idx },
+                  onLongClick = { haptic(); if (selecting) toggle(item) else menuIdx = idx },
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(Icons.Filled.Image, null, tint = Jn.White, modifier = Modifier.size(24.dp))
+              Spacer(Modifier.width(14.dp))
+              Column(Modifier.weight(1f)) {
+                Text(item.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(dateStr, style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1)
+              }
+            }
           }
         }
         else -> LazyVerticalGrid(

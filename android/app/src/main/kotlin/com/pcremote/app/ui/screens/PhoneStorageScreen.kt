@@ -1,5 +1,6 @@
 package com.pcremote.app.ui.screens
 
+import android.content.Context
 import android.content.Intent
 import android.text.format.Formatter
 import android.widget.Toast
@@ -22,16 +23,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -99,6 +105,8 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
   var renameTarget by remember { mutableStateOf<PhoneEntry?>(null) }
   var renameText by remember { mutableStateOf("") }
   var deleteTarget by remember { mutableStateOf<PhoneEntry?>(null) }
+  val browserPrefs = remember { context.getSharedPreferences("file_browser", Context.MODE_PRIVATE) }
+  var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", false)) }
 
   BackHandler {
     if (activeRoot != null) activeRoot = null else onBack()
@@ -128,12 +136,22 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
       .onFailure { Toast.makeText(context, "No app to open ${e.name}", Toast.LENGTH_SHORT).show() }
   }
 
-  androidx.compose.runtime.DisposableEffect(activeRoot) {
+  androidx.compose.runtime.DisposableEffect(activeRoot, gridView) {
     MoreNav.subTitle = activeRoot?.title ?: "Phone storage"
     MoreNav.subBack = { if (activeRoot != null) activeRoot = null else onBack() }
     MoreNav.subAction = {
       IconButton(onClick = { reloadKey++ }) {
         Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White)
+      }
+      IconButton(onClick = {
+        gridView = !gridView
+        browserPrefs.edit().putBoolean("grid_view", gridView).apply()
+      }) {
+        Icon(
+          if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+          if (gridView) "List view" else "Grid view",
+          tint = Jn.White,
+        )
       }
     }
     onDispose {
@@ -148,24 +166,45 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
     Box(Modifier.weight(1f).fillMaxWidth()) {
       when {
         loading -> CircularProgressIndicator(Modifier.size(28.dp).align(Alignment.Center), color = Jn.Red, strokeWidth = 2.5.dp)
-        activeRoot == null -> LazyColumn(
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(Ui.ScreenPadding),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-          items(PhoneRoot.entries) { root ->
-            val (n, bytes) = counts[root] ?: (0 to 0L)
-            NeuCard(onClick = { activeRoot = root }, modifier = Modifier.fillMaxWidth()) {
-              Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Folder, null, tint = Jn.Red, modifier = Modifier.size(28.dp))
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                  Text(root.subtitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White)
-                  Text(
-                    "$n ${if (n == 1) "file" else "files"} · ${Formatter.formatShortFileSize(context, bytes)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Jn.Muted,
-                  )
+        activeRoot == null -> if (gridView) {
+          LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(Ui.ScreenPadding),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+          ) {
+            items(PhoneRoot.entries) { root ->
+              val (n, bytes) = counts[root] ?: (0 to 0L)
+              NeuCard(onClick = { activeRoot = root }, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Icon(Icons.Filled.Folder, null, tint = Jn.Red, modifier = Modifier.size(28.dp))
+                  Text(root.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text("$n ${if (n == 1) "file" else "files"} · ${Formatter.formatShortFileSize(context, bytes)}", style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1)
+                }
+              }
+            }
+          }
+        } else {
+          LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(Ui.ScreenPadding),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+          ) {
+            items(PhoneRoot.entries) { root ->
+              val (n, bytes) = counts[root] ?: (0 to 0L)
+              NeuCard(onClick = { activeRoot = root }, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                  Icon(Icons.Filled.Folder, null, tint = Jn.Red, modifier = Modifier.size(28.dp))
+                  Spacer(Modifier.width(16.dp))
+                  Column(Modifier.weight(1f)) {
+                    Text(root.subtitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White)
+                    Text(
+                      "$n ${if (n == 1) "file" else "files"} · ${Formatter.formatShortFileSize(context, bytes)}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = Jn.Muted,
+                    )
+                  }
                 }
               }
             }
@@ -173,6 +212,36 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
         }
         entries.isEmpty() -> Box(Modifier.fillMaxSize().padding(Ui.ScreenPadding), contentAlignment = Alignment.Center) {
           Note("No saved files in ${activeRoot!!.subtitle}.")
+        }
+        gridView -> LazyVerticalGrid(
+          columns = GridCells.Fixed(2),
+          modifier = Modifier.fillMaxSize(),
+          contentPadding = PaddingValues(Ui.ScreenPadding),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          items(entries, key = { it.uri.toString() }) { entry ->
+            val shape = RoundedCornerShape(14.dp)
+            val dateStr = remember(entry.dateMs) {
+              SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(entry.dateMs))
+            }
+            Column(
+              Modifier
+                .fillMaxWidth()
+                .neuRaised(14.dp, elevation = 3.dp)
+                .clip(shape)
+                .combinedClickable(
+                  onClick = { openEntry(entry) },
+                  onLongClick = { haptic(); menuTarget = entry },
+                )
+                .padding(12.dp),
+              verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+              Icon(entryIcon(entry.mime), null, tint = Jn.White, modifier = Modifier.size(26.dp))
+              Text(entry.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+              Text("${Formatter.formatShortFileSize(context, entry.sizeBytes)} · $dateStr", style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1)
+            }
+          }
         }
         else -> LazyColumn(
           modifier = Modifier.fillMaxSize(),
