@@ -16,6 +16,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +35,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
@@ -85,6 +89,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -150,6 +155,27 @@ fun MoreScreen(onGamepad: () -> Unit) {
   }
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  var pcCameraBusy by remember { mutableStateOf(false) }
+  var pcPhotoPreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+  fun takePcPhoto() {
+    if (pcCameraBusy) return
+    ClickSound.play(ClickTone.ACTION)
+    pcCameraBusy = true
+    scope.launch {
+      val res = Transfers.pcPhoto(context)
+      pcCameraBusy = false
+      val bytes = res.png
+      if (bytes != null) {
+        val bmp = withContext(Dispatchers.IO) {
+          android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }
+        if (bmp != null) pcPhotoPreview = bmp
+        else Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+      } else {
+        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+      }
+    }
+  }
   clipboardHistory?.let { items ->
     val cm = remember(context) { context.getSystemService(ClipboardManager::class.java) }
     ClipboardHistoryScreen(
@@ -194,6 +220,11 @@ fun MoreScreen(onGamepad: () -> Unit) {
         "screenshot" -> OpenCard(Icons.Filled.Screenshot, "Take screenshot", "") {
           scope.launch { Transfers.screenshot(context) }
         }
+        "pc_camera" -> OpenCard(
+          Icons.Filled.PhotoCamera,
+          if (pcCameraBusy) "Capturing PC camera…" else "PC camera",
+          "",
+        ) { takePcPhoto() }
         "gamepad" -> OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
         "slides" -> OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
         "media" -> MediaCard()
@@ -206,6 +237,31 @@ fun MoreScreen(onGamepad: () -> Unit) {
         }
       }
     }
+  }
+  pcPhotoPreview?.let { img ->
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { pcPhotoPreview = null },
+      containerColor = Jn.Dialog,
+      titleContentColor = Jn.White,
+      title = { Text("PC camera") },
+      text = {
+        Image(
+          bitmap = img,
+          contentDescription = "PC camera photo",
+          contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+          modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(img.width.toFloat() / img.height.coerceAtLeast(1).toFloat())
+            .clip(RoundedCornerShape(10.dp)),
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = { pcPhotoPreview = null; takePcPhoto() }) { Text("Retake", color = Jn.Red) }
+      },
+      dismissButton = {
+        TextButton(onClick = { pcPhotoPreview = null }) { Text("Close", color = Jn.Muted) }
+      },
+    )
   }
 }
 
@@ -412,6 +468,27 @@ private fun SpeakerCard() {
 private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  var pcCameraBusy by remember { mutableStateOf(false) }
+  var pcPhotoPreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+  fun takePcPhoto() {
+    if (pcCameraBusy) return
+    ClickSound.play(ClickTone.ACTION)
+    pcCameraBusy = true
+    scope.launch {
+      val res = Transfers.pcPhoto(context)
+      pcCameraBusy = false
+      val bytes = res.png
+      if (bytes != null) {
+        val bmp = withContext(Dispatchers.IO) {
+          android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }
+        if (bmp != null) pcPhotoPreview = bmp
+        else Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
+      } else {
+        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
+      }
+    }
+  }
   var busy by remember { mutableStateOf(false) }
   var expanded by remember { mutableStateOf(false) }
   var result by remember { mutableStateOf<String?>(null) }

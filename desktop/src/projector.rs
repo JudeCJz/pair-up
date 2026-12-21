@@ -216,8 +216,8 @@ fn serve_inner(mut s: Secure) -> std::io::Result<()> {
             _ => {}
         }
     }
-    // Phone stopped. A single photo stays on screen until the user closes it; live views close.
-    if hwnd != 0 && mode != 3 {
+    // Phone stopped: close the PC window for all modes (screen, camera, and photo).
+    if hwnd != 0 {
         unsafe { PostMessageW(hwnd as HWND, WM_APP_END, 0, 0) };
     }
     Ok(())

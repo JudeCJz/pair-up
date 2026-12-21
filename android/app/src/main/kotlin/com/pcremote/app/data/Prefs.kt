@@ -180,6 +180,7 @@ class Prefs(context: Context) {
   companion object {
     val MORE_ITEMS_DEFAULT = listOf(
       "screenshot",
+      "pc_camera",
       "gamepad",
       "slides",
       "media",
@@ -192,6 +193,7 @@ class Prefs(context: Context) {
 
     val MORE_ITEM_LABELS = mapOf(
       "screenshot" to "Take screenshot",
+      "pc_camera" to "PC camera",
       "gamepad" to "Gamepad",
       "slides" to "Slides",
       "media" to "Media controls",
