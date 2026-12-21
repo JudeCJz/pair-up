@@ -738,8 +738,7 @@ private fun DriveUsageBar(total: Long, free: Long, compact: Boolean = false) {
       trackColor = Jn.Border,
     )
     Text(
-      text = if (compact) "${FileKinds.formatSize(used)} used · ${FileKinds.formatSize(safeFree)} free ($pct%)"
-      else "${FileKinds.formatSize(used)} used · ${FileKinds.formatSize(safeFree)} free of ${FileKinds.formatSize(total)} ($pct%)",
+      text = "${FileKinds.formatSize(used)} / ${FileKinds.formatSize(total)}",
       style = MaterialTheme.typography.labelSmall,
       color = Jn.Muted,
       maxLines = 1,

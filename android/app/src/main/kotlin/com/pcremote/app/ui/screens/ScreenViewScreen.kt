@@ -848,13 +848,27 @@ private fun ScreenViewContent(onExit: () -> Unit) {
           }
         }
       }
+      val sliderBlink = remember { androidx.compose.animation.core.Animatable(1f) }
+      var sliderBlinking by remember { mutableStateOf(false) }
+      LaunchedEffect(gamepadOn) {
+        if (!gamepadOn) return@LaunchedEffect
+        sliderBlinking = true
+        repeat(2) {
+          sliderBlink.animateTo(1f, androidx.compose.animation.core.tween(160))
+          sliderBlink.animateTo(0.2f, androidx.compose.animation.core.tween(160))
+        }
+        sliderBlink.animateTo(1f, androidx.compose.animation.core.tween(160))
+        sliderBlink.animateTo(gamepadOpacity, androidx.compose.animation.core.tween(180))
+        sliderBlinking = false
+      }
       Surface(
         shape = RoundedCornerShape(999.dp),
         color = Color(0xCC111318),
         modifier = Modifier
-          .align(Alignment.TopCenter)
+          .align(Alignment.BottomStart)
           .windowInsetsPadding(WindowInsets.displayCutout)
-          .padding(top = 10.dp)
+          .padding(start = 12.dp, bottom = 10.dp)
+          .graphicsLayer { alpha = if (sliderBlinking) sliderBlink.value else gamepadOpacity }
           .claimTouches(),
       ) {
         Row(
@@ -880,7 +894,7 @@ private fun ScreenViewContent(onExit: () -> Unit) {
         modifier = Modifier
           .align(Alignment.TopCenter)
           .windowInsetsPadding(WindowInsets.displayCutout)
-          .padding(top = if (gamepadOn) 54.dp else 10.dp),
+          .padding(top = 10.dp),
         onDismiss = { typing = false },
       )
     }
