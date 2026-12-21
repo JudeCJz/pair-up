@@ -28,6 +28,14 @@ sealed interface MacroStep {
   data class Combo(val vks: List<Int>) : MacroStep
   /** Pauses [ms] milliseconds (0..60000). */
   data class Wait(val ms: Int) : MacroStep
+  /** Opens [url] in the PC's default browser. */
+  data class OpenUrl(val url: String) : MacroStep
+  /** Runs [cmd] on the PC. */
+  data class RunCmd(val cmd: String) : MacroStep
+  /** Launches [name] ([path]) on the PC with optional [args]. */
+  data class LaunchApp(val name: String, val path: String, val args: String = "") : MacroStep
+  /** Runs a [PcAction] identified by [actionName]. */
+  data class PcAct(val actionName: String, val label: String) : MacroStep
 
   /** What the step does, in words, for lists. */
   fun describe(): String = when (this) {
@@ -35,6 +43,10 @@ sealed interface MacroStep {
     is Key -> "Press " + Vk.name(vk)
     is Combo -> "Press " + Vk.comboName(vks)
     is Wait -> "Wait " + if (ms % 1000 == 0) "${ms / 1000} s" else "%.1f s".format(java.util.Locale.US, ms / 1000f)
+    is OpenUrl -> "Open URL · $url"
+    is RunCmd -> "Run · $cmd"
+    is LaunchApp -> "Launch · $name"
+    is PcAct -> "PC · $label"
   }
 }
 
@@ -250,6 +262,10 @@ object Macros {
               is MacroStep.Key -> JSONObject().put("t", "key").put("vk", s.vk)
               is MacroStep.Combo -> JSONObject().put("t", "combo").put("vks", JSONArray(s.vks))
               is MacroStep.Wait -> JSONObject().put("t", "wait").put("ms", s.ms)
+              is MacroStep.OpenUrl -> JSONObject().put("t", "url").put("url", s.url)
+              is MacroStep.RunCmd -> JSONObject().put("t", "cmd").put("cmd", s.cmd)
+              is MacroStep.LaunchApp -> JSONObject().put("t", "app").put("name", s.name).put("path", s.path).put("args", s.args)
+              is MacroStep.PcAct -> JSONObject().put("t", "pc").put("action", s.actionName).put("label", s.label)
             })
           }
         })
@@ -274,6 +290,10 @@ object Macros {
             "key" -> MacroStep.Key(st.optInt("vk"))
             "combo" -> st.optJSONArray("vks")?.let { a -> MacroStep.Combo((0 until a.length()).map { a.optInt(it) }.filter { it in 1..0xFE }) }
             "wait" -> MacroStep.Wait(st.optInt("ms").coerceIn(0, MAX_WAIT_MS))
+            "url" -> MacroStep.OpenUrl(st.optString("url"))
+            "cmd" -> MacroStep.RunCmd(st.optString("cmd"))
+            "app" -> MacroStep.LaunchApp(st.optString("name"), st.optString("path"), st.optString("args"))
+            "pc" -> MacroStep.PcAct(st.optString("action"), st.optString("label"))
             else -> null
           }
         },

@@ -1,9 +1,11 @@
 package com.pcremote.app.net
 
+import android.os.SystemClock
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -17,52 +19,115 @@ object RelayClient {
   @Volatile private var connecting = false
   @Volatile private var targetKey: String = ""
   @Volatile private var udpHandler: ((ByteArray) -> Unit)? = null
+  @Volatile private var backoffMs = 0L
+  @Volatile private var nextRetryAt = 0L
+  private val connGen = AtomicInteger(0)
   private val nextChan = AtomicInteger(1)
   private val streams = ConcurrentHashMap<Int, RelayStreamChannel>()
+  private val udpListeners = CopyOnWriteArrayList<(ByteArray) -> Unit>()
 
   val isConnected: Boolean get() = ws != null
+  val isConnecting: Boolean get() = connecting
 
-  fun ensureConnected(relayUrl: String, relayId: String, onUdp: (ByteArray) -> Unit) {
-    udpHandler = onUdp
-    val key = "${relayUrl.trimEnd('/')}/room/$relayId?role=phone"
+  fun resetBackoff() {
+    backoffMs = 0L
+    nextRetryAt = 0L
+  }
+
+  fun addUdpListener(listener: (ByteArray) -> Unit) {
+    udpListeners.add(listener)
+  }
+
+  fun removeUdpListener(listener: (ByteArray) -> Unit) {
+    udpListeners.remove(listener)
+  }
+
+  fun ensureConnected(
+    relayUrl: String,
+    relayId: String,
+    onOpen: (() -> Unit)? = null,
+    onUdp: ((ByteArray) -> Unit)? = null,
+  ) {
+    if (onUdp != null) udpHandler = onUdp
+    val base = WsClient.normalizeUrl(relayUrl).trimEnd('/')
+    val key = "$base/room/$relayId?role=phone"
     if (ws != null && targetKey == key) return
     if (connecting && targetKey == key) return
+    val now = SystemClock.elapsedRealtime()
+    if (targetKey == key && now < nextRetryAt) return
+
+    val gen = connGen.incrementAndGet()
     targetKey = key
     connecting = true
-    Thread({
-      try {
-        ws?.close()
-        ws = null
-        val client = WsClient.connect(key)
-        ws = client
-        connecting = false
-        while (true) {
-          val msg = client.readBinary() ?: break
-          if (msg.isEmpty()) continue
-          when (msg[0].toInt() and 0xFF) {
-            0x00 -> if (msg.size > 1) udpHandler?.invoke(msg.copyOfRange(1, msg.size))
-            0x01 -> if (msg.size > 5) {
-              val chanId = ByteBuffer.wrap(msg, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
-              streams[chanId]?.push(msg.copyOfRange(5, msg.size))
-            }
-            0x02 -> if (msg.size >= 5) {
-              val chanId = ByteBuffer.wrap(msg, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
-              streams.remove(chanId)?.closeLocal()
+    try {
+      Thread({
+        var client: WsClient? = null
+        var gotPcData = false
+        try {
+          ws?.close()
+          ws = null
+          client = WsClient.connect(key)
+          if (connGen.get() != gen || targetKey != key) {
+            client.close()
+            return@Thread
+          }
+          ws = client
+          connecting = false
+          runCatching { onOpen?.invoke() }
+          while (true) {
+            val msg = client.readBinary() ?: break
+            if (msg.isEmpty()) continue
+            when (msg[0].toInt() and 0xFF) {
+              0x00 -> if (msg.size > 1) {
+                if (!gotPcData) {
+                  gotPcData = true
+                  resetBackoff()
+                }
+                val pkt = msg.copyOfRange(1, msg.size)
+                udpHandler?.invoke(pkt)
+                for (l in udpListeners) runCatching { l(pkt) }
+              }
+              0x01 -> if (msg.size > 5) {
+                if (!gotPcData) {
+                  gotPcData = true
+                  resetBackoff()
+                }
+                val chanId = ByteBuffer.wrap(msg, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                streams[chanId]?.push(msg.copyOfRange(5, msg.size))
+              }
+              0x02 -> if (msg.size >= 5) {
+                val chanId = ByteBuffer.wrap(msg, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                streams.remove(chanId)?.closeLocal()
+              }
             }
           }
+        } catch (_: Exception) {
+        } finally {
+          if (connGen.get() == gen) {
+            connecting = false
+            if (ws === client || ws == null) ws = null
+            streams.values.forEach { it.closeLocal() }
+            streams.clear()
+            // Back off if the connection failed or closed (e.g. 1001 "PC offline") without
+            // receiving PC traffic, preventing a tight reconnect storm.
+            if (targetKey == key && (!gotPcData || client?.lastCloseCode == 1001)) {
+              backoffMs = if (backoffMs == 0L) 2000L else (backoffMs * 2).coerceAtMost(20_000L)
+              nextRetryAt = SystemClock.elapsedRealtime() + backoffMs
+            }
+          }
+          client?.close()
         }
-      } catch (_: Exception) {
-      } finally {
-        connecting = false
-        ws = null
-        streams.values.forEach { it.closeLocal() }
-        streams.clear()
-      }
-    }, "pcremote-relay").apply { isDaemon = true }.start()
+      }, "pcremote-relay").apply { isDaemon = true }.start()
+    } catch (e: Throwable) {
+      if (connGen.get() == gen) connecting = false
+    }
   }
 
   fun disconnect() {
+    connGen.incrementAndGet()
     targetKey = ""
+    connecting = false
+    resetBackoff()
     ws?.close()
     ws = null
     streams.values.forEach { it.closeLocal() }
@@ -93,11 +158,13 @@ class RelayStreamChannel(
   private val onRemove: () -> Unit,
 ) : StreamChannel {
   private val queue = LinkedBlockingQueue<ByteArray>()
+  private var curBuf: ByteArray = ByteArray(0)
+  private var curPos: Int = 0
   @Volatile private var closed = false
   @Volatile private var timeoutMs = 0
 
   fun push(frame: ByteArray) {
-    if (!closed) queue.offer(frame)
+    if (!closed && frame.isNotEmpty()) queue.offer(frame)
   }
 
   fun closeLocal() {
@@ -114,7 +181,9 @@ class RelayStreamChannel(
     ws.sendBinary(out)
   }
 
-  override fun sendFrame(sealed: ByteArray) = sendRaw(sealed)
+  override fun sendFrame(sealed: ByteArray) {
+    sendRaw(sealed)
+  }
 
   override fun recvFrame(): ByteArray {
     val item = if (timeoutMs > 0) {

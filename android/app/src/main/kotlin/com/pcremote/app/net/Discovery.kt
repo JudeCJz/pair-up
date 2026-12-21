@@ -24,7 +24,7 @@ import kotlin.coroutines.coroutineContext
 data class FoundPc(val name: String, val host: String, val usb: Boolean = false)
 
 sealed interface PairResult {
-  class Ok(val token: Long, val pcName: String, val key: ByteArray) : PairResult
+  class Ok(val token: Long, val pcName: String, val key: ByteArray, val relayId: String = "", val relayUrl: String = "") : PairResult
   data object WrongPin : PairResult
   data object Locked : PairResult
   data object NoReply : PairResult
@@ -345,8 +345,19 @@ object Discovery {
                 0 -> {
                   val plain = sealer.open(buf.copyOfRange(0, 5), buf, 5, n2 - 5) ?: return@repeat
                   val token = ByteBuffer.wrap(plain, 0, 8).order(ByteOrder.LITTLE_ENDIAN).long
-                  val pcName = String(plain, 8, plain.size - 8, Charsets.UTF_8)
-                  PairResult.Ok(token, pcName.ifBlank { host }, key)
+                  val rawReply = String(plain, 8, plain.size - 8, Charsets.UTF_8)
+                  var pcName = rawReply
+                  var relayId = ""
+                  var relayUrl = ""
+                  if (rawReply.startsWith("{")) {
+                    runCatching {
+                      val obj = org.json.JSONObject(rawReply)
+                      pcName = obj.optString("name", rawReply)
+                      relayId = obj.optString("relayId", "")
+                      relayUrl = obj.optString("relayUrl", "")
+                    }
+                  }
+                  PairResult.Ok(token, pcName.ifBlank { host }, key, relayId, relayUrl)
                 }
                 1 -> PairResult.WrongPin
                 2 -> PairResult.Locked

@@ -162,25 +162,29 @@ private fun AirMouseSensor(enabled: Boolean, state: AirMouseState) {
     var remY = 0f
     val listener = object : SensorEventListener {
       override fun onSensorChanged(e: SensorEvent) {
+        val prev = lastTimestamp
+        lastTimestamp = e.timestamp
         if (!state.aiming) {
-          lastTimestamp = 0L
           remX = 0f
           remY = 0f
           return
         }
-        val prev = lastTimestamp
-        lastTimestamp = e.timestamp
         if (prev == 0L) return
         val dt = (e.timestamp - prev) / 1_000_000_000f
         if (dt <= 0f || dt > 0.25f) return
 
         val rx = -e.values[2]
         val ry = -e.values[0]
-        if (hypot(rx, ry) < 0.02f) return
+        val mag = hypot(rx, ry)
+        val dz = 0.008f
+        if (mag <= dz) return
+        val scale = (mag - dz) / mag
+        val sx = rx * scale
+        val sy = ry * scale
 
         val gain = 900f * s.pointerSpeed
-        remX += rx * dt * gain
-        remY += ry * dt * gain
+        remX += sx * dt * gain
+        remY += sy * dt * gain
         val ix = remX.toInt()
         val iy = remY.toInt()
         remX -= ix
@@ -190,7 +194,7 @@ private fun AirMouseSensor(enabled: Boolean, state: AirMouseState) {
 
       override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
     }
-    sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_GAME)
+    sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_FASTEST)
     onStopOrDispose {
       sm.unregisterListener(listener)
     }
@@ -227,6 +231,7 @@ private fun Pad(modifier: Modifier, airMouseOn: Boolean, airMouseState: AirMouse
           var travel = 0f
           var remX = 0f
           var remY = 0f
+          var smoothSpeed = 0f
           var scrollV = 0f
           var scrollH = 0f
           var upAt = downAt
@@ -252,9 +257,11 @@ private fun Pad(modifier: Modifier, airMouseOn: Boolean, airMouseState: AirMouse
                   haptic()
                 }
                 if (!airMouse) {
-                  val dt = max(1L, c.uptimeMillis - c.previousUptimeMillis)
-                  val speed = d.getDistance() / dp / dt // dp per ms
-                  val accel = if (s.acceleration) 0.7f + min(speed, 2.5f) * 0.9f else 1f
+                  val rawDt = c.uptimeMillis - c.previousUptimeMillis
+                  val dt = if (rawDt <= 0L) 8L else rawDt.coerceAtLeast(4L)
+                  val instSpeed = d.getDistance() / dp / dt // dp per ms
+                  smoothSpeed = smoothSpeed * 0.5f + instSpeed * 0.5f
+                  val accel = if (s.acceleration) 0.95f + min(smoothSpeed, 2.5f) * 0.85f else 1f
                   val gain = 3.5f * s.pointerSpeed * accel / dp
                   remX += d.x * gain
                   remY += d.y * gain

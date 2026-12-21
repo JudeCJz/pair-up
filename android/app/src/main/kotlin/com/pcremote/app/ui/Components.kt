@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +47,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -59,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.pcremote.app.App
 import com.pcremote.app.data.Settings
 import com.pcremote.app.net.LinkState
@@ -293,7 +298,7 @@ fun statusColor(state: LinkState): Color {
 fun statusText(state: LinkState, @Suppress("UNUSED_PARAMETER") caps: Int = 0): String = when (state) {
   // v1.4 B: " · USB" while the saved PC is reached over the USB cable.
   is LinkState.Online -> "Connected · ${state.rttMs} ms" +
-    (if (com.pcremote.app.net.Discovery.viaUsb) " · USB" else "")
+    (if (com.pcremote.app.net.Discovery.viaUsb) " · USB" else if (com.pcremote.app.App.instance.conn.viaInternet) " · Internet" else "")
   LinkState.Connecting, LinkState.Idle -> "Connecting…"
   LinkState.Lost -> "Not reachable"
   LinkState.Unauthorized -> "Needs pairing"
@@ -324,4 +329,106 @@ fun NeuCard(
       .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
     content = content,
   )
+}
+
+/**
+ * A vertical list whose rows can be reordered by pressing and dragging anywhere on a row.
+ * Uses a single pointerInput on the parent Column so duplicate items never break drag tracking,
+ * and plays nicely inside a scrollable parent.
+ */
+@Composable
+fun <T> ReorderableColumn(
+  items: List<T>,
+  onMove: (from: Int, to: Int) -> Unit,
+  modifier: Modifier = Modifier,
+  verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+  itemContent: @Composable (index: Int, item: T, isDragging: Boolean) -> Unit,
+) {
+  val haptic = LocalHapticFeedback.current
+  val currentItems by rememberUpdatedState(items)
+  val currentOnMove by rememberUpdatedState(onMove)
+  var draggedIndex by remember { mutableStateOf<Int?>(null) }
+  var dragOffsetY by remember { mutableStateOf(0f) }
+  val itemBounds = remember { mutableStateMapOf<Int, Pair<Float, Float>>() }
+
+  Column(
+    modifier = modifier.pointerInput(Unit) {
+      detectDragGesturesAfterLongPress(
+        onDragStart = { offset ->
+          if (currentItems.size <= 1) return@detectDragGesturesAfterLongPress
+          val hit = currentItems.indices.firstOrNull { i ->
+            val b = itemBounds[i] ?: return@firstOrNull false
+            offset.y in b.first..(b.first + b.second)
+          }
+          if (hit != null) {
+            draggedIndex = hit
+            dragOffsetY = 0f
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+          }
+        },
+        onDrag = { change, dragAmount ->
+          val currentIdx = draggedIndex ?: return@detectDragGesturesAfterLongPress
+          change.consume()
+          dragOffsetY += dragAmount.y
+          val curBounds = itemBounds[currentIdx] ?: return@detectDragGesturesAfterLongPress
+          val (curTop, curHeight) = curBounds
+          val draggedCenterY = curTop + curHeight / 2f + dragOffsetY
+
+          if (currentIdx < currentItems.lastIndex) {
+            val nextBounds = itemBounds[currentIdx + 1]
+            if (nextBounds != null) {
+              val (nextTop, nextHeight) = nextBounds
+              if (draggedCenterY > nextTop + nextHeight / 2f) {
+                currentOnMove(currentIdx, currentIdx + 1)
+                dragOffsetY -= (nextTop + nextHeight) - (curTop + curHeight)
+                draggedIndex = currentIdx + 1
+                return@detectDragGesturesAfterLongPress
+              }
+            }
+          }
+          if (currentIdx > 0) {
+            val prevBounds = itemBounds[currentIdx - 1]
+            if (prevBounds != null) {
+              val (prevTop, prevHeight) = prevBounds
+              if (draggedCenterY < prevTop + prevHeight / 2f) {
+                currentOnMove(currentIdx, currentIdx - 1)
+                dragOffsetY += curTop - prevTop
+                draggedIndex = currentIdx - 1
+              }
+            }
+          }
+        },
+        onDragEnd = {
+          draggedIndex = null
+          dragOffsetY = 0f
+        },
+        onDragCancel = {
+          draggedIndex = null
+          dragOffsetY = 0f
+        },
+      )
+    },
+    verticalArrangement = verticalArrangement,
+  ) {
+    items.forEachIndexed { index, item ->
+      val isDragging = draggedIndex == index
+      Box(
+        modifier = Modifier
+          .onGloballyPositioned { coords ->
+            itemBounds[index] = coords.positionInParent().y to coords.size.height.toFloat()
+          }
+          .zIndex(if (isDragging) 1f else 0f)
+          .graphicsLayer {
+            if (isDragging) {
+              translationY = dragOffsetY
+              scaleX = 1.02f
+              scaleY = 1.02f
+              shadowElevation = 8f
+            }
+          },
+      ) {
+        itemContent(index, item, isDragging)
+      }
+    }
+  }
 }

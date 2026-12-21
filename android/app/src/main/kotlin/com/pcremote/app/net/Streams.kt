@@ -79,7 +79,20 @@ class SecureSocket(private val channel: StreamChannel, private val sealer: Seale
 /** One entry of a PC folder listing. */
 data class RemoteEntry(val dir: Boolean, val size: Long, val modified: Long, val name: String, val path: String)
 
+/** One monitor/display reported by the PC. */
+data class PcDisplay(val index: Int, val name: String, val width: Int, val height: Int, val left: Int, val top: Int, val primary: Boolean)
+
+/** One launchable application reported by the PC. */
+data class PcApp(val name: String, val path: String)
+
 object Streams {
+  private const val STREAM_DISPLAYS = 21
+  private const val STREAM_OPEN_URL = 22
+  private const val STREAM_RUN_CMD = 23
+  private const val STREAM_LIST_APPS = 24
+  private const val STREAM_LAUNCH_APP = 25
+  private const val STREAM_DISPLAY_MODE = 26
+
   class NotPaired : IOException("No PC paired")
   class BrowsingOff : IOException("File browsing is turned off on the PC")
 
@@ -91,7 +104,13 @@ object Streams {
       .put('P'.code.toByte()).put('R'.code.toByte()).put(Proto.VERSION).put(kind.toByte())
       .putLong(pc.token).array()
     val fullHello = hello + sealer.seal(hello, "hello".toByteArray())
-    if (App.instance.conn.viaInternet && RelayClient.isConnected) {
+    if (App.instance.conn.viaInternet) {
+      if (RelayClient.isConnected) {
+        return SecureSocket(RelayClient.openStream(fullHello), sealer, kind)
+      }
+      throw IOException("Relay not connected")
+    }
+    if (!Discovery.onLocalNetwork(context) && RelayClient.isConnected) {
       return SecureSocket(RelayClient.openStream(fullHello), sealer, kind)
     }
     val s = Socket()
@@ -99,7 +118,8 @@ object Streams {
       // Use Wi-Fi even when Android prefers mobile data (Wi-Fi without internet).
       Discovery.localNetwork(context)?.let { runCatching { it.bindSocket(s) } }
       s.tcpNoDelay = true
-      s.connect(InetSocketAddress(pc.host, Proto.PORT), connectTimeoutMs)
+      val lanTimeout = if (RelayClient.isConnected) minOf(connectTimeoutMs, 600) else connectTimeoutMs
+      s.connect(InetSocketAddress(pc.host, Proto.PORT), lanTimeout)
       s.getOutputStream().apply {
         write(fullHello)
         flush()
@@ -371,4 +391,71 @@ object Streams {
     }
   }
   // /v1.4 A streams
+
+  /** Lists the PC's connected displays. */
+  fun listDisplays(context: Context): List<PcDisplay> = open(context, STREAM_DISPLAYS).use { s ->
+    s.setReadTimeout(10_000)
+    val r = s.recv()
+    if (r.isEmpty()) return emptyList()
+    val arr = org.json.JSONArray(String(r, Charsets.UTF_8))
+    (0 until arr.length()).mapNotNull { i ->
+      val o = arr.optJSONObject(i) ?: return@mapNotNull null
+      PcDisplay(
+        index = o.optInt("index", i),
+        name = o.optString("name"),
+        width = o.optInt("width"),
+        height = o.optInt("height"),
+        left = o.optInt("left"),
+        top = o.optInt("top"),
+        primary = o.optBoolean("primary", false),
+      )
+    }
+  }
+
+  /** Sets the Windows display projection mode (e.g. "extend", "clone", "internal", "external"). */
+  fun setDisplayMode(context: Context, mode: String): Boolean = open(context, STREAM_DISPLAY_MODE).use { s ->
+    s.setReadTimeout(10_000)
+    s.send(mode.toByteArray(Charsets.UTF_8))
+    val r = s.recv()
+    r.isNotEmpty() && r[0].toInt() == 0
+  }
+
+  /** Opens [url] in the PC's default browser. */
+  fun openUrl(context: Context, url: String): Boolean = open(context, STREAM_OPEN_URL).use { s ->
+    s.setReadTimeout(10_000)
+    s.send(url.toByteArray(Charsets.UTF_8))
+    val r = s.recv()
+    r.isNotEmpty() && r[0].toInt() == 0
+  }
+
+  /** Runs [cmd] on the PC. */
+  fun runCommand(context: Context, cmd: String): Boolean = open(context, STREAM_RUN_CMD).use { s ->
+    s.setReadTimeout(10_000)
+    s.send(cmd.toByteArray(Charsets.UTF_8))
+    val r = s.recv()
+    r.isNotEmpty() && r[0].toInt() == 0
+  }
+
+  /** Lists installed/launchable apps on the PC. */
+  fun listApps(context: Context): List<PcApp> = open(context, STREAM_LIST_APPS).use { s ->
+    s.setReadTimeout(15_000)
+    val r = s.recv()
+    if (r.isEmpty()) return emptyList()
+    val arr = org.json.JSONArray(String(r, Charsets.UTF_8))
+    (0 until arr.length()).mapNotNull { i ->
+      val o = arr.optJSONObject(i) ?: return@mapNotNull null
+      val name = o.optString("name")
+      val path = o.optString("path")
+      if (name.isEmpty() && path.isEmpty()) null else PcApp(name, path)
+    }
+  }
+
+  /** Launches [path] on the PC with optional [args]. */
+  fun launchApp(context: Context, path: String, args: String = ""): Boolean = open(context, STREAM_LAUNCH_APP).use { s ->
+    s.setReadTimeout(10_000)
+    val payload = org.json.JSONObject().put("path", path).put("args", args).toString()
+    s.send(payload.toByteArray(Charsets.UTF_8))
+    val r = s.recv()
+    r.isNotEmpty() && r[0].toInt() == 0
+  }
 }

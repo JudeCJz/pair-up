@@ -88,6 +88,18 @@ pub const STREAM_CLIP_HISTORY: u8 = 18;
 pub const STREAM_RENAME: u8 = 19;
 /// Delete a file or folder on the PC.
 pub const STREAM_DELETE: u8 = 20;
+/// List attached displays (JSON array).
+pub const STREAM_DISPLAYS: u8 = 21;
+/// Open an http/https URL in the PC's default browser.
+pub const STREAM_OPEN_URL: u8 = 22;
+/// Run a shell command on the PC via cmd /C.
+pub const STREAM_RUN_CMD: u8 = 23;
+/// List installed Start Menu apps (.lnk) as JSON.
+pub const STREAM_LIST_APPS: u8 = 24;
+/// Launch an app/shortcut on the PC.
+pub const STREAM_LAUNCH_APP: u8 = 25;
+/// Switch Windows display mode (clone, extend, internal, external, settings).
+pub const STREAM_DISPLAY_MODE: u8 = 26;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

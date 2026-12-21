@@ -5,14 +5,7 @@ package com.pcremote.app.ui
 import android.content.Intent
 import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +22,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -69,8 +64,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
@@ -118,6 +116,9 @@ enum class Tab(val title: String, val icon: ImageVector) {
     fun at(index: Int): Tab = entries.getOrNull(index) ?: TOUCHPAD
   }
 }
+
+/** Top-level tabs hosted in the horizontal pager (Screen View is separate and never paged). */
+private val PAGER_TABS = listOf(Tab.TOUCHPAD, Tab.KEYBOARD, Tab.FILES, Tab.MORE)
 
 /** Wording shared with the PC tray menu (desktop/src/tray.rs POWER_LABEL). */
 const val POWER_LABEL = "Allow power controls (sleep, sign out, restart, shut down)"
@@ -190,6 +191,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
   var showSheet by rememberSaveable { mutableStateOf(false) }
   var showPowerBar by rememberSaveable { mutableStateOf(false) }
   var showGamepad by rememberSaveable { mutableStateOf(false) }
+  var screenDisplayIndex by rememberSaveable { mutableIntStateOf(0) }
   val state by app.conn.state.collectAsState()
   val caps by app.conn.caps.collectAsState()
   val context = LocalContext.current
@@ -233,12 +235,46 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
   }
 
   if (tab == Tab.SCREEN.ordinal) {
-    ScreenViewScreen(onExit = { tab = lastTab })
+    ScreenViewScreen(displayIndex = screenDisplayIndex, onExit = { screenDisplayIndex = 0; tab = lastTab })
     return
   }
 
   // Back from any tab goes to Touchpad first instead of closing the app.
   BackHandler(enabled = tab != Tab.TOUCHPAD.ordinal) { tab = Tab.TOUCHPAD.ordinal }
+
+  val pagerState = rememberPagerState(
+    initialPage = PAGER_TABS.indexOf(Tab.at(tab)).coerceAtLeast(0),
+    pageCount = { PAGER_TABS.size },
+  )
+  val scope = rememberCoroutineScope()
+  var pendingPillTarget by remember { mutableIntStateOf(-1) }
+
+  LaunchedEffect(pagerState) {
+    snapshotFlow { pagerState.settledPage }.collect { page ->
+      val targetTab = PAGER_TABS[page].ordinal
+      if (pendingPillTarget == page) {
+        pendingPillTarget = -1
+      } else if (tab != targetTab) {
+        ClickSound.play(ClickTone.TAB)
+      }
+      if (tab != targetTab) {
+        tab = targetTab
+      }
+    }
+  }
+
+  LaunchedEffect(tab) {
+    val target = PAGER_TABS.indexOf(Tab.at(tab))
+    if (target >= 0 && pagerState.currentPage != target) {
+      try {
+        pagerState.animateScrollToPage(target)
+      } finally {
+        if (pendingPillTarget == target) pendingPillTarget = -1
+      }
+    } else if (pendingPillTarget == target) {
+      pendingPillTarget = -1
+    }
+  }
 
   val inMoreSub = tab == Tab.MORE.ordinal &&
     (com.pcremote.app.ui.screens.MoreNav.macros || com.pcremote.app.ui.screens.MoreNav.inSubPage)
@@ -298,8 +334,25 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
               .clip(shape)
               .clickable {
                 ClickSound.play(ClickTone.TAB)
-                if (t == Tab.SCREEN) lastTab = tab
-                tab = t.ordinal
+                if (t == Tab.SCREEN) {
+                  lastTab = tab
+                  tab = t.ordinal
+                } else {
+                  val target = PAGER_TABS.indexOf(t)
+                  if (target >= 0 && target != pagerState.currentPage) {
+                    pendingPillTarget = target
+                    tab = t.ordinal
+                    scope.launch {
+                      try {
+                        pagerState.animateScrollToPage(target)
+                      } finally {
+                        if (pendingPillTarget == target) pendingPillTarget = -1
+                      }
+                    }
+                  } else if (target >= 0) {
+                    tab = t.ordinal
+                  }
+                }
               },
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
@@ -317,23 +370,29 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
       PowerBar(expanded = showPowerBar, onDismiss = { showPowerBar = false })
       ConnectionBanner(pc, state, onChangePc)
       Box(Modifier.weight(1f).fillMaxWidth()) {
-        AnimatedContent(
-          targetState = Tab.at(tab),
-          transitionSpec = {
-            (fadeIn(spring(stiffness = Spring.StiffnessMediumLow)) +
-              scaleIn(initialScale = 0.985f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)))
-              .togetherWith(fadeOut(spring(stiffness = Spring.StiffnessMedium)))
-          },
-          label = "main-tab",
-        ) { activeTab ->
-          when (activeTab) {
+        HorizontalPager(
+          state = pagerState,
+          modifier = Modifier.fillMaxSize(),
+          key = { PAGER_TABS[it].name },
+        ) { page ->
+          when (PAGER_TABS[page]) {
             Tab.TOUCHPAD -> TouchpadScreen()
             Tab.KEYBOARD -> KeyboardScreen()
-            Tab.FILES -> FileBrowserScreen(onBack = { tab = Tab.TOUCHPAD.ordinal })
+            Tab.FILES -> FileBrowserScreen(
+              onBack = { tab = Tab.TOUCHPAD.ordinal },
+              isActive = PAGER_TABS[pagerState.currentPage] == Tab.FILES,
+            )
             // v1.4 A: Macros page shows in the More tab's place (opened from its "Macros" card).
             Tab.MORE -> if (com.pcremote.app.ui.screens.MoreNav.macros) {
               com.pcremote.app.ui.screens.MacrosScreen(onBack = { com.pcremote.app.ui.screens.MoreNav.macros = false })
-            } else MoreScreen(onGamepad = { showGamepad = true })
+            } else MoreScreen(
+              onGamepad = { showGamepad = true },
+              onOpenDisplay = { idx ->
+                screenDisplayIndex = idx
+                lastTab = tab
+                tab = Tab.SCREEN.ordinal
+              },
+            )
             Tab.SCREEN -> {}
           }
         }

@@ -146,7 +146,48 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
     if (selecting) {
       MoreNav.subTitle = "${selected.size} selected"
       MoreNav.subBack = { selected = emptySet() }
-      MoreNav.subAction = null
+      MoreNav.subAction = {
+        IconButton(onClick = {
+          selected = if (selected.size == items.size) emptySet() else items.mapTo(HashSet()) { it.uri.toString() }
+        }) {
+          Icon(Icons.Filled.SelectAll, "Select all", tint = Jn.White)
+        }
+        if (selected.size == 1) {
+          IconButton(onClick = {
+            val target = items.firstOrNull { it.uri.toString() in selected }
+            if (target != null) {
+              renameText = target.name.removeSuffix(".png")
+              renameTarget = target
+            }
+          }) {
+            Icon(Icons.Filled.Edit, "Rename", tint = Jn.White)
+          }
+        }
+        IconButton(onClick = {
+          val uris = ArrayList(items.filter { it.uri.toString() in selected }.map { it.uri })
+          if (uris.isNotEmpty()) {
+            val intent = if (uris.size == 1) {
+              Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              }
+            } else {
+              Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "image/png"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              }
+            }
+            context.startActivity(Intent.createChooser(intent, "Share screenshots"))
+          }
+        }) {
+          Icon(Icons.Filled.Share, "Share selected", tint = Jn.White)
+        }
+        IconButton(onClick = { confirmDeleteSelected = true }) {
+          Icon(Icons.Filled.Delete, "Delete selected", tint = Jn.Red)
+        }
+      }
     } else {
       MoreNav.subTitle = "Screenshots"
       MoreNav.subBack = onBack
@@ -182,44 +223,6 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
   }
 
   Column(Modifier.fillMaxSize().background(Jn.Black)) {
-    if (selecting) {
-      Row(
-        Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Text("Tap items to select", style = MaterialTheme.typography.labelSmall, color = Jn.Muted, modifier = Modifier.weight(1f))
-        IconButton(onClick = {
-          selected = if (selected.size == items.size) emptySet() else items.mapTo(HashSet()) { it.uri.toString() }
-        }) {
-          Icon(Icons.Filled.SelectAll, "Select all", tint = Jn.White)
-        }
-        IconButton(onClick = {
-          val uris = ArrayList(items.filter { it.uri.toString() in selected }.map { it.uri })
-          if (uris.isNotEmpty()) {
-            val intent = if (uris.size == 1) {
-              Intent(Intent.ACTION_SEND).apply {
-                type = "image/png"
-                putExtra(Intent.EXTRA_STREAM, uris.first())
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-              }
-            } else {
-              Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "image/png"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-              }
-            }
-            context.startActivity(Intent.createChooser(intent, "Share screenshots"))
-          }
-        }) {
-          Icon(Icons.Filled.Share, "Share selected", tint = Jn.White)
-        }
-        IconButton(onClick = { confirmDeleteSelected = true }) {
-          Icon(Icons.Filled.Delete, "Delete selected", tint = Jn.Red)
-        }
-      }
-    }
-
     Box(Modifier.weight(1f).fillMaxWidth()) {
       when {
         loading -> CircularProgressIndicator(Modifier.size(28.dp).align(Alignment.Center), color = Jn.Red, strokeWidth = 2.5.dp)
@@ -259,7 +262,7 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
                 .clip(shape)
                 .combinedClickable(
                   onClick = { if (selecting) toggle(item) else viewerIdx = idx },
-                  onLongClick = { haptic(); if (selecting) toggle(item) else menuIdx = idx },
+                  onLongClick = { haptic(); toggle(item) },
                 )
                 .padding(horizontal = 14.dp, vertical = 12.dp),
               verticalAlignment = Alignment.CenterVertically,
@@ -287,7 +290,7 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
               selecting = selecting,
               isSelected = isSel,
               onClick = { if (selecting) toggle(item) else viewerIdx = idx },
-              onLongClick = { haptic(); if (selecting) toggle(item) else menuIdx = idx },
+              onLongClick = { haptic(); toggle(item) },
             )
           }
         }

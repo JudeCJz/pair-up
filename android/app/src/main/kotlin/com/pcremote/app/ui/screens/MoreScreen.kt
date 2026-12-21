@@ -47,6 +47,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.outlined.Monitor
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -91,11 +93,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun MoreScreen(onGamepad: () -> Unit) {
+fun MoreScreen(onGamepad: () -> Unit, onOpenDisplay: (Int) -> Unit = {}) {
   // Sub-pages drawn in the More tab's place (back arrow / back gesture returns here).
   var showSlides by rememberSaveable { mutableStateOf(false) }
   var showScreenshots by rememberSaveable { mutableStateOf(false) }
   var showStorage by rememberSaveable { mutableStateOf(false) }
+  var showMedia by rememberSaveable { mutableStateOf(false) }
+  var showSecondDisplay by rememberSaveable { mutableStateOf(false) }
   var storageInitialRoot by remember { mutableStateOf<com.pcremote.app.data.PhoneRoot?>(null) }
   var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
   LaunchedEffect(MoreNav.openPhonePictures) {
@@ -105,8 +109,18 @@ fun MoreScreen(onGamepad: () -> Unit) {
       showStorage = true
     }
   }
-  val inSub = showSlides || showScreenshots || showStorage || clipboardHistory != null
+  val inSub = showSlides || showScreenshots || showStorage || showMedia || showSecondDisplay || clipboardHistory != null
   LaunchedEffect(inSub) { MoreNav.inSubPage = inSub }
+  LaunchedEffect(MoreNav.inSubPage) {
+    if (!MoreNav.inSubPage) {
+      showSlides = false
+      showScreenshots = false
+      showStorage = false
+      showMedia = false
+      showSecondDisplay = false
+      clipboardHistory = null
+    }
+  }
 
   if (showSlides) {
     SlidesScreen(onBack = { showSlides = false })
@@ -120,6 +134,20 @@ fun MoreScreen(onGamepad: () -> Unit) {
     PhoneStorageScreen(
       initialRoot = storageInitialRoot,
       onBack = { showStorage = false; storageInitialRoot = null },
+    )
+    return
+  }
+  if (showMedia) {
+    MediaScreen(onBack = { showMedia = false })
+    return
+  }
+  if (showSecondDisplay) {
+    SecondDisplayScreen(
+      onBack = { showSecondDisplay = false },
+      onOpenDisplay = { idx ->
+        showSecondDisplay = false
+        onOpenDisplay(idx)
+      },
     )
     return
   }
@@ -171,6 +199,7 @@ fun MoreScreen(onGamepad: () -> Unit) {
         }
         "gamepad" -> OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
         "slides" -> OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
+        "media" -> OpenCard(Icons.Outlined.MusicNote, "Media controls", "Playback & volume") { showMedia = true }
         "phone_storage" -> OpenCard(Icons.Filled.Folder, "Phone storage", "") { showStorage = true }
         "speaker" -> SpeakerCard()
         "clipboard" -> ClipboardCard(onOpenHistory = { clipboardHistory = it })
@@ -178,6 +207,7 @@ fun MoreScreen(onGamepad: () -> Unit) {
         "tasks" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "") {
           com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TASKS)
         }
+        "second_display" -> OpenCard(Icons.Outlined.Monitor, "Second display", "Displays & duplicate") { showSecondDisplay = true }
         "projector" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Show on PC", "") {
           com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.PROJECTOR)
         }

@@ -744,7 +744,7 @@ fn show_pairing(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND) {
-    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, _camera, relay_enabled) = {
+    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, _camera, relay_enabled, relay_id, relay_url) = {
         let sh = shared();
         let sh = sh.lock().unwrap();
         (
@@ -757,6 +757,8 @@ fn show_menu(hwnd: HWND) {
             sh.cfg.files_allowed,
             sh.cfg.camera_allowed,
             sh.cfg.relay_enabled,
+            sh.cfg.relay_id.clone(),
+            sh.cfg.relay_url.clone(),
         )
     };
     let autostart = autostart_enabled();
@@ -794,7 +796,12 @@ fn show_menu(hwnd: HWND) {
         add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
         add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, "Allow power controls");
         add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow file browsing");
-        add(sub, MF_STRING | if relay_enabled { MF_CHECKED } else { 0 }, ID_RELAY, "Allow internet control");
+        let relay_label = if relay_enabled && !relay_url.is_empty() {
+            format!("Allow internet control ({relay_id})")
+        } else {
+            "Allow internet control".to_string()
+        };
+        add(sub, MF_STRING | if relay_enabled { MF_CHECKED } else { 0 }, ID_RELAY, &relay_label);
         add(sub, MF_SEPARATOR, 0, "");
         add(sub, MF_STRING, ID_NEW_PIN, "Change PIN");
         add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget paired phones…");
@@ -851,13 +858,14 @@ fn on_command(hwnd: HWND, cmd: usize) {
             s.cfg.save();
         }
         ID_RELAY => {
-            let (next, has_url, rid) = {
+            let (next, url, rid) = {
                 let mut s = sh.lock().unwrap();
                 s.cfg.relay_enabled = !s.cfg.relay_enabled;
+                s.cfg.relay_url = config::normalize_relay_url(&s.cfg.relay_url);
                 s.cfg.save();
-                (s.cfg.relay_enabled, !s.cfg.relay_url.is_empty(), s.cfg.relay_id.clone())
+                (s.cfg.relay_enabled, s.cfg.relay_url.clone(), s.cfg.relay_id.clone())
             };
-            if next && !has_url {
+            if next && url.is_empty() {
                 message(
                     hwnd,
                     "PC Remote: Internet control",
@@ -866,6 +874,13 @@ fn on_command(hwnd: HWND, cmd: usize) {
                          1. Deploy the Cloudflare Worker in the repo's relay/ folder (npx wrangler deploy).\n\
                          2. Set relay_url=wss://your-worker.workers.dev in %APPDATA%\\PCRemote\\config.txt and restart PC Remote."
                     ),
+                    MB_ICONINFORMATION,
+                );
+            } else if next {
+                message(
+                    hwnd,
+                    "PC Remote: Internet control",
+                    &format!("Internet control is enabled.\n\nRoom ID: {rid}\nRelay URL: {url}"),
                     MB_ICONINFORMATION,
                 );
             }

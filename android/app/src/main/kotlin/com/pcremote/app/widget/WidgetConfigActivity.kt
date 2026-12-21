@@ -31,8 +31,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.DragHandle
+import com.pcremote.app.ui.ReorderableColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -118,12 +118,16 @@ class WidgetConfigActivity : ComponentActivity() {
           Box(Modifier.height(20.dp))
           Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(18.dp)) {
             Group("BUTTONS  ${slots.size} / ${WidgetSlots.MAX}") {
-              slots.forEachIndexed { i, slot ->
+              ReorderableColumn(
+                items = slots.toList(),
+                onMove = { from, to -> slots.add(to, slots.removeAt(from)) },
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+              ) { i, slot, isDragging ->
                 SlotRow(
                   slot,
+                  isDragging = isDragging,
+                  canReorder = slots.size > 1,
                   onClick = { pick = Pick.Replace(i) },
-                  onUp = if (i > 0) ({ slots.add(i - 1, slots.removeAt(i)) }) else null,
-                  onDown = if (i < slots.lastIndex) ({ slots.add(i + 1, slots.removeAt(i)) }) else null,
                   onRemove = if (slots.size > 1) ({ slots.removeAt(i) }) else null, // at least one button stays
                 )
               }
@@ -224,9 +228,9 @@ class WidgetConfigActivity : ComponentActivity() {
     }
   }
 
-  /** One button of the widget: its icon and name, tap to change; optional move up / down and remove. */
+  /** One button of the widget: its icon and name, tap to change; optional drag handle and remove. */
   @Composable
-  private fun SlotRow(slot: WidgetSlot, onClick: () -> Unit, onUp: (() -> Unit)? = null, onDown: (() -> Unit)? = null, onRemove: (() -> Unit)? = null) {
+  private fun SlotRow(slot: WidgetSlot, isDragging: Boolean = false, canReorder: Boolean = true, onClick: () -> Unit, onRemove: (() -> Unit)? = null) {
     val context = LocalContext.current
     val shape = RoundedCornerShape(14.dp)
     Row(
@@ -239,13 +243,8 @@ class WidgetConfigActivity : ComponentActivity() {
       else Icon(painterResource(slot.action.icon), null, tint = if (slot.destructive) Jn.Red else Jn.White, modifier = Modifier.size(22.dp))
       Spacer(Modifier.width(14.dp))
       Text(slot.title(context), color = Jn.White, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-      if (onUp != null || onDown != null) {
-        IconButton(onClick = { onUp?.invoke() }, enabled = onUp != null) {
-          Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = if (onUp != null) Jn.White else Jn.Border)
-        }
-        IconButton(onClick = { onDown?.invoke() }, enabled = onDown != null) {
-          Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = if (onDown != null) Jn.White else Jn.Border)
-        }
+      if (canReorder) {
+        Icon(Icons.Rounded.DragHandle, "Drag to reorder", tint = if (isDragging) Jn.White else Jn.Muted, modifier = Modifier.padding(horizontal = 8.dp))
       }
       if (onRemove != null) {
         IconButton(onClick = onRemove) { Icon(Icons.Filled.Close, "Remove", tint = Jn.Muted) }

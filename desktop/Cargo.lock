@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "pcremote-desktop"
-version = "1.4.16"
+version = "1.4.17"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.4",

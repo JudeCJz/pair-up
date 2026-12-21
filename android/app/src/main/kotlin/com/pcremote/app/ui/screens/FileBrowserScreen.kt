@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -99,6 +100,7 @@ import com.pcremote.app.net.RemoteEntry
 import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Ui
+import com.pcremote.app.ui.neuPressed
 import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.screens.files.FileKind
 import com.pcremote.app.ui.screens.files.FileKinds
@@ -119,7 +121,7 @@ import kotlinx.coroutines.withContext
  * (nothing saved), long-press anything for Download (whole folders too) and Open.
  */
 @Composable
-fun FileBrowserScreen(onBack: () -> Unit) {
+fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var stack by rememberSaveable { mutableStateOf(listOf("")) }
@@ -141,6 +143,13 @@ fun FileBrowserScreen(onBack: () -> Unit) {
   var menuFor by remember { mutableStateOf<RemoteEntry?>(null) }
   var renameFor by remember { mutableStateOf<RemoteEntry?>(null) }
   var deleteFor by remember { mutableStateOf<RemoteEntry?>(null) }
+  var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var confirmDeleteSelected by remember { mutableStateOf(false) }
+  val selecting = selected.isNotEmpty()
+  fun toggle(e: RemoteEntry) {
+    val k = e.path
+    selected = if (k in selected) selected - k else selected + k
+  }
   var uploadTarget by remember { mutableStateOf<String?>(null) }
   val browserPrefs = remember { context.getSharedPreferences("file_browser", Context.MODE_PRIVATE) }
   var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", false)) }
@@ -183,7 +192,12 @@ fun FileBrowserScreen(onBack: () -> Unit) {
     if (stack.size > 1) stack = stack.dropLast(1) else onBack()
   }
 
-  BackHandler(onBack = ::goBack)
+  BackHandler(enabled = isActive, onBack = ::goBack)
+  BackHandler(enabled = selecting) { selected = emptySet() }
+
+  LaunchedEffect(currentPath) {
+    selected = emptySet()
+  }
 
   LaunchedEffect(currentPath, retryKey) {
     val cached = cachedEntries[currentPath]
@@ -229,34 +243,112 @@ fun FileBrowserScreen(onBack: () -> Unit) {
     if (entry.dir) stack = stack + entry.path else viewing = entry
   }
 
-  DisposableEffect(folderTitle, currentPath, isStart, gridView) {
-    MoreNav.subTitle = folderTitle
-    MoreNav.subBack = if (isStart) null else ::goBack
-    MoreNav.subAction = {
-      if (!isStart) {
-        IconButton(onClick = { copyPath(currentPath) }) {
-          Icon(Icons.Filled.ContentCopy, contentDescription = "Copy folder path", tint = Jn.White)
+  fun openOnPc(entry: RemoteEntry) {
+    scope.launch {
+      val msg = try {
+        withContext(Dispatchers.IO) {
+          if (entry.dir) Streams.openInExplorer(context, entry.path) else Streams.launchOnPc(context, entry.path)
         }
-        IconButton(onClick = { sendToFolder(currentPath) }) {
-          Icon(Icons.Filled.UploadFile, contentDescription = "Send file here", tint = Jn.White)
+        if (entry.dir) "Opened in Explorer" else "Opened on PC"
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        when (e) {
+          is Streams.BrowsingOff -> "File browsing is turned off on the PC"
+          is Streams.CantOpen -> if (entry.dir) "Can't open that path on the PC" else "Can't open that file on the PC"
+          is java.io.EOFException -> if (entry.dir) "Update PC Remote on the PC to open in Explorer" else "Update PC Remote on the PC to run files"
+          else -> "Couldn't reach the PC"
         }
       }
-      IconButton(onClick = {
-        gridView = !gridView
-        browserPrefs.edit().putBoolean("grid_view", gridView).apply()
-      }) {
-        Icon(
-          imageVector = if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-          contentDescription = if (gridView) "List view" else "Grid view",
-          tint = Jn.White,
-        )
+      Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+    }
+  }
+
+  LaunchedEffect(entries) {
+    if (selected.isNotEmpty()) {
+      val valid = entries.mapTo(HashSet()) { it.path }
+      selected = selected.filterTo(HashSet()) { it in valid }
+    }
+  }
+
+  DisposableEffect(isActive, folderTitle, currentPath, isStart, gridView, selecting) {
+    if (isActive) {
+      if (selecting) {
+        MoreNav.subTitle = "${selected.size} selected"
+        MoreNav.subBack = { selected = emptySet() }
+        MoreNav.subAction = {
+          IconButton(onClick = {
+            selected = if (selected.size == entries.size) emptySet() else entries.mapTo(HashSet()) { it.path }
+          }) {
+            Icon(Icons.Filled.SelectAll, contentDescription = "Select all", tint = Jn.White)
+          }
+          IconButton(onClick = {
+            val targets = entries.filter { it.path in selected }
+            if (targets.isNotEmpty()) {
+              selected = emptySet()
+              targets.forEach { entry ->
+                if (entry.dir) Transfers.downloadPcFolder(context, entry) else Transfers.downloadPcFileInBackground(context, entry)
+              }
+            }
+          }) {
+            Icon(Icons.Filled.Download, contentDescription = "Download selected", tint = Jn.White)
+          }
+          if (selected.size == 1) {
+            IconButton(onClick = {
+              entries.firstOrNull { it.path in selected }?.let { renameFor = it }
+            }) {
+              Icon(Icons.Filled.Edit, contentDescription = "Rename", tint = Jn.White)
+            }
+            IconButton(onClick = {
+              entries.firstOrNull { it.path in selected }?.let { copyPath(it.path) }
+            }) {
+              Icon(Icons.Filled.ContentCopy, contentDescription = "Copy path", tint = Jn.White)
+            }
+            IconButton(onClick = {
+              entries.firstOrNull { it.path in selected }?.let { openOnPc(it) }
+            }) {
+              Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open on PC", tint = Jn.White)
+            }
+          }
+          IconButton(onClick = { confirmDeleteSelected = true }) {
+            Icon(Icons.Filled.Delete, contentDescription = "Delete selected", tint = Jn.Red)
+          }
+        }
+      } else {
+        MoreNav.subTitle = folderTitle
+        MoreNav.subBack = if (isStart) null else ::goBack
+        MoreNav.subAction = {
+          if (!isStart) {
+            IconButton(onClick = { copyPath(currentPath) }) {
+              Icon(Icons.Filled.ContentCopy, contentDescription = "Copy folder path", tint = Jn.White)
+            }
+            IconButton(onClick = { sendToFolder(currentPath) }) {
+              Icon(Icons.Filled.UploadFile, contentDescription = "Send file here", tint = Jn.White)
+            }
+          }
+          IconButton(onClick = {
+            gridView = !gridView
+            browserPrefs.edit().putBoolean("grid_view", gridView).apply()
+          }) {
+            Icon(
+              imageVector = if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+              contentDescription = if (gridView) "List view" else "Grid view",
+              tint = Jn.White,
+            )
+          }
+        }
       }
     }
     onDispose {
-      MoreNav.subTitle = null
-      MoreNav.subBack = null
-      MoreNav.subAction = null
+      if (isActive) {
+        MoreNav.subTitle = null
+        MoreNav.subBack = null
+        MoreNav.subAction = null
+      }
     }
+  }
+  LaunchedEffect(selected.size, selecting) {
+    if (selecting) MoreNav.subTitle = "${selected.size} selected"
   }
 
   @Composable
@@ -412,14 +504,16 @@ fun FileBrowserScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 items(entries, key = { "${it.dir}:${it.path}:${it.name}" }) { entry ->
+                  val isSel = !isStart && entry.path in selected
                   Box {
                     EntryGridCard(
                       entry = entry,
                       isStart = isStart,
+                      selected = isSel,
                       thumbs = thumbs,
                       thumbPx = gridThumbPx,
-                      onClick = { open(entry) },
-                      onLongClick = { menuFor = entry },
+                      onClick = { if (selecting && !isStart) toggle(entry) else open(entry) },
+                      onLongClick = { if (!isStart) toggle(entry) else menuFor = entry },
                     )
                     if (menuFor == entry) entryDropdown(entry)
                   }
@@ -440,14 +534,16 @@ fun FileBrowserScreen(onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
               ) {
                 items(entries, key = { "${it.dir}:${it.path}:${it.name}" }) { entry ->
+                  val isSel = !isStart && entry.path in selected
                   Box {
                     EntryRow(
                       entry = entry,
                       isStart = isStart,
+                      selected = isSel,
                       thumbs = thumbs,
                       thumbPx = thumbPx,
-                      onClick = { open(entry) },
-                      onLongClick = { menuFor = entry },
+                      onClick = { if (selecting && !isStart) toggle(entry) else open(entry) },
+                      onLongClick = { if (!isStart) toggle(entry) else menuFor = entry },
                     )
                     if (menuFor == entry) entryDropdown(entry)
                   }
@@ -550,6 +646,51 @@ fun FileBrowserScreen(onBack: () -> Unit) {
     )
   }
 
+  if (confirmDeleteSelected) {
+    val count = selected.size
+    AlertDialog(
+      onDismissRequest = { confirmDeleteSelected = false },
+      title = { Text("Delete $count ${if (count == 1) "item" else "items"}?") },
+      text = { Text("Selected items will be permanently deleted on the PC.") },
+      confirmButton = {
+        Button(
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+          onClick = {
+            confirmDeleteSelected = false
+            val targets = entries.filter { it.path in selected }
+            scope.launch {
+              var deleted = 0
+              var lastErr: Exception? = null
+              withContext(Dispatchers.IO) {
+                for (t in targets) {
+                  try {
+                    Streams.deletePcEntry(context, t.path)
+                    deleted++
+                  } catch (e: CancellationException) {
+                    throw e
+                  } catch (e: Exception) {
+                    lastErr = e
+                  }
+                }
+              }
+              selected = emptySet()
+              if (deleted > 0) reloadCurrent()
+              val msg = if (deleted == targets.size) {
+                if (deleted == 1) "Deleted" else "Deleted $deleted items"
+              } else when (lastErr) {
+                is Streams.BrowsingOff -> "File browsing is turned off on the PC"
+                is Streams.CantOpen -> "Can't delete on the PC ($deleted/${targets.size} deleted)"
+                else -> "Couldn't reach the PC ($deleted/${targets.size} deleted)"
+              }
+              Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }
+          },
+        ) { Text("Delete") }
+      },
+      dismissButton = { TextButton(onClick = { confirmDeleteSelected = false }) { Text("Cancel") } },
+    )
+  }
+
   folderState?.takeIf { it.phase == FolderDownload.Phase.CONFIRM }?.let { f ->
     FolderConfirmDialog(f)
   }
@@ -559,6 +700,7 @@ fun FileBrowserScreen(onBack: () -> Unit) {
 private fun EntryRow(
   entry: RemoteEntry,
   isStart: Boolean,
+  selected: Boolean = false,
   thumbs: ThumbLoader,
   thumbPx: Int,
   onClick: () -> Unit,
@@ -570,7 +712,8 @@ private fun EntryRow(
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .neuRaised(Ui.KeyRadius, elevation = 4.dp)
+      .then(if (selected) Modifier.neuPressed(Ui.KeyRadius) else Modifier.neuRaised(Ui.KeyRadius, elevation = 4.dp))
+      .then(if (selected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
       .clip(shape)
       .combinedClickable(
         onClick = onClick,
@@ -627,6 +770,7 @@ private fun EntryRow(
 private fun EntryGridCard(
   entry: RemoteEntry,
   isStart: Boolean,
+  selected: Boolean = false,
   thumbs: ThumbLoader,
   thumbPx: Int,
   onClick: () -> Unit,
@@ -638,7 +782,8 @@ private fun EntryGridCard(
   Column(
     modifier = Modifier
       .fillMaxWidth()
-      .neuRaised(Ui.KeyRadius, elevation = 4.dp)
+      .then(if (selected) Modifier.neuPressed(Ui.KeyRadius) else Modifier.neuRaised(Ui.KeyRadius, elevation = 4.dp))
+      .then(if (selected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
       .clip(shape)
       .combinedClickable(
         onClick = onClick,

@@ -32,16 +32,17 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.rounded.DragHandle
+import com.pcremote.app.ui.ReorderableColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,11 +74,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.pcremote.app.R
 import com.pcremote.app.actions.ActionRunner
+import com.pcremote.app.actions.PcAction
 import com.pcremote.app.data.Macro
 import com.pcremote.app.data.MacroIcon
 import com.pcremote.app.data.MacroStep
 import com.pcremote.app.data.Macros
 import com.pcremote.app.data.Vk
+import com.pcremote.app.net.PcApp
+import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Gap
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Note
@@ -317,6 +321,10 @@ private const val K_TEXT = 0
 private const val K_KEY = 1
 private const val K_COMBO = 2
 private const val K_WAIT = 3
+private const val K_URL = 4
+private const val K_CMD = 5
+private const val K_APP = 6
+private const val K_PC = 7
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -385,15 +393,22 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Un
 
       SectionTitle("Steps")
       if (m.steps.isEmpty()) Note("No steps yet. Add one below; they run from top to bottom.")
-      m.steps.forEachIndexed { i, s ->
-        StepRow(
-          index = i,
-          step = s,
-          count = m.steps.size,
-          onClick = { edit = StepEdit(kindOf(s), i) },
-          onMove = { d -> save(m.steps.toMutableList().also { l -> val x = l.removeAt(i); l.add(i + d, x) }) },
-          onDelete = { save(m.steps.filterIndexed { j, _ -> j != i }) },
-        )
+      if (m.steps.isNotEmpty()) {
+        ReorderableColumn(
+          items = m.steps,
+          onMove = { from, to ->
+            save(m.steps.toMutableList().also { l -> l.add(to, l.removeAt(from)) })
+          },
+          verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) { i, s, isDragging ->
+          StepRow(
+            index = i,
+            step = s,
+            isDragging = isDragging,
+            onClick = { edit = StepEdit(kindOf(s), i) },
+            onDelete = { save(m.steps.filterIndexed { j, _ -> j != i }) },
+          )
+        }
       }
 
       SectionTitle("Add a step")
@@ -402,6 +417,10 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Un
         OutlinedButton(onClick = { edit = StepEdit(K_KEY, -1) }) { Text("Key") }
         OutlinedButton(onClick = { edit = StepEdit(K_COMBO, -1) }) { Text("Shortcut") }
         OutlinedButton(onClick = { edit = StepEdit(K_WAIT, -1) }) { Text("Wait") }
+        OutlinedButton(onClick = { edit = StepEdit(K_URL, -1) }) { Text("Open URL") }
+        OutlinedButton(onClick = { edit = StepEdit(K_CMD, -1) }) { Text("Run cmd") }
+        OutlinedButton(onClick = { edit = StepEdit(K_APP, -1) }) { Text("Launch app") }
+        OutlinedButton(onClick = { edit = StepEdit(K_PC, -1) }) { Text("PC action") }
       }
       Gap(12)
     }
@@ -423,6 +442,10 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Un
       K_TEXT -> TextStepDialog((old as? MacroStep.Text)?.text ?: "", close) { putStep(e.index, MacroStep.Text(it)); close() }
       K_KEY -> KeyPickerDialog("Key to press", close) { vk -> putStep(e.index, MacroStep.Key(vk)); close() }
       K_COMBO -> ComboStepDialog((old as? MacroStep.Combo)?.vks ?: emptyList(), close) { putStep(e.index, MacroStep.Combo(it)); close() }
+      K_URL -> UrlStepDialog((old as? MacroStep.OpenUrl)?.url ?: "https://", close) { putStep(e.index, MacroStep.OpenUrl(it)); close() }
+      K_CMD -> CmdStepDialog((old as? MacroStep.RunCmd)?.cmd ?: "", close) { putStep(e.index, MacroStep.RunCmd(it)); close() }
+      K_APP -> AppStepDialog(old as? MacroStep.LaunchApp, close) { putStep(e.index, it); close() }
+      K_PC -> PcActionStepDialog((old as? MacroStep.PcAct)?.actionName, close) { action -> putStep(e.index, MacroStep.PcAct(action.name, action.label)); close() }
       else -> WaitStepDialog((old as? MacroStep.Wait)?.ms ?: 500, close) { putStep(e.index, MacroStep.Wait(it)); close() }
     }
   }
@@ -565,10 +588,14 @@ private fun kindOf(s: MacroStep) = when (s) {
   is MacroStep.Key -> K_KEY
   is MacroStep.Combo -> K_COMBO
   is MacroStep.Wait -> K_WAIT
+  is MacroStep.OpenUrl -> K_URL
+  is MacroStep.RunCmd -> K_CMD
+  is MacroStep.LaunchApp -> K_APP
+  is MacroStep.PcAct -> K_PC
 }
 
 @Composable
-private fun StepRow(index: Int, step: MacroStep, count: Int, onClick: () -> Unit, onMove: (Int) -> Unit, onDelete: () -> Unit) {
+private fun StepRow(index: Int, step: MacroStep, isDragging: Boolean, onClick: () -> Unit, onDelete: () -> Unit) {
   val shape = RoundedCornerShape(Ui.KeyRadius)
   Row(
     Modifier
@@ -581,12 +608,7 @@ private fun StepRow(index: Int, step: MacroStep, count: Int, onClick: () -> Unit
   ) {
     Text("${index + 1}", fontFamily = com.pcremote.app.ui.dotFamily(), color = Jn.Red, modifier = Modifier.width(24.dp))
     Text(step.describe(), style = MaterialTheme.typography.bodyMedium, color = Jn.White, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-    IconButton(onClick = { onMove(-1) }, enabled = index > 0) {
-      Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = if (index > 0) Jn.White else Jn.Border)
-    }
-    IconButton(onClick = { onMove(1) }, enabled = index < count - 1) {
-      Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = if (index < count - 1) Jn.White else Jn.Border)
-    }
+    Icon(Icons.Rounded.DragHandle, "Drag to reorder", tint = if (isDragging) Jn.White else Jn.Muted, modifier = Modifier.padding(horizontal = 8.dp))
     IconButton(onClick = onDelete) { Icon(Icons.Filled.Close, "Remove step ${index + 1}", tint = Jn.Muted) }
   }
 }
@@ -708,5 +730,235 @@ private fun KeyPickerDialog(title: String, onDismiss: () -> Unit, onPick: (Int) 
       }
     },
     confirmButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+  )
+}
+
+@Composable
+private fun UrlStepDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+  var url by remember { mutableStateOf(initial) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Open URL") },
+    text = {
+      OutlinedTextField(
+        value = url,
+        onValueChange = { url = it.take(1000) },
+        label = { Text("URL") },
+        placeholder = { Text("https://example.com") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        modifier = Modifier.fillMaxWidth(),
+      )
+    },
+    confirmButton = { Button(onClick = { onSave(url.trim()) }, enabled = url.isNotBlank()) { Text("Save") } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+  )
+}
+
+@Composable
+private fun CmdStepDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+  var cmd by remember { mutableStateOf(initial) }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Run command") },
+    text = {
+      Column {
+        OutlinedTextField(
+          value = cmd,
+          onValueChange = { cmd = it.take(1000) },
+          label = { Text("Command") },
+          placeholder = { Text("e.g. notepad or ipconfig") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Gap(4)
+        Note("Runs on the PC.")
+      }
+    },
+    confirmButton = { Button(onClick = { onSave(cmd.trim()) }, enabled = cmd.isNotBlank()) { Text("Save") } },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+  )
+}
+
+@Composable
+private fun AppStepDialog(initial: MacroStep.LaunchApp?, onDismiss: () -> Unit, onSave: (MacroStep.LaunchApp) -> Unit) {
+  val context = LocalContext.current
+  var name by remember { mutableStateOf(initial?.name ?: "") }
+  var path by remember { mutableStateOf(initial?.path ?: "") }
+  var args by remember { mutableStateOf(initial?.args ?: "") }
+  var query by remember { mutableStateOf("") }
+  var apps by remember { mutableStateOf<List<PcApp>?>(null) }
+  var loadError by remember { mutableStateOf(false) }
+
+  LaunchedEffect(Unit) {
+    val loaded = withContext(Dispatchers.IO) { runCatching { Streams.listApps(context) }.getOrNull() }
+    if (loaded == null) loadError = true
+    apps = loaded ?: emptyList()
+  }
+
+  val filtered = remember(apps, query) {
+    val list = apps ?: return@remember emptyList()
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) list else list.filter { it.name.lowercase().contains(q) || it.path.lowercase().contains(q) }
+  }
+
+  val trimmedPath = path.trim()
+  val effectiveName = name.trim().ifEmpty {
+    trimmedPath.substringAfterLast('\\').substringAfterLast('/').ifEmpty { trimmedPath }
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("Launch app") },
+    text = {
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+          value = query,
+          onValueChange = { query = it.take(60) },
+          placeholder = { Text("Search installed PC apps…") },
+          leadingIcon = { Icon(Icons.Filled.Search, null) },
+          trailingIcon = if (query.isEmpty()) null else {
+            { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear") } }
+          },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(170.dp)
+            .clip(RoundedCornerShape(Ui.KeyRadius))
+            .background(Jn.Black)
+            .border(1.dp, Jn.Muted.copy(alpha = 0.25f), RoundedCornerShape(Ui.KeyRadius)),
+        ) {
+          when {
+            apps == null -> Row(
+              Modifier.align(Alignment.Center).padding(12.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+              CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+              Text("Loading PC apps…", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+            }
+            loadError || apps.orEmpty().isEmpty() -> Box(Modifier.align(Alignment.Center).padding(12.dp)) {
+              Note("Could not load Start Menu apps. Enter a path manually below.")
+            }
+            filtered.isEmpty() -> Box(Modifier.align(Alignment.Center).padding(12.dp)) {
+              Note("No apps match \"$query\".")
+            }
+            else -> LazyColumn(
+              contentPadding = PaddingValues(6.dp),
+              verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              items(filtered, key = { it.path + "|" + it.name }) { app ->
+                val selected = trimmedPath == app.path
+                val itemShape = RoundedCornerShape(8.dp)
+                Column(
+                  Modifier
+                    .fillMaxWidth()
+                    .clip(itemShape)
+                    .then(if (selected) Modifier.background(Jn.Red.copy(alpha = 0.18f)).border(1.dp, Jn.Red, itemShape) else Modifier)
+                    .clickable {
+                      name = app.name
+                      path = app.path
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                ) {
+                  Text(app.name, style = MaterialTheme.typography.bodyMedium, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                  Text(app.path, style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+              }
+            }
+          }
+        }
+        OutlinedTextField(
+          value = path,
+          onValueChange = {
+            path = it.take(500)
+            if (apps?.none { a -> a.path == it.trim() && a.name == name } == true) {
+              name = ""
+            }
+          },
+          label = { Text("Path") },
+          placeholder = { Text("C:\\Program Files\\...") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+          value = args,
+          onValueChange = { args = it.take(500) },
+          label = { Text("Args (optional)") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+    },
+    confirmButton = {
+      Button(
+        onClick = { onSave(MacroStep.LaunchApp(effectiveName, trimmedPath, args.trim())) },
+        enabled = trimmedPath.isNotEmpty(),
+      ) { Text("Save") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+  )
+}
+
+private val MACRO_PC_ACTIONS = listOf(
+  PcAction.LOCK,
+  PcAction.SLEEP,
+  PcAction.RESTART,
+  PcAction.SHUTDOWN,
+  PcAction.SIGN_OUT,
+  PcAction.SCREEN_OFF,
+  PcAction.SCREENSHOT,
+  PcAction.VOLUME_UP,
+  PcAction.VOLUME_DOWN,
+  PcAction.MUTE,
+  PcAction.PLAY_PAUSE,
+  PcAction.NEXT_TRACK,
+  PcAction.PREV_TRACK,
+  PcAction.SLIDE_NEXT,
+  PcAction.SLIDE_PREV,
+)
+
+@Composable
+private fun PcActionStepDialog(initialActionName: String?, onDismiss: () -> Unit, onSave: (PcAction) -> Unit) {
+  var selected by remember {
+    mutableStateOf(MACRO_PC_ACTIONS.firstOrNull { it.name == initialActionName })
+  }
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text("PC action") },
+    text = {
+      LazyColumn(
+        modifier = Modifier.height(320.dp).fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+      ) {
+        items(MACRO_PC_ACTIONS, key = { it.name }) { action ->
+          val isSelected = selected == action
+          val shape = RoundedCornerShape(Ui.KeyRadius)
+          Row(
+            Modifier
+              .fillMaxWidth()
+              .clip(shape)
+              .then(
+                if (isSelected) Modifier.neuPressed(Ui.KeyRadius, Jn.Red.copy(alpha = 0.2f)).border(1.dp, Jn.Red, shape)
+                else Modifier.neuRaised(Ui.KeyRadius, elevation = 2.dp),
+              )
+              .clickable { selected = action }
+              .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+          ) {
+            Text(action.title, style = MaterialTheme.typography.bodyMedium, color = Jn.White)
+            Text(action.label, style = MaterialTheme.typography.labelSmall, color = if (isSelected) Jn.Red else Jn.Muted)
+          }
+        }
+      }
+    },
+    confirmButton = {
+      Button(onClick = { selected?.let(onSave) }, enabled = selected != null) { Text("Save") }
+    },
+    dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
   )
 }

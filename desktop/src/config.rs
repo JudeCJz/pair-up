@@ -61,6 +61,19 @@ pub fn new_qr_code() -> String {
     b.iter().map(|x| A[(*x as usize) % A.len()] as char).collect()
 }
 
+/// Normalizes a relay URL: trims whitespace and trailing slashes, and converts
+/// `https://` -> `wss://` and `http://` -> `ws://`.
+pub fn normalize_relay_url(url: &str) -> String {
+    let u = url.trim().trim_end_matches('/');
+    if u.len() >= 8 && u[..8].eq_ignore_ascii_case("https://") {
+        format!("wss://{}", &u[8..])
+    } else if u.len() >= 7 && u[..7].eq_ignore_ascii_case("http://") {
+        format!("ws://{}", &u[7..])
+    } else {
+        u.to_string()
+    }
+}
+
 fn path() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join("PCRemote").join("config.txt")
@@ -93,7 +106,7 @@ impl Config {
                 "camera" => cfg.camera_allowed = v.trim() == "1",
                 "relay" => cfg.relay_enabled = v.trim() == "1",
                 "relay_id" => cfg.relay_id = v.trim().to_string(),
-                "relay_url" => cfg.relay_url = v.trim().to_string(),
+                "relay_url" => cfg.relay_url = normalize_relay_url(v),
                 // device=<id hex>|<key hex>|<name>. Lines from v1 (no key) are dropped:
                 // those phones simply pair again.
                 "device" => {
@@ -114,11 +127,16 @@ impl Config {
             Ok(text) => Config::parse(&text),
             Err(_) => Config { first_run: true, ..Config::empty() },
         };
+        let mut dirty = false;
         if cfg.relay_id.is_empty() {
             cfg.relay_id = new_qr_code();
+            dirty = true;
         }
         if cfg.pin.is_empty() {
             cfg.pin = new_pin();
+            dirty = true;
+        }
+        if dirty {
             cfg.save();
         }
         cfg
@@ -215,5 +233,14 @@ mod tests {
         let none = Config::load_signin(&root.join("missing"));
         assert!(none.devices.is_empty() && !none.power_allowed);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relay_url_normalization() {
+        assert_eq!(super::normalize_relay_url("https://relay.example.workers.dev/"), "wss://relay.example.workers.dev");
+        assert_eq!(super::normalize_relay_url("http://localhost:8787///"), "ws://localhost:8787");
+        assert_eq!(super::normalize_relay_url("  wss://relay.example.com/  "), "wss://relay.example.com");
+        let c = Config::parse("pin=1234\nrelay_url=HTTPS://my-worker.workers.dev/\n");
+        assert_eq!(c.relay_url, "wss://my-worker.workers.dev");
     }
 }

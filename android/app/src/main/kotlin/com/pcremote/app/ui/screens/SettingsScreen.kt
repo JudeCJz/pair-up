@@ -22,11 +22,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +39,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
@@ -53,19 +57,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pcremote.app.BuildConfig
 import com.pcremote.app.data.SavedPc
 import com.pcremote.app.data.Settings
+import com.pcremote.app.net.LinkState
+import com.pcremote.app.net.WsClient
+import com.pcremote.app.start
 import com.pcremote.app.ui.AppThemes
 import com.pcremote.app.ui.BackTo
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Ui
+import com.pcremote.app.ui.ReorderableColumn
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.neuPressed
 import com.pcremote.app.ui.neuRaised
@@ -161,40 +172,29 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
           Icon(if (editMoreOrder) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Jn.Muted)
         }
         if (editMoreOrder) {
-          moreOrder.forEachIndexed { idx, key ->
-            RowDivider()
-            Row(
-              Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Text(
-                com.pcremote.app.data.Prefs.MORE_ITEM_LABELS[key] ?: key,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Jn.White,
-                modifier = Modifier.weight(1f),
-              )
-              IconButton(
-                enabled = idx > 0,
-                onClick = {
-                  val next = moreOrder.toMutableList()
-                  val item = next.removeAt(idx)
-                  next.add(idx - 1, item)
-                  app.prefs.setMoreOrder(next)
-                },
+          RowDivider()
+          ReorderableColumn(
+            items = moreOrder,
+            onMove = { from, to ->
+              val next = moreOrder.toMutableList()
+              next.add(to, next.removeAt(from))
+              app.prefs.setMoreOrder(next)
+            },
+          ) { idx, key, isDragging ->
+            Column(Modifier.fillMaxWidth().background(if (isDragging) Jn.Card else Color.Transparent)) {
+              Row(
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
               ) {
-                Icon(Icons.Filled.ExpandLess, "Move up", tint = if (idx > 0) Jn.White else Jn.Muted)
+                Text(
+                  com.pcremote.app.data.Prefs.MORE_ITEM_LABELS[key] ?: key,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = Jn.White,
+                  modifier = Modifier.weight(1f),
+                )
+                Icon(Icons.Rounded.DragHandle, "Drag to reorder", tint = if (isDragging) Jn.White else Jn.Muted)
               }
-              IconButton(
-                enabled = idx < moreOrder.lastIndex,
-                onClick = {
-                  val next = moreOrder.toMutableList()
-                  val item = next.removeAt(idx)
-                  next.add(idx + 1, item)
-                  app.prefs.setMoreOrder(next)
-                },
-              ) {
-                Icon(Icons.Filled.ExpandMore, "Move down", tint = if (idx < moreOrder.lastIndex) Jn.White else Jn.Muted)
-              }
+              if (idx < moreOrder.lastIndex) RowDivider()
             }
           }
           RowDivider()
@@ -218,6 +218,78 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
           Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = onChangePc) { Text("Switch") }
             TextButton(onClick = { confirmForget = true }) { Text("Forget", color = Jn.Red) }
+          }
+        }
+      }
+
+      val connState by app.conn.state.collectAsState()
+      val viaInternet = connState is LinkState.Online && app.conn.viaInternet
+      val relayConfigured = pc.relayId.isNotEmpty() && pc.relayUrl.isNotEmpty()
+      val relayStatus = when {
+        viaInternet -> "Connected via Internet"
+        relayConfigured -> "Relay ready (on LAN)"
+        else -> "Not configured — pair on LAN or enter Relay URL"
+      }
+      var relayUrlInput by remember(pc.relayUrl) { mutableStateOf(pc.relayUrl) }
+      val normalizedRelayUrl = WsClient.normalizeUrl(relayUrlInput)
+      val canSaveRelay = normalizedRelayUrl.isNotEmpty() && normalizedRelayUrl != pc.relayUrl
+      fun saveRelayUrl() {
+        if (!canSaveRelay) return
+        val updated = pc.copy(relayUrl = normalizedRelayUrl)
+        app.prefs.savePc(updated)
+        relayUrlInput = normalizedRelayUrl
+        if (connState is LinkState.Lost || connState is LinkState.Connecting || app.conn.viaInternet) {
+          app.conn.start(updated)
+        }
+      }
+
+      Category("Internet relay") {
+        Column(
+          Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Text("Status", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+          Text(
+            relayStatus,
+            style = MaterialTheme.typography.bodyMedium,
+            color = when {
+              viaInternet -> Color(0xFF22C55E)
+              relayConfigured -> Jn.White
+              else -> Jn.Muted
+            },
+          )
+        }
+        RowDivider()
+        Column(
+          Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          Text("Relay ID", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+          Text(
+            pc.relayId.ifEmpty { "Not paired" },
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (pc.relayId.isNotEmpty()) Jn.White else Jn.Muted,
+          )
+        }
+        RowDivider()
+        Column(
+          Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          OutlinedTextField(
+            value = relayUrlInput,
+            onValueChange = { relayUrlInput = it },
+            label = { Text("Relay URL") },
+            placeholder = { Text("wss://relay.example.com") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { saveRelayUrl() }),
+            modifier = Modifier.fillMaxWidth(),
+          )
+          Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Button(onClick = ::saveRelayUrl, enabled = canSaveRelay) {
+              Text("Save")
+            }
           }
         }
       }

@@ -33,8 +33,10 @@ class SavedPc(
 ) {
   fun copy(host: String = this.host, relayId: String = this.relayId, relayUrl: String = this.relayUrl) =
     SavedPc(host, name, token, key, relayId, relayUrl)
-  override fun equals(other: Any?) = other is SavedPc && other.host == host && other.token == token && other.name == name
-  override fun hashCode() = host.hashCode() * 31 + token.hashCode()
+  override fun equals(other: Any?) = other is SavedPc &&
+    other.host == host && other.token == token && other.name == name &&
+    other.relayId == relayId && other.relayUrl == relayUrl
+  override fun hashCode() = ((host.hashCode() * 31 + token.hashCode()) * 31 + relayId.hashCode()) * 31 + relayUrl.hashCode()
 }
 
 /** Small key-value settings in SharedPreferences, exposed as flows the UI observes. */
@@ -97,13 +99,21 @@ class Prefs(context: Context) {
     val old = _pc.value
     if (pc == null || old == null || pc.token != old.token) savePcMac(null)
     // /v1.4 A
-    _pc.value = pc
+    val merged = if (pc != null && old != null && (pc.token == old.token || pc.name.equals(old.name, ignoreCase = true))) {
+      pc.copy(
+        relayId = pc.relayId.ifEmpty { old.relayId },
+        relayUrl = pc.relayUrl.ifEmpty { old.relayUrl },
+      )
+    } else {
+      pc
+    }
+    _pc.value = merged
     sp.edit().apply {
-      if (pc == null) remove("pcHost").remove("pcName").remove("pcToken").remove("pcKey").remove("pcRelayId").remove("pcRelayUrl")
-      else putString("pcHost", pc.host).putString("pcName", pc.name).putLong("pcToken", pc.token)
-        .putString("pcKey", pc.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) })
-        .putString("pcRelayId", pc.relayId)
-        .putString("pcRelayUrl", pc.relayUrl)
+      if (merged == null) remove("pcHost").remove("pcName").remove("pcToken").remove("pcKey").remove("pcRelayId").remove("pcRelayUrl")
+      else putString("pcHost", merged.host).putString("pcName", merged.name).putLong("pcToken", merged.token)
+        .putString("pcKey", merged.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) })
+        .putString("pcRelayId", merged.relayId)
+        .putString("pcRelayUrl", merged.relayUrl)
     }.apply()
   }
 
@@ -172,11 +182,13 @@ class Prefs(context: Context) {
       "screenshot",
       "gamepad",
       "slides",
+      "media",
       "phone_storage",
       "speaker",
       "clipboard",
       "macros",
       "tasks",
+      "second_display",
       "projector",
     )
 
@@ -184,11 +196,13 @@ class Prefs(context: Context) {
       "screenshot" to "Take screenshot",
       "gamepad" to "Gamepad",
       "slides" to "Slides",
+      "media" to "Media controls",
       "phone_storage" to "Phone storage",
       "speaker" to "Phone as speaker",
       "clipboard" to "Clipboard",
       "macros" to "Macros",
       "tasks" to "Task manager",
+      "second_display" to "Second display",
       "projector" to "Show on PC",
     )
 

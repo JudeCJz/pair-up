@@ -21,7 +21,7 @@ use crate::stream::Secure;
 use std::io::Write;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Result as WinResult};
 use windows::Win32::Foundation::{HMODULE, RECT};
@@ -41,11 +41,12 @@ pub fn serve(mut s: Secure) -> std::io::Result<()> {
     let req = s.recv()?;
     let half = req.first() == Some(&1);
     let fps = req.get(1).copied().unwrap_or(30).clamp(10, 60) as u32;
+    let display_idx = req.get(2).copied().unwrap_or(0);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
     }
-    let result = run(&mut s, half, fps);
+    let result = run(&mut s, half, fps, display_idx);
     unsafe {
         let _ = MFShutdown();
     }
@@ -62,10 +63,33 @@ fn send_msg(s: &mut Secure, ty: u8, payload: &[&[u8]]) -> std::io::Result<()> {
     s.send(&buf)
 }
 
-fn run(s: &mut Secure, half: bool, fps: u32) -> std::io::Result<()> {
+struct SlotState {
+    frame: Option<Vec<u8>>,
+    recycle: Option<Vec<u8>>,
+    cursor: (u16, u16),
+    cursor_dirty: bool,
+    done: bool,
+}
+
+struct SharedSlot {
+    state: Mutex<SlotState>,
+    cv: Condvar,
+}
+
+fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8) -> std::io::Result<()> {
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
     let want_key = Arc::new(AtomicBool::new(true));
     let closed = Arc::new(AtomicBool::new(false));
+    let shared = Arc::new(SharedSlot {
+        state: Mutex::new(SlotState {
+            frame: None,
+            recycle: None,
+            cursor: (u16::MAX, u16::MAX),
+            cursor_dirty: false,
+            done: false,
+        }),
+        cv: Condvar::new(),
+    });
     // Wakes the reader (blocked in recv on its clone) however this function ends.
     let _wake = Shutdown(s.try_clone()?);
     {
@@ -75,17 +99,20 @@ fn run(s: &mut Secure, half: bool, fps: u32) -> std::io::Result<()> {
         let mut r = s.try_clone()?;
         let flag = want_key.clone();
         let gone = closed.clone();
+        let shared_r = shared.clone();
         std::thread::spawn(move || {
             while let Ok(f) = r.recv() {
                 if f.first() == Some(&1) {
                     flag.store(true, Ordering::Relaxed);
+                    shared_r.cv.notify_one();
                 }
             }
             gone.store(true, Ordering::Relaxed);
+            shared_r.cv.notify_all();
         });
     }
 
-    let mut cap = Capture::new_waiting(half, Duration::from_secs(2), &closed).map_err(err)?;
+    let mut cap = Capture::new_waiting(half, display_idx, Duration::from_secs(2), &closed).map_err(err)?;
     if closed.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -95,39 +122,129 @@ fn run(s: &mut Secure, half: bool, fps: u32) -> std::io::Result<()> {
     let mut enc = Encoder::new(w, h, fps, bitrate).map_err(err)?;
     send_msg(s, MSG_CONFIG, &[&(w as u16).to_le_bytes(), &(h as u16).to_le_bytes()])?;
 
-    let frame_time = Duration::from_millis(1000 / fps as u64);
-    let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
-    let mut have_image = false;
-    let mut last_sent = Instant::now() - Duration::from_secs(10);
-    let mut ts: i64 = 0;
-    let mut last_cursor = (u16::MAX, u16::MAX);
-    loop {
-        if closed.load(Ordering::Relaxed) {
-            return Ok(()); // the phone is gone: free the duplication for its next stream
-        }
-        // Never faster than the requested fps: changes in between are merged by Windows into
-        // the next frame, and pointer updates are sent at the same pace.
-        if let Some(rest) = frame_time.checked_sub(last_sent.elapsed()) {
-            std::thread::sleep(rest);
-        }
-        let got = cap.next(&mut nv12, 100).map_err(err)?;
-        let cursor = cap.cursor();
-        let key = want_key.swap(false, Ordering::Relaxed);
-        // Re-encode the last image when a keyframe is requested even if nothing changed.
-        if got || (key && have_image) {
-            have_image = true;
-            ts += 10_000_000 / fps as i64;
-            for (data, is_key) in enc.encode(&nv12, ts, key).map_err(err)? {
-                send_msg(s, MSG_FRAME, &[&[is_key as u8], &cursor.0.to_le_bytes(), &cursor.1.to_le_bytes(), &data])?;
-            }
-            last_sent = Instant::now();
-            last_cursor = cursor;
-        } else if cursor != last_cursor {
-            send_msg(s, MSG_CURSOR, &[&cursor.0.to_le_bytes(), &cursor.1.to_le_bytes()])?;
-            last_cursor = cursor;
-            last_sent = Instant::now();
-        }
+    let frame_time = Duration::from_nanos(1_000_000_000 / fps as u64);
+    let nv12_len = (w * h * 3 / 2) as usize;
+    {
+        let mut st = shared.state.lock().unwrap();
+        st.recycle = Some(vec![0u8; nv12_len]);
     }
+
+    // Decouple DXGI capture + BGRA->NV12 from MFT encoding + network send via a 1-slot
+    // latest-frame-wins channel so encoder/network backpressure never stalls capture or cursor.
+    let cap_closed = closed.clone();
+    let cap_shared = shared.clone();
+    let cap_handle = std::thread::spawn(move || -> std::io::Result<()> {
+        let mut next_deadline = Instant::now();
+        let mut prod_buf = vec![0u8; nv12_len];
+        let mut last_cursor = (u16::MAX, u16::MAX);
+        let res: std::io::Result<()> = (|| {
+            loop {
+                if cap_closed.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let now = Instant::now();
+                if let Some(rest) = next_deadline.checked_duration_since(now) {
+                    std::thread::sleep(rest);
+                }
+                let after_sleep = Instant::now();
+                if after_sleep > next_deadline + frame_time * 2 {
+                    next_deadline = after_sleep + frame_time;
+                } else {
+                    next_deadline += frame_time;
+                }
+                if cap_closed.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let got = cap.next(&mut prod_buf, 100).map_err(err)?;
+                let cursor = cap.cursor();
+                if got {
+                    let mut st = cap_shared.state.lock().unwrap();
+                    st.cursor = cursor;
+                    st.cursor_dirty = false;
+                    let prev = st.frame.replace(prod_buf);
+                    prod_buf = prev
+                        .or_else(|| st.recycle.take())
+                        .unwrap_or_else(|| vec![0u8; nv12_len]);
+                    cap_shared.cv.notify_one();
+                    last_cursor = cursor;
+                } else if cursor != last_cursor {
+                    let mut st = cap_shared.state.lock().unwrap();
+                    st.cursor = cursor;
+                    st.cursor_dirty = true;
+                    cap_shared.cv.notify_one();
+                    last_cursor = cursor;
+                }
+            }
+        })();
+        {
+            let mut st = cap_shared.state.lock().unwrap();
+            st.done = true;
+            cap_shared.cv.notify_all();
+        }
+        res
+    });
+
+    let mut have_image = false;
+    let mut last_nv12: Option<Vec<u8>> = None;
+    let mut ts: i64 = 0;
+    let mut last_sent_cursor = (u16::MAX, u16::MAX);
+    let send_res: std::io::Result<()> = (|| {
+        loop {
+            let (new_frame, cursor, cursor_dirty) = {
+                let mut st = shared.state.lock().unwrap();
+                loop {
+                    if closed.load(Ordering::Relaxed) {
+                        return Ok(()); // the phone is gone: free the duplication for its next stream
+                    }
+                    let key_pending = want_key.load(Ordering::Relaxed) && have_image;
+                    if st.frame.is_some() || st.cursor_dirty || key_pending {
+                        break;
+                    }
+                    if st.done {
+                        return Ok(());
+                    }
+                    st = shared.cv.wait(st).unwrap();
+                }
+                let f = st.frame.take();
+                let c = st.cursor;
+                let cd = st.cursor_dirty;
+                st.cursor_dirty = false;
+                (f, c, cd)
+            };
+
+            let key = want_key.swap(false, Ordering::Relaxed);
+            if let Some(buf) = new_frame {
+                have_image = true;
+                ts += 10_000_000 / fps as i64;
+                for (data, is_key) in enc.encode(&buf, ts, key).map_err(err)? {
+                    send_msg(s, MSG_FRAME, &[&[is_key as u8], &cursor.0.to_le_bytes(), &cursor.1.to_le_bytes(), &data])?;
+                }
+                last_sent_cursor = cursor;
+                if let Some(old) = last_nv12.replace(buf) {
+                    let mut st = shared.state.lock().unwrap();
+                    if st.recycle.is_none() {
+                        st.recycle = Some(old);
+                    }
+                }
+            } else if key && have_image {
+                if let Some(buf) = last_nv12.as_ref() {
+                    ts += 10_000_000 / fps as i64;
+                    for (data, is_key) in enc.encode(buf, ts, true).map_err(err)? {
+                        send_msg(s, MSG_FRAME, &[&[is_key as u8], &cursor.0.to_le_bytes(), &cursor.1.to_le_bytes(), &data])?;
+                    }
+                    last_sent_cursor = cursor;
+                }
+            } else if cursor_dirty && cursor != last_sent_cursor {
+                send_msg(s, MSG_CURSOR, &[&cursor.0.to_le_bytes(), &cursor.1.to_le_bytes()])?;
+                last_sent_cursor = cursor;
+            }
+        }
+    })();
+
+    closed.store(true, Ordering::Relaxed);
+    shared.cv.notify_all();
+    let cap_res = cap_handle.join().unwrap_or(Ok(()));
+    send_res.and(cap_res)
 }
 
 /// Shuts the connection down when dropped (wakes a reader thread blocked in `recv`).
@@ -169,41 +286,110 @@ fn dup_busy(e: &windows::core::Error) -> bool {
         || c == DXGI_ERROR_SESSION_DISCONNECTED
 }
 
-/// Finds the adapter/output that shows the primary monitor (the one at 0,0).
-fn primary_output() -> WinResult<(IDXGIAdapter1, IDXGIOutput1, RECT)> {
+/// Metadata for an attached DXGI display output.
+pub struct DisplayInfo {
+    pub index: u8,
+    pub name: String,
+    pub width: i32,
+    pub height: i32,
+    pub left: i32,
+    pub top: i32,
+    pub primary: bool,
+}
+
+/// Enumerates all attached DXGI outputs, placing the primary monitor (0,0) first.
+fn enumerate_attached_outputs() -> WinResult<Vec<(IDXGIAdapter1, IDXGIOutput1, DXGI_OUTPUT_DESC)>> {
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-        let mut fallback = None;
+        let mut primary = Vec::new();
+        let mut others = Vec::new();
         let mut i = 0;
         while let Ok(adapter) = factory.EnumAdapters1(i) {
             let mut j = 0;
             while let Ok(out) = adapter.EnumOutputs(j) {
                 let desc = out.GetDesc()?;
-                let r = desc.DesktopCoordinates;
                 if desc.AttachedToDesktop.as_bool() {
                     let o1: IDXGIOutput1 = out.cast()?;
-                    if r.left == 0 && r.top == 0 {
-                        return Ok((adapter, o1, r));
-                    }
-                    if fallback.is_none() {
-                        fallback = Some((adapter.clone(), o1, r));
+                    let r = desc.DesktopCoordinates;
+                    if r.left == 0 && r.top == 0 && primary.is_empty() {
+                        primary.push((adapter.clone(), o1, desc));
+                    } else {
+                        others.push((adapter.clone(), o1, desc));
                     }
                 }
                 j += 1;
             }
             i += 1;
         }
-        fallback.ok_or_else(|| windows::core::Error::new(windows::core::HRESULT(-1), "no monitor found"))
+        primary.extend(others);
+        if primary.is_empty() {
+            return Err(windows::core::Error::new(windows::core::HRESULT(-1), "no monitor found"));
+        }
+        Ok(primary)
     }
+}
+
+/// Returns all attached displays in the same index order accepted by `serve`.
+pub fn list_displays() -> Vec<DisplayInfo> {
+    let Ok(outputs) = enumerate_attached_outputs() else {
+        return Vec::new();
+    };
+    outputs
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (_adapter, _out, desc))| {
+            let r = desc.DesktopCoordinates;
+            let len = desc.DeviceName.iter().position(|&c| c == 0).unwrap_or(desc.DeviceName.len());
+            let name = String::from_utf16_lossy(&desc.DeviceName[..len]);
+            DisplayInfo {
+                index: idx as u8,
+                name,
+                width: r.right - r.left,
+                height: r.bottom - r.top,
+                left: r.left,
+                top: r.top,
+                primary: r.left == 0 && r.top == 0,
+            }
+        })
+        .collect()
+}
+
+/// Serializes `list_displays()` as a JSON array.
+pub fn list_displays_json() -> String {
+    let displays = list_displays();
+    let items: Vec<String> = displays
+        .iter()
+        .map(|d| {
+            format!(
+                r#"{{"index":{},"name":{},"width":{},"height":{},"left":{},"top":{},"primary":{}}}"#,
+                d.index,
+                crate::server::json_str(&d.name),
+                d.width,
+                d.height,
+                d.left,
+                d.top,
+                d.primary,
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// Selects the adapter/output for `display_idx` (`0` = primary, falling back to primary if out of range).
+fn select_output(display_idx: u8) -> WinResult<(IDXGIAdapter1, IDXGIOutput1, RECT)> {
+    let mut outputs = enumerate_attached_outputs()?;
+    let idx = if (display_idx as usize) < outputs.len() { display_idx as usize } else { 0 };
+    let (adapter, o1, desc) = outputs.swap_remove(idx);
+    Ok((adapter, o1, desc.DesktopCoordinates))
 }
 
 impl Capture {
     /// Like `new`, but if the duplication is still held by a session that is ending (only one per
     /// monitor per process), keeps trying for up to `wait` (or until `cancel` is raised).
-    fn new_waiting(half: bool, wait: Duration, cancel: &AtomicBool) -> WinResult<Capture> {
+    fn new_waiting(half: bool, display_idx: u8, wait: Duration, cancel: &AtomicBool) -> WinResult<Capture> {
         let start = Instant::now();
         loop {
-            match Capture::new(half) {
+            match Capture::new(half, display_idx) {
                 Ok(c) => return Ok(c),
                 Err(e) if start.elapsed() < wait && !cancel.load(Ordering::Relaxed) && dup_busy(&e) => {
                     std::thread::sleep(Duration::from_millis(40));
@@ -213,9 +399,9 @@ impl Capture {
         }
     }
 
-    fn new(half: bool) -> WinResult<Capture> {
+    fn new(half: bool, display_idx: u8) -> WinResult<Capture> {
         unsafe {
-            let (adapter, output, _rect) = primary_output()?;
+            let (adapter, output, _rect) = select_output(display_idx)?;
             let mut device = None;
             let mut ctx = None;
             D3D11CreateDevice(
@@ -358,7 +544,7 @@ impl Capture {
 pub fn screenshot_png() -> std::io::Result<Vec<u8>> {
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
     // Right after the screen view closes its session may still hold the duplication briefly.
-    let mut cap = Capture::new_waiting(false, Duration::from_secs(2), &AtomicBool::new(false)).map_err(err)?;
+    let mut cap = Capture::new_waiting(false, 0, Duration::from_secs(2), &AtomicBool::new(false)).map_err(err)?;
     let (w, h) = (cap.out_w as usize, cap.out_h as usize);
     // A fresh duplication hands over the current desktop with its first frame.
     let mut rgb = None;
@@ -424,25 +610,39 @@ impl Capture {
 /// BT.601 limited-range conversion (what H.264 decoders expect by default).
 fn bgra_to_nv12(src: &[u8], pitch: usize, w: usize, h: usize, out: &mut [u8]) {
     let (y_plane, uv_plane) = out.split_at_mut(w * h);
-    for y in 0..h {
-        let row = &src[y * pitch..y * pitch + w * 4];
-        let dst = &mut y_plane[y * w..y * w + w];
-        for x in 0..w {
-            let (b, g, r) = (row[x * 4] as i32, row[x * 4 + 1] as i32, row[x * 4 + 2] as i32);
-            dst[x] = (((66 * r + 129 * g + 25 * b + 128) >> 8) + 16) as u8;
-        }
-    }
-    for y in (0..h).step_by(2) {
-        let r0 = &src[y * pitch..];
-        let r1 = &src[(y + 1).min(h - 1) * pitch..];
-        let dst = &mut uv_plane[(y / 2) * w..(y / 2) * w + w];
-        for x in (0..w).step_by(2) {
-            let i = x * 4;
-            let b = (r0[i] as i32 + r0[i + 4] as i32 + r1[i] as i32 + r1[i + 4] as i32) >> 2;
-            let g = (r0[i + 1] as i32 + r0[i + 5] as i32 + r1[i + 1] as i32 + r1[i + 5] as i32) >> 2;
-            let r = (r0[i + 2] as i32 + r0[i + 6] as i32 + r1[i + 2] as i32 + r1[i + 6] as i32) >> 2;
-            dst[x] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
-            dst[x + 1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
+    let row_bytes = w * 4;
+    let pairs = h / 2;
+    for py in 0..pairs {
+        let y0_idx = py * 2;
+        let r0 = &src[y0_idx * pitch..y0_idx * pitch + row_bytes];
+        let r1 = &src[(y0_idx + 1) * pitch..(y0_idx + 1) * pitch + row_bytes];
+        let (y_top_rem, y_bot_rem) = y_plane.split_at_mut((y0_idx + 1) * w);
+        let y0_dst = &mut y_top_rem[y0_idx * w..y0_idx * w + w];
+        let y1_dst = &mut y_bot_rem[..w];
+        let uv_dst = &mut uv_plane[py * w..py * w + w];
+
+        for ((((p0, p1), yd0), yd1), uvd) in r0
+            .chunks_exact(8)
+            .zip(r1.chunks_exact(8))
+            .zip(y0_dst.chunks_exact_mut(2))
+            .zip(y1_dst.chunks_exact_mut(2))
+            .zip(uv_dst.chunks_exact_mut(2))
+        {
+            let (b00, g00, r00) = (p0[0] as i32, p0[1] as i32, p0[2] as i32);
+            let (b01, g01, r01) = (p0[4] as i32, p0[5] as i32, p0[6] as i32);
+            let (b10, g10, r10) = (p1[0] as i32, p1[1] as i32, p1[2] as i32);
+            let (b11, g11, r11) = (p1[4] as i32, p1[5] as i32, p1[6] as i32);
+
+            yd0[0] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16) as u8;
+            yd0[1] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16) as u8;
+            yd1[0] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16) as u8;
+            yd1[1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16) as u8;
+
+            let b = (b00 + b01 + b10 + b11) >> 2;
+            let g = (g00 + g01 + g10 + g11) >> 2;
+            let r = (r00 + r01 + r10 + r11) >> 2;
+            uvd[0] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128) as u8;
+            uvd[1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128) as u8;
         }
     }
 }
@@ -659,7 +859,7 @@ pub fn record_test(path: &str, frames: usize, half: bool) -> std::io::Result<(u3
         let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
     }
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
-    let mut cap = Capture::new(half).map_err(err)?;
+    let mut cap = Capture::new(half, 0).map_err(err)?;
     let (w, h) = (cap.out_w, cap.out_h);
     let mut enc = Encoder::new(w, h, 30, 6_000_000).map_err(err)?;
     let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
@@ -704,24 +904,24 @@ mod tests {
         let _one = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::atomic::AtomicBool;
         use std::time::{Duration, Instant};
-        let first = super::Capture::new(false).unwrap();
+        let first = super::Capture::new(false, 0).unwrap();
         // While the first is alive a plain second duplication fails (one per monitor per process).
-        assert!(super::Capture::new(true).is_err());
+        assert!(super::Capture::new(true, 0).is_err());
         let holder = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(first);
         });
         let t = Instant::now();
-        let second = super::Capture::new_waiting(true, Duration::from_secs(2), &AtomicBool::new(false));
+        let second = super::Capture::new_waiting(true, 0, Duration::from_secs(2), &AtomicBool::new(false));
         holder.join().unwrap();
         println!("second session after {:?}", t.elapsed());
         assert!(second.is_ok());
         assert!(t.elapsed() < Duration::from_millis(1500));
         drop(second);
         // Cancelled (phone already gone): gives up at once.
-        let busy = super::Capture::new(false).unwrap();
+        let busy = super::Capture::new(false, 0).unwrap();
         let t = Instant::now();
-        assert!(super::Capture::new_waiting(false, Duration::from_secs(2), &AtomicBool::new(true)).is_err());
+        assert!(super::Capture::new_waiting(false, 0, Duration::from_secs(2), &AtomicBool::new(true)).is_err());
         assert!(t.elapsed() < Duration::from_millis(500));
         drop(busy);
     }

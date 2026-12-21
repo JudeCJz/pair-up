@@ -55,21 +55,38 @@ pub struct Secure {
 impl Secure {
     pub fn send(&mut self, data: &[u8]) -> std::io::Result<()> {
         let sealed = self.c.seal(&[1, self.kind], data);
-        let mut buf = Vec::with_capacity(4 + sealed.len());
-        buf.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
-        buf.extend_from_slice(&sealed);
-        self.s.write_all(&buf)
+        match &mut self.s {
+            StreamIo::Tcp(s) => {
+                let mut buf = Vec::with_capacity(4 + sealed.len());
+                buf.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
+                buf.extend_from_slice(&sealed);
+                s.write_all(&buf)
+            }
+            StreamIo::Relay(r) => r.send_frame(&sealed),
+        }
     }
 
     pub fn recv(&mut self) -> std::io::Result<Vec<u8>> {
-        let mut len = [0u8; 4];
-        self.s.read_exact(&mut len)?;
-        let len = u32::from_le_bytes(len) as usize;
-        if len > MAX_FRAME {
-            return Err(std::io::Error::other("frame too large"));
-        }
-        let mut buf = vec![0u8; len];
-        self.s.read_exact(&mut buf)?;
+        let buf = match &mut self.s {
+            StreamIo::Tcp(s) => {
+                let mut len = [0u8; 4];
+                s.read_exact(&mut len)?;
+                let len = u32::from_le_bytes(len) as usize;
+                if len > MAX_FRAME {
+                    return Err(std::io::Error::other("frame too large"));
+                }
+                let mut buf = vec![0u8; len];
+                s.read_exact(&mut buf)?;
+                buf
+            }
+            StreamIo::Relay(r) => {
+                let buf = r.recv_frame()?;
+                if buf.len() > MAX_FRAME {
+                    return Err(std::io::Error::other("frame too large"));
+                }
+                buf
+            }
+        };
         self.c.open(&[0, self.kind], &buf).ok_or_else(|| std::io::Error::other("bad frame"))
     }
 
@@ -241,8 +258,90 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
             sec.send(&[0])
         }
         proto::STREAM_CLIP_HISTORY => sec.send(&crate::clip::history_encoded()),
+        proto::STREAM_DISPLAYS => sec.send(crate::screen::list_displays_json().as_bytes()),
+        proto::STREAM_OPEN_URL => {
+            if !shared.lock().unwrap().cfg.files_allowed {
+                return send_ok_or_err(&mut sec, Err("Disabled on PC".into()));
+            }
+            let url = String::from_utf8_lossy(&sec.recv()?).to_string();
+            send_ok_or_err(&mut sec, crate::files::open_url(&url))
+        }
+        proto::STREAM_RUN_CMD => {
+            if !shared.lock().unwrap().cfg.files_allowed {
+                return send_ok_or_err(&mut sec, Err("Disabled on PC".into()));
+            }
+            let cmd = String::from_utf8_lossy(&sec.recv()?).to_string();
+            send_ok_or_err(&mut sec, crate::files::run_cmd(&cmd))
+        }
+        proto::STREAM_LIST_APPS => {
+            if !shared.lock().unwrap().cfg.files_allowed {
+                return sec.send(b"[]");
+            }
+            sec.send(crate::files::list_apps().as_bytes())
+        }
+        proto::STREAM_LAUNCH_APP => {
+            if !shared.lock().unwrap().cfg.files_allowed {
+                return send_ok_or_err(&mut sec, Err("Disabled on PC".into()));
+            }
+            let payload = String::from_utf8_lossy(&sec.recv()?).to_string();
+            let path = json_str_field(&payload, "path").unwrap_or_default();
+            let args = json_str_field(&payload, "args").unwrap_or_default();
+            send_ok_or_err(&mut sec, crate::files::launch_app(&path, &args))
+        }
+        proto::STREAM_DISPLAY_MODE => {
+            let mode = String::from_utf8_lossy(&sec.recv()?).to_string();
+            send_ok_or_err(&mut sec, crate::files::set_display_mode(&mode))
+        }
         _ => Ok(()),
     }
+}
+
+fn send_ok_or_err(sec: &mut Secure, res: Result<(), String>) -> std::io::Result<()> {
+    match res {
+        Ok(()) => sec.send(&[0]),
+        Err(e) => {
+            let mut out = Vec::with_capacity(1 + e.len());
+            out.push(1);
+            out.extend_from_slice(e.as_bytes());
+            sec.send(&out)
+        }
+    }
+}
+
+/// Extracts a string field value from a flat JSON object (e.g. `{"path":"...","args":"..."}`).
+fn json_str_field(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let mut rest = json;
+    while let Some(pos) = rest.find(&needle) {
+        rest = &rest[pos + needle.len()..];
+        let after_ws = rest.trim_start();
+        let Some(after_colon) = after_ws.strip_prefix(':') else {
+            continue;
+        };
+        let after_ws2 = after_colon.trim_start();
+        let Some(s) = after_ws2.strip_prefix('"') else {
+            return None;
+        };
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => return Some(out),
+                '\\' => match chars.next()? {
+                    '"' => out.push('"'),
+                    '\\' => out.push('\\'),
+                    '/' => out.push('/'),
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    other => out.push(other),
+                },
+                other => out.push(other),
+            }
+        }
+        return None;
+    }
+    None
 }
 
 /// Error text for the PHOTO reply. Never exactly 7 bytes: [0x01] + 7 bytes would look like a
@@ -260,10 +359,34 @@ fn photo_error_text(msg: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn photo_error_never_looks_like_a_size() {
         assert_eq!(super::photo_error_text("Blocked").len(), 8);
         assert_eq!(super::photo_error_text(""), "The PC couldn't take a photo.");
         assert_eq!(super::photo_error_text("No camera found on the PC."), "No camera found on the PC.");
+    }
+
+    #[test]
+    fn relay_secure_framing_has_no_length_prefix() {
+        let key = [0x42u8; 32];
+        let c = Cipher::new(&key);
+        let kind = proto::STREAM_LIST;
+        let (rs, in_tx, out_rx) = crate::relay::tests::test_stream_pair(1, 9);
+        let mut sec = Secure { s: StreamIo::Relay(rs), c: c.clone(), kind };
+
+        // Outgoing: [slot(2) | 0x01 | chanId(4) | raw_sealed_frame] with NO 4-byte length prefix
+        sec.send(b"hello-world").unwrap();
+        let wire = out_rx.try_recv().unwrap();
+        assert_eq!(&wire[0..3], &[1, 0, 0x01]);
+        assert_eq!(&wire[3..7], &9u32.to_le_bytes());
+        let raw_sealed = &wire[7..];
+        assert_eq!(c.open(&[1, kind], raw_sealed).as_deref(), Some(b"hello-world".as_slice()));
+
+        // Incoming: raw sealed frame with NO 4-byte length prefix
+        let incoming = c.seal(&[0, kind], b"C:\\Users");
+        in_tx.send(incoming).unwrap();
+        assert_eq!(sec.recv().unwrap(), b"C:\\Users");
     }
 }

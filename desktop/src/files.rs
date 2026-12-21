@@ -399,6 +399,29 @@ pub fn open_in_explorer(path: &str) -> bool {
     }
 }
 
+/// Invokes Windows ShellExecuteW with the "open" verb.
+fn shell_open(target: &str, args: Option<&str>, dir: Option<&str>) -> bool {
+    let wide_target: Vec<u16> = target.encode_utf16().chain(Some(0)).collect();
+    let wide_args: Option<Vec<u16>> = args
+        .filter(|a| !a.is_empty())
+        .map(|a| a.encode_utf16().chain(Some(0)).collect());
+    let wide_dir: Option<Vec<u16>> = dir
+        .filter(|d| !d.is_empty())
+        .map(|d| d.encode_utf16().chain(Some(0)).collect());
+    let open: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    unsafe {
+        let rc = windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            open.as_ptr(),
+            wide_target.as_ptr(),
+            wide_args.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            wide_dir.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        );
+        rc as isize > 32
+    }
+}
+
 /// Opens or runs [path] on the PC using Windows' default handler (ShellExecuteW).
 pub fn launch_on_pc(path: &str) -> bool {
     if path.is_empty() {
@@ -408,21 +431,133 @@ pub fn launch_on_pc(path: &str) -> bool {
     if !p.exists() {
         return false;
     }
-    let wide_path: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
     let dir_str = p.parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
-    let wide_dir: Vec<u16> = dir_str.encode_utf16().chain(Some(0)).collect();
-    let open: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
-    unsafe {
-        let rc = windows_sys::Win32::UI::Shell::ShellExecuteW(
-            std::ptr::null_mut(),
-            open.as_ptr(),
-            wide_path.as_ptr(),
-            std::ptr::null(),
-            if dir_str.is_empty() { std::ptr::null() } else { wide_dir.as_ptr() },
-            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        );
-        rc as isize > 32
+    shell_open(path, None, Some(&dir_str))
+}
+
+/// Opens an `http://` or `https://` URL in the PC's default browser.
+pub fn open_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://")) {
+        return Err("URL must start with http:// or https://".into());
     }
+    if shell_open(trimmed, None, None) {
+        Ok(())
+    } else {
+        Err("Failed to open URL".into())
+    }
+}
+
+/// Spawns a shell command on the PC via `cmd /C`.
+pub fn run_cmd(cmd: &str) -> Result<(), String> {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return Err("Command is empty".into());
+    }
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    std::process::Command::new("cmd")
+        .raw_arg(format!("/C {trimmed}"))
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn collect_lnk_apps(dir: &Path, depth: usize, seen: &mut std::collections::HashSet<String>, out: &mut Vec<(String, String)>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_lnk_apps(&p, depth + 1, seen, out);
+        } else if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+            let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else { continue };
+            let name = stem.trim().to_string();
+            if name.is_empty() {
+                continue;
+            }
+            if seen.insert(name.to_ascii_lowercase()) {
+                out.push((name, p.to_string_lossy().into_owned()));
+            }
+        }
+    }
+}
+
+/// Scans Start Menu Programs folders (depth <= 4) for `.lnk` shortcuts, returning up to 120
+/// sorted, deduplicated entries as JSON `[{"name":"...","path":"..."}]`.
+pub fn list_apps() -> String {
+    let mut apps = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for env_key in ["ProgramData", "APPDATA"] {
+        if let Ok(base) = std::env::var(env_key) {
+            let root = std::path::PathBuf::from(base)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            collect_lnk_apps(&root, 0, &mut seen, &mut apps);
+        }
+    }
+    apps.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    apps.truncate(120);
+    let items: Vec<String> = apps
+        .iter()
+        .map(|(name, path)| {
+            format!(
+                r#"{{"name":{},"path":{}}}"#,
+                crate::server::json_str(name),
+                crate::server::json_str(path),
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+/// Launches an application or shortcut with optional arguments via `ShellExecuteW`.
+pub fn launch_app(path: &str, args: &str) -> Result<(), String> {
+    let path = path.trim();
+    if path.is_empty() {
+        return Err("Path is empty".into());
+    }
+    let dir_str = Path::new(path)
+        .parent()
+        .map(|d| d.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let args_opt = if args.trim().is_empty() { None } else { Some(args) };
+    if shell_open(path, args_opt, Some(&dir_str)) {
+        Ok(())
+    } else {
+        Err("Failed to launch application".into())
+    }
+}
+
+/// Switches Windows display projection mode or opens display settings.
+pub fn set_display_mode(mode: &str) -> Result<(), String> {
+    let flag = match mode.trim() {
+        "clone" => "/clone",
+        "extend" => "/extend",
+        "internal" => "/internal",
+        "external" => "/external",
+        "settings" => {
+            return if shell_open("ms-settings:display", None, None) {
+                Ok(())
+            } else {
+                Err("Failed to open display settings".into())
+            };
+        }
+        other => return Err(format!("Unknown display mode: {other}")),
+    };
+    std::process::Command::new("DisplaySwitch.exe")
+        .arg(flag)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 /// Renames `old_path` to `new_name` in the same parent folder.

@@ -44,6 +44,7 @@ struct Session {
     key_seq: HashMap<u16, u32>,
     btn_seq: HashMap<u8, u32>,
     touch_seq: Option<u32>,
+    abs_seq: Option<u32>,
 }
 
 /// Records `seq` for `k` and returns true if it is newer than anything seen for that key.
@@ -71,6 +72,7 @@ impl Session {
             key_seq: HashMap::new(),
             btn_seq: HashMap::new(),
             touch_seq: None,
+            abs_seq: None,
         }
     }
 
@@ -131,6 +133,36 @@ fn signin_allowed(ty: u8) -> bool {
             | proto::COMBO
             | proto::SYSTEM
     )
+}
+
+pub(crate) fn json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn pair_reply_json(pc_name: &str, relay_info: Option<(&str, &str)>) -> String {
+    match relay_info {
+        Some((rid, rurl)) => format!(
+            r#"{{"name":{},"relayId":{},"relayUrl":{}}}"#,
+            json_str(pc_name),
+            json_str(rid),
+            json_str(rurl),
+        ),
+        None => format!(r#"{{"name":{}}}"#, json_str(pc_name)),
+    }
 }
 
 /// header(id) | seal(type, seq, payload): a sealed UDP reply.
@@ -452,6 +484,11 @@ impl Server {
             sh.cfg.devices.retain(|d| d.token != old_token);
             self.ciphers.remove(&old_token);
         }
+        let relay_info = if sh.cfg.relay_enabled && !sh.cfg.relay_url.is_empty() && !sh.cfg.relay_id.is_empty() {
+            Some((sh.cfg.relay_id.clone(), crate::config::normalize_relay_url(&sh.cfg.relay_url)))
+        } else {
+            None
+        };
         sh.cfg.devices.push(crate::config::Device { token, key, name: name.clone() });
         sh.cfg.save();
         sh.qr_paired = true;
@@ -462,7 +499,11 @@ impl Server {
         let mut out = header.clone();
         out.push(proto::PAIR_OK);
         let mut body = token.to_le_bytes().to_vec();
-        body.extend_from_slice(self.pc_name.as_bytes());
+        let reply_json = pair_reply_json(
+            &self.pc_name,
+            relay_info.as_ref().map(|(id, url)| (id.as_str(), url.as_str())),
+        );
+        body.extend_from_slice(reply_json.as_bytes());
         let sealed = cipher.seal(&out, &body);
         out.extend_from_slice(&sealed);
         self.send(&out, peer);
@@ -582,6 +623,12 @@ impl Server {
                 self.touch.apply(&pts);
             }
             proto::ABS_MOVE => {
+                let s = self.sessions.get_mut(&token).unwrap();
+                // Drop out-of-order UDP packets so the cursor never snaps backward.
+                if s.abs_seq.is_some_and(|last| (seq.wrapping_sub(last) as i32) <= 0) {
+                    return;
+                }
+                s.abs_seq = Some(seq);
                 if let (Some(x), Some(y)) = (r.u16(), r.u16()) {
                     input::move_to(x, y);
                 }

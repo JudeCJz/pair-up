@@ -12,8 +12,13 @@ use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tungstenite::Message;
+
+const PING_INTERVAL: Duration = Duration::from_secs(20);
+const DEAD_TIMEOUT: Duration = Duration::from_secs(45);
+
+type StreamMap = Arc<Mutex<HashMap<(u16, u32), Sender<Vec<u8>>>>>;
 
 pub struct RelayUdpPacket {
     pub slot: u16,
@@ -58,6 +63,7 @@ pub struct RelayStream {
     chan_id: u32,
     out: RelayHandle,
     in_rx: Arc<Mutex<Receiver<Vec<u8>>>>,
+    streams: StreamMap,
     buf: Vec<u8>,
     pos: usize,
     timeout: Arc<Mutex<Option<Duration>>>,
@@ -76,14 +82,13 @@ impl RelayStream {
     pub fn recv_frame(&mut self) -> io::Result<Vec<u8>> {
         let rx = self.in_rx.lock().unwrap();
         let to = *self.timeout.lock().unwrap();
-        let res = match to {
+        match to {
             Some(d) => rx.recv_timeout(d).map_err(|e| match e {
                 mpsc::RecvTimeoutError::Timeout => io::Error::new(io::ErrorKind::TimedOut, "timeout"),
                 mpsc::RecvTimeoutError::Disconnected => io::Error::new(io::ErrorKind::UnexpectedEof, "closed"),
             }),
             None => rx.recv().map_err(|_| io::Error::new(io::ErrorKind::UnexpectedEof, "closed")),
-        };
-        res
+        }
     }
 
     pub fn try_clone(&self) -> io::Result<RelayStream> {
@@ -92,6 +97,7 @@ impl RelayStream {
             chan_id: self.chan_id,
             out: self.out.clone(),
             in_rx: self.in_rx.clone(),
+            streams: self.streams.clone(),
             buf: Vec::new(),
             pos: 0,
             timeout: self.timeout.clone(),
@@ -105,6 +111,8 @@ impl RelayStream {
 
     pub fn shutdown(&self) {
         *self.closed.lock().unwrap() = true;
+        // Drop the Sender immediately so any thread blocked in recv_frame() wakes up.
+        self.streams.lock().unwrap().remove(&(self.slot, self.chan_id));
         self.out.close_stream(self.slot, self.chan_id);
     }
 }
@@ -143,6 +151,44 @@ pub fn start(shared: Arc<Mutex<Shared>>, udp_tx: Sender<RelayUdpPacket>) -> Rela
     handle
 }
 
+fn send_ws_msg(
+    ws: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    msg: Message,
+) -> Result<(), tungstenite::Error> {
+    match ws.write(msg) {
+        Ok(()) => {}
+        Err(tungstenite::Error::Io(ref e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+        Err(e) => return Err(e),
+    }
+    let start = Instant::now();
+    loop {
+        match ws.flush() {
+            Ok(()) => return Ok(()),
+            Err(tungstenite::Error::Io(ref e)) if e.kind() == io::ErrorKind::WouldBlock => {
+                if start.elapsed() >= Duration::from_secs(5) {
+                    return Err(tungstenite::Error::Io(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "ws flush timeout",
+                    )));
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn set_nonblocking(
+    ws: &mut tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>,
+    nonblocking: bool,
+) -> io::Result<()> {
+    match ws.get_mut() {
+        tungstenite::stream::MaybeTlsStream::Plain(s) => s.set_nonblocking(nonblocking),
+        tungstenite::stream::MaybeTlsStream::NativeTls(s) => s.get_mut().set_nonblocking(nonblocking),
+        _ => Ok(()),
+    }
+}
+
 fn run_loop(
     shared: Arc<Mutex<Shared>>,
     udp_tx: Sender<RelayUdpPacket>,
@@ -153,7 +199,11 @@ fn run_loop(
     loop {
         let (enabled, url, id) = {
             let sh = shared.lock().unwrap();
-            (sh.cfg.relay_enabled, sh.cfg.relay_url.clone(), sh.cfg.relay_id.clone())
+            (
+                sh.cfg.relay_enabled,
+                crate::config::normalize_relay_url(&sh.cfg.relay_url),
+                sh.cfg.relay_id.clone(),
+            )
         };
         if !enabled || url.is_empty() || id.is_empty() {
             while out_rx.try_recv().is_ok() {}
@@ -161,85 +211,178 @@ fn run_loop(
             backoff = 2;
             continue;
         }
-        let base = url.trim_end_matches('/');
-        let full = format!("{base}/room/{id}?role=pc");
+        let full = format!("{url}/room/{id}?role=pc");
         match tungstenite::connect(&full) {
             Ok((mut ws, _)) => {
                 backoff = 2;
-                let _ = match ws.get_mut() {
-                    tungstenite::stream::MaybeTlsStream::Plain(s) => s.set_read_timeout(Some(Duration::from_millis(20))),
-                    tungstenite::stream::MaybeTlsStream::NativeTls(s) => s.get_mut().set_read_timeout(Some(Duration::from_millis(20))),
-                    _ => Ok(()),
-                };
-                let mut streams: HashMap<(u16, u32), Sender<Vec<u8>>> = HashMap::new();
-                loop {
-                    // Drain outgoing messages
+                if set_nonblocking(&mut ws, true).is_err() {
+                    std::thread::sleep(Duration::from_secs(backoff));
+                    backoff = (backoff * 2).min(15);
+                    continue;
+                }
+                let streams: StreamMap = Arc::new(Mutex::new(HashMap::new()));
+                let mut last_rx = Instant::now();
+                let mut last_ping = Instant::now();
+                let mut config_changed = false;
+
+                'ws: loop {
+                    let (cur_enabled, cur_url, cur_id) = {
+                        let sh = shared.lock().unwrap();
+                        (
+                            sh.cfg.relay_enabled,
+                            crate::config::normalize_relay_url(&sh.cfg.relay_url),
+                            sh.cfg.relay_id.clone(),
+                        )
+                    };
+                    if !cur_enabled || cur_url != url || cur_id != id {
+                        let _ = ws.close(None);
+                        config_changed = true;
+                        break 'ws;
+                    }
+
+                    let mut did_work = false;
                     while let Ok(msg) = out_rx.try_recv() {
-                        if ws.send(Message::Binary(msg)).is_err() {
-                            break;
+                        did_work = true;
+                        if send_ws_msg(&mut ws, Message::Binary(msg)).is_err() {
+                            break 'ws;
                         }
                     }
-                    let still_on = shared.lock().unwrap().cfg.relay_enabled;
-                    if !still_on {
-                        let _ = ws.close(None);
-                        break;
+
+                    if last_ping.elapsed() >= PING_INTERVAL {
+                        last_ping = Instant::now();
+                        if send_ws_msg(&mut ws, Message::Ping(Vec::new())).is_err() {
+                            break 'ws;
+                        }
                     }
+
+                    if last_rx.elapsed() >= DEAD_TIMEOUT {
+                        let _ = ws.close(None);
+                        break 'ws;
+                    }
+
                     match ws.read() {
-                        Ok(Message::Binary(b)) if b.len() >= 3 => {
-                            let slot = u16::from_le_bytes([b[0], b[1]]);
-                            match b[2] {
-                                0x00 => {
-                                    let _ = udp_tx.send(RelayUdpPacket { slot, data: b[3..].to_vec() });
-                                }
-                                0x01 if b.len() >= 7 => {
-                                    let chan_id = u32::from_le_bytes([b[3], b[4], b[5], b[6]]);
-                                    let payload = b[7..].to_vec();
-                                    if let Some(tx) = streams.get(&(slot, chan_id)) {
-                                        if tx.send(payload).is_err() {
-                                            streams.remove(&(slot, chan_id));
-                                        }
-                                    } else {
-                                        let (tx, rx) = mpsc::channel();
-                                        let _ = tx.send(payload);
-                                        streams.insert((slot, chan_id), tx);
-                                        let rs = RelayStream {
+                        Ok(Message::Binary(b)) => {
+                            did_work = true;
+                            last_rx = Instant::now();
+                            if b.len() >= 3 {
+                                let slot = u16::from_le_bytes([b[0], b[1]]);
+                                match b[2] {
+                                    0x00 => {
+                                        let _ = udp_tx.send(RelayUdpPacket {
                                             slot,
-                                            chan_id,
-                                            out: handle.clone(),
-                                            in_rx: Arc::new(Mutex::new(rx)),
-                                            buf: Vec::new(),
-                                            pos: 0,
-                                            timeout: Arc::new(Mutex::new(None)),
-                                            closed: Arc::new(Mutex::new(false)),
-                                        };
-                                        let sh = shared.clone();
-                                        let _ = std::thread::Builder::new().name("relay-stream".into()).spawn(move || {
-                                            let _ = crate::stream::handle_relay(rs, sh);
+                                            data: b[3..].to_vec(),
                                         });
                                     }
+                                    0x01 if b.len() >= 7 => {
+                                        let chan_id = u32::from_le_bytes([b[3], b[4], b[5], b[6]]);
+                                        let payload = b[7..].to_vec();
+                                        let mut map = streams.lock().unwrap();
+                                        if let Some(tx) = map.get(&(slot, chan_id)) {
+                                            if tx.send(payload).is_err() {
+                                                map.remove(&(slot, chan_id));
+                                            }
+                                        } else {
+                                            let (tx, rx) = mpsc::channel();
+                                            let _ = tx.send(payload);
+                                            map.insert((slot, chan_id), tx);
+                                            drop(map);
+                                            let rs = RelayStream {
+                                                slot,
+                                                chan_id,
+                                                out: handle.clone(),
+                                                in_rx: Arc::new(Mutex::new(rx)),
+                                                streams: streams.clone(),
+                                                buf: Vec::new(),
+                                                pos: 0,
+                                                timeout: Arc::new(Mutex::new(None)),
+                                                closed: Arc::new(Mutex::new(false)),
+                                            };
+                                            let sh = shared.clone();
+                                            let _ = std::thread::Builder::new()
+                                                .name("relay-stream".into())
+                                                .spawn(move || {
+                                                    let _ = crate::stream::handle_relay(rs, sh);
+                                                });
+                                        }
+                                    }
+                                    0x02 if b.len() >= 7 => {
+                                        let chan_id = u32::from_le_bytes([b[3], b[4], b[5], b[6]]);
+                                        streams.lock().unwrap().remove(&(slot, chan_id));
+                                    }
+                                    0x03 => {
+                                        streams.lock().unwrap().retain(|&(s, _), _| s != slot);
+                                    }
+                                    _ => {}
                                 }
-                                0x02 if b.len() >= 7 => {
-                                    let chan_id = u32::from_le_bytes([b[3], b[4], b[5], b[6]]);
-                                    streams.remove(&(slot, chan_id));
-                                }
-                                0x03 => {
-                                    streams.retain(|&(s, _), _| s != slot);
-                                }
-                                _ => {}
                             }
                         }
-                        Ok(Message::Close(_)) => break,
-                        Ok(_) => {}
+                        Ok(Message::Ping(_)) => {
+                            did_work = true;
+                            last_rx = Instant::now();
+                            let _ = ws.flush();
+                        }
+                        Ok(Message::Pong(_)) | Ok(Message::Text(_)) | Ok(Message::Frame(_)) => {
+                            did_work = true;
+                            last_rx = Instant::now();
+                        }
+                        Ok(Message::Close(_)) => break 'ws,
                         Err(tungstenite::Error::Io(ref e))
                             if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {}
-                        Err(_) => break,
+                        Err(_) => break 'ws,
+                    }
+
+                    if !did_work {
+                        std::thread::sleep(Duration::from_millis(10));
                     }
                 }
+
+                streams.lock().unwrap().clear();
+                if config_changed {
+                    backoff = 2;
+                    continue;
+                }
             }
-            Err(_) => {
-                std::thread::sleep(Duration::from_secs(backoff));
-                backoff = (backoff * 2).min(15);
-            }
+            Err(_) => {}
         }
+        std::thread::sleep(Duration::from_secs(backoff));
+        backoff = (backoff * 2).min(15);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    pub(crate) fn test_stream_pair(slot: u16, chan_id: u32) -> (RelayStream, Sender<Vec<u8>>, Receiver<Vec<u8>>) {
+        let (out_tx, out_rx) = mpsc::channel();
+        let (in_tx, in_rx) = mpsc::channel();
+        let streams: StreamMap = Arc::new(Mutex::new(HashMap::new()));
+        streams.lock().unwrap().insert((slot, chan_id), in_tx.clone());
+        let rs = RelayStream {
+            slot,
+            chan_id,
+            out: RelayHandle { out_tx },
+            in_rx: Arc::new(Mutex::new(in_rx)),
+            streams,
+            buf: Vec::new(),
+            pos: 0,
+            timeout: Arc::new(Mutex::new(None)),
+            closed: Arc::new(Mutex::new(false)),
+        };
+        (rs, in_tx, out_rx)
+    }
+
+    #[test]
+    fn shutdown_unblocks_blocked_recv() {
+        let (mut rs, in_tx, out_rx) = test_stream_pair(7, 42);
+        drop(in_tx);
+        let rs_clone = rs.try_clone().unwrap();
+        let h = std::thread::spawn(move || rs.recv_frame());
+        std::thread::sleep(Duration::from_millis(30));
+        rs_clone.shutdown();
+        let res = h.join().unwrap();
+        assert!(res.is_err(), "recv_frame should unblock with error on shutdown");
+        let close_msg = out_rx.try_recv().expect("close_stream message sent");
+        assert_eq!(close_msg, vec![7, 0, 0x02, 42, 0, 0, 0]);
     }
 }

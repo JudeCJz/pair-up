@@ -66,6 +66,24 @@ fn unicode(unit: u16, down: bool) -> INPUT {
     i
 }
 
+/// Maps normalized primary-monitor coordinates (0..65535) to virtual-desktop absolute
+/// coordinates (0..65535), avoiding double integer floor truncation on single-monitor setups
+/// and using rounded division on multi-monitor setups.
+fn compute_abs_coords(nx: u16, ny: u16, pw: i32, ph: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
+    if pw == vw && ph == vh && vx == 0 && vy == 0 {
+        return (nx as i32, ny as i32);
+    }
+    let pw = pw.max(2) as i64;
+    let ph = ph.max(2) as i64;
+    let vw = vw.max(2) as i64;
+    let vh = vh.max(2) as i64;
+    let px = (nx as i64 * (pw - 1) + 65535 / 2) / 65535;
+    let py = (ny as i64 * (ph - 1) + 65535 / 2) / 65535;
+    let ax = (((px - vx as i64) * 65535 + (vw - 1) / 2) / (vw - 1)) as i32;
+    let ay = (((py - vy as i64) * 65535 + (vh - 1) / 2) / (vh - 1)) as i32;
+    (ax, ay)
+}
+
 /// Moves the pointer to a point on the primary monitor given as 0..65535 in both axes
 /// (the screen-view stream shows the primary monitor).
 pub fn move_to(nx: u16, ny: u16) {
@@ -76,11 +94,8 @@ pub fn move_to(nx: u16, ny: u16) {
     unsafe {
         let (pw, ph) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
-        let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN).max(2), GetSystemMetrics(SM_CYVIRTUALSCREEN).max(2));
-        let px = nx as i64 * (pw as i64 - 1) / 65535;
-        let py = ny as i64 * (ph as i64 - 1) / 65535;
-        let ax = ((px - vx as i64) * 65535 / (vw as i64 - 1)) as i32;
-        let ay = ((py - vy as i64) * 65535 / (vh as i64 - 1)) as i32;
+        let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        let (ax, ay) = compute_abs_coords(nx, ny, pw, ph, vx, vy, vw, vh);
         send(&[mouse(ax, ay, 0, (MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK) as u32)]);
     }
 }

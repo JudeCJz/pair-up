@@ -28,7 +28,7 @@ export class RelayRoom {
   }
 
   async fetch(request) {
-    if (request.headers.get("Upgrade") !== "websocket") {
+    if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
       return new Response("Expected WebSocket", { status: 426 });
     }
     const url = new URL(request.url);
@@ -56,7 +56,8 @@ export class RelayRoom {
         }
       });
       server.addEventListener("close", () => {
-        if (this.pc === server) this.pc = null;
+        if (this.pc !== server) return;
+        this.pc = null;
         for (const p of this.phones.values()) {
           try { p.close(1001, "PC offline"); } catch {}
         }

@@ -2,12 +2,12 @@ package com.pcremote.app.ui.screens
 
 import android.content.Context
 import android.content.pm.ActivityInfo
-import android.graphics.SurfaceTexture
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Build
 import android.view.Surface
-import android.view.TextureView
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Canvas
@@ -49,6 +49,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.input.pointer.PointerInputChange
 import android.os.SystemClock
 import com.pcremote.app.SpeakerService
@@ -105,9 +106,13 @@ import com.pcremote.app.ui.PcRemoteTheme
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.rememberHaptic
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.SportsEsports
@@ -148,7 +153,13 @@ private class ScreenPlayer(
   private val onCursor: (Int, Int) -> Unit,
   private val onStatus: (String?) -> Unit,
 ) {
-  private class Session(val surface: Surface, val half: Boolean, val label: String, @Volatile var prev: Session?) {
+  private class Session(
+    val surface: Surface,
+    val half: Boolean,
+    val displayIndex: Int,
+    val label: String,
+    @Volatile var prev: Session?,
+  ) {
     @Volatile var alive = true
     @Volatile var socket: SecureSocket? = null
     @Volatile var thread: Thread? = null
@@ -164,10 +175,10 @@ private class ScreenPlayer(
   private var current: Session? = null
 
   /** [label] is shown while the first connection is made ("Connecting…", "Smooth…"). */
-  fun start(surface: Surface, half: Boolean, label: String = "Connecting…") {
+  fun start(surface: Surface, half: Boolean, displayIndex: Int = 0, label: String = "Connecting…") {
     val old = current
     old?.cancel()
-    val s = Session(surface, half, label, old)
+    val s = Session(surface, half, displayIndex, label, old)
     current = s
     s.thread = Thread({ loop(s) }, "pcremote-screen").apply { isDaemon = true; start() }
   }
@@ -191,6 +202,16 @@ private class ScreenPlayer(
     runCatching { p.thread?.join(1500) }
   }
 
+  private class Packet(val type: Int, val buf: ByteArray)
+
+  private fun drainOutputs(c: MediaCodec, info: MediaCodec.BufferInfo, firstWaitUs: Long) {
+    var out = c.dequeueOutputBuffer(info, firstWaitUs)
+    while (out >= 0 || out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+      if (out >= 0) c.releaseOutputBuffer(out, true)
+      out = c.dequeueOutputBuffer(info, 0)
+    }
+  }
+
   private fun loop(sess: Session) {
     var failures = 0
     fun status(t: String?) { if (sess.alive) onStatus(t) }
@@ -198,26 +219,111 @@ private class ScreenPlayer(
       status(if (failures == 0) sess.label else "Reconnecting…")
       var codec: MediaCodec? = null
       var s: SecureSocket? = null
+      var readerThread: Thread? = null
       try {
         s = Streams.open(context, Proto.STREAM_SCREEN)
         sess.socket = s
         if (!sess.alive) break // cancelled while connecting (cancel() may have missed this socket)
-        s.send(byteArrayOf(if (sess.half) 1 else 0, 30))
+        s.send(byteArrayOf(if (sess.half) 1 else 0, 60, sess.displayIndex.coerceIn(0, 255).toByte()))
+
+        // Decouple socket recv() from MediaCodec input/output draining via a small bounded queue.
+        // CURSOR messages are dispatched immediately on the reader thread; FRAME messages coalesce
+        // on overflow so network reads never stall behind the decoder.
+        val lock = ReentrantLock()
+        val notEmpty = lock.newCondition()
+        val queue = ArrayDeque<Packet>(8)
+        var readerDone = false
+        var readerErr: Exception? = null
+        var overflowed = false
+
+        readerThread = Thread({
+          try {
+            while (sess.alive) {
+              val f = s.recv()
+              if (f.isEmpty()) continue
+              val type = f[0].toInt()
+              if (type == 3) { // CURSOR
+                if (f.size >= 5 && sess.alive) onCursor(le16(f, 1), le16(f, 3))
+                continue
+              }
+              val buf = f.copyOfRange(1, f.size)
+              val len = buf.size
+              when (type) {
+                1 -> { // CONFIG
+                  if (len < 4) continue
+                  lock.withLock {
+                    queue.removeAll { it.type == 2 }
+                    queue.addLast(Packet(1, buf))
+                    notEmpty.signal()
+                  }
+                }
+                2 -> { // FRAME
+                  if (len < 5) continue
+                  if (sess.alive) onCursor(le16(buf, 1), le16(buf, 3))
+                  val isKey = buf[0].toInt() and 1 != 0
+                  lock.withLock {
+                    if (queue.size >= 6) {
+                      if (isKey) {
+                        queue.removeAll { it.type == 2 }
+                        queue.addLast(Packet(2, buf))
+                      } else {
+                        overflowed = true
+                      }
+                    } else {
+                      queue.addLast(Packet(2, buf))
+                    }
+                    notEmpty.signal()
+                  }
+                }
+              }
+            }
+          } catch (e: Exception) {
+            if (sess.alive) {
+              lock.withLock { readerErr = e }
+            }
+          } finally {
+            lock.withLock {
+              readerDone = true
+              notEmpty.signalAll()
+            }
+          }
+        }, "pcremote-screen-rx").apply { isDaemon = true; start() }
+
         var w = 0
         var h = 0
         var pts = 0L
         var needKey = true // after a (re)built decoder or a dropped frame: skip to the next keyframe
         val info = MediaCodec.BufferInfo()
         while (sess.alive) {
-          // One sealed frame per message: [type][payload]. `buf` = payload view, `len` = its size.
-          val f = s.recv()
-          if (f.isEmpty()) continue
-          val type = f[0].toInt()
-          val buf = f.copyOfRange(1, f.size)
+          var pkt: Packet? = null
+          var dropped = false
+          var err: Exception? = null
+          lock.withLock {
+            while (queue.isEmpty() && !readerDone && sess.alive) {
+              notEmpty.await()
+            }
+            if (overflowed) {
+              overflowed = false
+              dropped = true
+            }
+            pkt = queue.removeFirstOrNull()
+            if (pkt == null && readerDone) {
+              err = readerErr
+            }
+          }
+          if (!sess.alive) break
+          if (dropped) {
+            needKey = true
+            requestKeyframe(sess)
+          }
+          if (pkt == null) {
+            if (err != null) throw err
+            break
+          }
+          val buf = pkt.buf
           val len = buf.size
-          when (type) {
+          when (pkt.type) {
             1 -> { // CONFIG
-              if (len < 4) continue
               w = (buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)
               h = (buf[2].toInt() and 0xFF) or ((buf[3].toInt() and 0xFF) shl 8)
               runCatching { codec?.stop() }
@@ -232,28 +338,31 @@ private class ScreenPlayer(
               failures = 0
             }
             2 -> { // FRAME
-              if (len < 5) continue
               val key = buf[0].toInt() and 1 != 0
-              if (sess.alive) onCursor(le16(buf, 1), le16(buf, 3))
               val c = codec ?: continue
               if (needKey && !key) { requestKeyframe(sess); continue } // a P-frame now would only smear
               try {
-                val idx = c.dequeueInputBuffer(20_000)
+                // Drain completed outputs before requesting an input buffer to avoid spurious stalls.
+                drainOutputs(c, info, 0)
+                var idx = c.dequeueInputBuffer(4_000)
+                if (idx < 0) {
+                  var tries = 0
+                  while (idx < 0 && tries < 2 && sess.alive) {
+                    drainOutputs(c, info, 4_000)
+                    idx = c.dequeueInputBuffer(12_000)
+                    tries++
+                  }
+                }
                 if (idx < 0) {
                   needKey = true
-                  requestKeyframe(sess) // decoder is behind: skip ahead cleanly
+                  requestKeyframe(sess) // decoder is genuinely behind: skip ahead cleanly
                 } else {
                   c.getInputBuffer(idx)!!.apply { clear(); put(buf, 5, len - 5) }
-                  pts += 33_333
+                  pts = max(pts + 1L, System.nanoTime() / 1000L)
                   c.queueInputBuffer(idx, 0, len - 5, pts, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                   if (key) needKey = false
                 }
-                // Show every decoded frame immediately (lowest latency).
-                var out = c.dequeueOutputBuffer(info, 8_000)
-                while (out >= 0 || out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                  if (out >= 0) c.releaseOutputBuffer(out, true)
-                  out = c.dequeueOutputBuffer(info, 0)
-                }
+                drainOutputs(c, info, 0)
               } catch (e: IllegalStateException) {
                 // Decoder broke (e.g. surface changed): rebuild it and ask for a fresh keyframe.
                 runCatching { c.release() }
@@ -265,7 +374,6 @@ private class ScreenPlayer(
                 requestKeyframe(sess)
               }
             }
-            3 -> if (len >= 4 && sess.alive) onCursor(le16(buf, 0), le16(buf, 2))
           }
         }
       } catch (e: Streams.NotPaired) {
@@ -279,9 +387,10 @@ private class ScreenPlayer(
         // the old stream.
         runCatching { Thread.sleep(if (failures == 1) 250L else min(1000L * failures, 4000L)) }
       } finally {
+        runCatching { s?.close() }
+        runCatching { readerThread?.join(500) }
         runCatching { codec?.stop() }
         runCatching { codec?.release() }
-        runCatching { s?.close() }
         if (sess.socket === s) sess.socket = null
       }
     }
@@ -333,7 +442,7 @@ private class MouseTrack {
 
 private const val LONG_PRESS_MS = 450L
 private const val DOUBLE_TAP_MS = 300L
-private const val CHAIN_MS = 700L
+private const val CHAIN_MS = 250L
 
 /** Current fingers in Touch mode, re-sent as a heartbeat while they rest. */
 private class TouchFeed {
@@ -342,12 +451,12 @@ private class TouchFeed {
 }
 
 @Composable
-fun ScreenViewScreen(onExit: () -> Unit) {
-  PcRemoteTheme(theme = 2) { ScreenViewContent(onExit) }
+fun ScreenViewScreen(displayIndex: Int = 0, onExit: () -> Unit) {
+  PcRemoteTheme(theme = 2) { ScreenViewContent(displayIndex, onExit) }
 }
 
 @Composable
-private fun ScreenViewContent(onExit: () -> Unit) {
+private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   val context = LocalContext.current
   val activity = LocalActivity.current
   val view = LocalView.current
@@ -355,7 +464,8 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   val haptic by rememberUpdatedState(rememberHaptic())
 
   var video by remember { mutableStateOf<IntSize?>(null) }
-  var cursor by remember { mutableStateOf(Offset(-1f, -1f)) }
+  var targetCursor by remember { mutableStateOf(Offset(-1f, -1f)) }
+  var displayCursor by remember { mutableStateOf(Offset(-1f, -1f)) }
   var status by remember { mutableStateOf<String?>("Connecting…") }
   var half by rememberSaveable { mutableStateOf(true) }
   var typing by rememberSaveable { mutableStateOf(false) }
@@ -427,9 +537,40 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     ScreenPlayer(
       context,
       onConfig = { w, h -> video = IntSize(w, h) },
-      onCursor = { x, y -> cursor = if (x == 0xFFFF) Offset(-1f, -1f) else Offset(x / 65535f, y / 65535f) },
+      onCursor = { x, y -> targetCursor = if (x == 0xFFFF) Offset(-1f, -1f) else Offset(x / 65535f, y / 65535f) },
       onStatus = { status = it },
     )
+  }
+
+  // Smooth 120 Hz cursor interpolation at display refresh rate.
+  LaunchedEffect(Unit) {
+    var lastNs = 0L
+    while (true) {
+      withFrameNanos { nowNs ->
+        val target = targetCursor
+        val cur = displayCursor
+        if (target.x < 0f) {
+          if (cur.x >= 0f) displayCursor = target
+          lastNs = nowNs
+          return@withFrameNanos
+        }
+        if (cur.x < 0f) {
+          displayCursor = target
+          lastNs = nowNs
+          return@withFrameNanos
+        }
+        val dt = if (lastNs == 0L) 0.008f else ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+        lastNs = nowNs
+        val dx = target.x - cur.x
+        val dy = target.y - cur.y
+        if (abs(dx) < 0.0002f && abs(dy) < 0.0002f) {
+          if (cur != target) displayCursor = target
+        } else {
+          val alpha = 1f - exp(-45f * dt)
+          displayCursor = Offset(cur.x + dx * alpha, cur.y + dy * alpha)
+        }
+      }
+    }
   }
 
   BackHandler(onBack = {
@@ -455,8 +596,8 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     }
   }
   // Stream only while visible: nothing is captured or sent with the app in the background.
-  LifecycleStartEffect(surface, half) {
-    surface?.let { player.start(it, half, switchLabel ?: "Connecting…") }
+  LifecycleStartEffect(surface, half, displayIndex) {
+    surface?.let { player.start(it, half, displayIndex, switchLabel ?: "Connecting…") }
     switchLabel = null
     onStopOrDispose { player.stop() }
   }
@@ -662,7 +803,7 @@ private fun ScreenViewContent(onExit: () -> Unit) {
             if (pw <= 0f || ph <= 0f) return
             val now = SystemClock.uptimeMillis()
             val useAbs = absolute ?: run {
-              val c = cursor
+              val c = targetCursor
               when {
                 now - mouse.at < CHAIN_MS -> true // carry on from our own last position (the stream lags)
                 c.x >= 0f -> { mouse.x = c.x * 65535f; mouse.y = c.y * 65535f; true }
@@ -674,6 +815,7 @@ private fun ScreenViewContent(onExit: () -> Unit) {
               // (no Windows pointer acceleration, no guessing the PC's resolution).
               mouse.x = (mouse.x + d.x / pw * 65535f).coerceIn(0f, 65535f)
               mouse.y = (mouse.y + d.y / ph * 65535f).coerceIn(0f, 65535f)
+              targetCursor = Offset(mouse.x / 65535f, mouse.y / 65535f)
               conn.moveTo(mouse.x.roundToInt(), mouse.y.roundToInt())
               mouse.at = now
             } else {
@@ -741,7 +883,7 @@ private fun ScreenViewContent(onExit: () -> Unit) {
               if (mode == 2) { ev.changes.forEach { it.consume() }; continue } // one finger left after a pinch
               val c = down.firstOrNull { it.id == first.id } ?: down[0]
               if (mode == 0) {
-                if ((c.position - start).getDistance() > slop) {
+                if ((c.position - start).getDistance() > slop * 0.6f) {
                   if (wantsDrag) {
                     // Tap, then touch again and move = drag (select text, move windows), like the touchpad.
                     conn.button(Mouse.LEFT, true); haptic(); mode = 4
@@ -790,20 +932,21 @@ private fun ScreenViewContent(onExit: () -> Unit) {
     ) {
       VideoSurface(onSurface = { surface = it })
       // Drawings and the PC's pointer, in the video's own box so they zoom and pan with it.
+      val cursorPath = remember { Path() }
       if (r != null) Canvas(Modifier.fillMaxSize()) {
           drawStrokes(strokes)
-          if (cursor.x >= 0f) {
-            val p = Offset(cursor.x * size.width, cursor.y * size.height)
+          val c = displayCursor
+          if (c.x >= 0f) {
+            val p = Offset(c.x * size.width, c.y * size.height)
             val k = density / scale // 1 dp, kept the same size on screen when zoomed in
-            val path = Path().apply {
-              moveTo(p.x, p.y)
-              lineTo(p.x, p.y + 18 * k)
-              lineTo(p.x + 5 * k, p.y + 14 * k)
-              lineTo(p.x + 12 * k, p.y + 13 * k)
-              close()
-            }
-            drawPath(path, Color.White)
-            drawPath(path, Color.Black, style = Stroke(width = 1.2f * k))
+            cursorPath.reset()
+            cursorPath.moveTo(p.x, p.y)
+            cursorPath.lineTo(p.x, p.y + 18 * k)
+            cursorPath.lineTo(p.x + 5 * k, p.y + 14 * k)
+            cursorPath.lineTo(p.x + 12 * k, p.y + 13 * k)
+            cursorPath.close()
+            drawPath(cursorPath, Color.White)
+            drawPath(cursorPath, Color.Black, style = Stroke(width = 1.2f * k))
           }
       }
     }
@@ -988,21 +1131,16 @@ private fun VideoSurface(onSurface: (Surface?) -> Unit) {
   AndroidView(
     modifier = Modifier.fillMaxSize(),
     factory = { ctx ->
-      TextureView(ctx).apply {
-        surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-          var surface: Surface? = null
-          override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-            surface = Surface(st)
-            cb(surface)
+      SurfaceView(ctx).apply {
+        holder.addCallback(object : SurfaceHolder.Callback {
+          override fun surfaceCreated(holder: SurfaceHolder) {
+            cb(holder.surface)
           }
-          override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
-          override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+          override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+          override fun surfaceDestroyed(holder: SurfaceHolder) {
             cb(null)
-            surface?.release()
-            return true
           }
-          override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
-        }
+        })
       }
     },
   )

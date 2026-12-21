@@ -40,15 +40,24 @@ pub fn show(owner: HWND, shared: std::sync::Arc<std::sync::Mutex<crate::Shared>>
         unsafe { SetForegroundWindow(existing) };
         return;
     }
-    let code = crate::config::new_qr_code();
-    {
+    let (code, relay_info) = {
+        let code = crate::config::new_qr_code();
         let mut sh = shared.lock().unwrap();
         sh.qr = Some((code.clone(), std::time::Instant::now()));
         sh.qr_paired = false;
-    }
+        let r = if sh.cfg.relay_enabled && !sh.cfg.relay_url.is_empty() && !sh.cfg.relay_id.is_empty() {
+            Some((sh.cfg.relay_id.clone(), crate::config::normalize_relay_url(&sh.cfg.relay_url)))
+        } else {
+            None
+        };
+        (code, r)
+    };
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
     let hosts: Vec<String> = ips.iter().filter_map(|s| s.split_whitespace().next().map(str::to_string)).collect();
-    let url = format!("pcremote://pair?h={}&n={}&c={}", hosts.join(","), url_enc(&pc), code);
+    let mut url = format!("pcremote://pair?h={}&n={}&c={}", hosts.join(","), url_enc(&pc), code);
+    if let Some((rid, rurl)) = relay_info {
+        url.push_str(&format!("&relayId={}&relayUrl={}", url_enc(&rid), url_enc(&rurl)));
+    }
     let Ok(qr) = qrcode::QrCode::new(url.as_bytes()) else { return };
     let width = qr.width();
     let modules = qr.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect();

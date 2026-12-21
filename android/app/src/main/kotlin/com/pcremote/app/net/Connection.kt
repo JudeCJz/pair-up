@@ -11,9 +11,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -213,6 +216,12 @@ class Connection(private val context: Context) {
   val stats: StateFlow<PcStats?> = _stats.asStateFlow()
 
   private val io = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pcremote-io").apply { isDaemon = true } }
+  private val moveIo = Executors.newSingleThreadExecutor { r -> Thread(r, "pcremote-move").apply { isDaemon = true } }
+  private val pendingMoveX = AtomicInteger(0)
+  private val pendingMoveY = AtomicInteger(0)
+  private val moveScheduled = AtomicBoolean(false)
+  private val pendingAbs = AtomicLong(-1L)
+  private val absScheduled = AtomicBoolean(false)
   @Volatile private var socket: DatagramSocket? = null
   @Volatile private var target: InetSocketAddress? = null
   @Volatile private var token = 0L
@@ -238,9 +247,14 @@ class Connection(private val context: Context) {
         token = pairedToken
         sealer = Sealer(key)
         lastPong = 0
+        lastUdpPong = 0
         startedAt = SystemClock.elapsedRealtime()
+        RelayClient.resetBackoff()
         _state.value = LinkState.Connecting
         Thread({ receiveLoop(s) }, "pcremote-rx").apply { isDaemon = true }.start()
+        if (!Discovery.onLocalNetwork(context)) {
+          ensureRelay()
+        }
         pingTask = io.scheduleWithFixedDelay(::tick, 0, 1000, TimeUnit.MILLISECONDS)
       } catch (e: Exception) {
         _state.value = LinkState.Lost
@@ -260,15 +274,37 @@ class Connection(private val context: Context) {
     }
   }
 
-  private fun closeNow() {
+  private fun closeNow(forceRelayDisconnect: Boolean = false) {
     pingTask?.cancel(false)
     pingTask = null
     socket?.close()
     socket = null
     target = null
     pending.clear()
+    pendingMoveX.set(0)
+    pendingMoveY.set(0)
+    pendingAbs.set(-1L)
     viaInternet = false
-    RelayClient.disconnect()
+    if (forceRelayDisconnect || !keepRelayAlive()) {
+      RelayClient.disconnect()
+    }
+  }
+
+  private fun ensureRelay() {
+    val pc = com.pcremote.app.App.instance.prefs.pc.value ?: return
+    if (pc.relayId.isEmpty() || pc.relayUrl.isEmpty()) return
+    RelayClient.ensureConnected(
+      pc.relayUrl,
+      pc.relayId,
+      onOpen = {
+        io.execute {
+          if (socket != null && sealer != null) {
+            val pingPkt = packet(Proto.PING, 4) { putInt(SystemClock.elapsedRealtime().toInt()) }
+            RelayClient.sendUdp(pingPkt)
+          }
+        }
+      },
+    ) { b -> handle(b, b.size, fromRelay = true) }
   }
 
   private fun tick() {
@@ -277,14 +313,14 @@ class Connection(private val context: Context) {
     rawSend(pingPkt, forceUdp = true)
     val silentFor = if (lastPong == 0L) now - startedAt else now - lastPong
     val udpSilent = if (lastUdpPong == 0L) now - startedAt else now - lastUdpPong
-    if (udpSilent > 2000) {
-      val pc = com.pcremote.app.App.instance.prefs.pc.value
-      if (pc != null && pc.relayId.isNotEmpty() && pc.relayUrl.isNotEmpty()) {
-        RelayClient.ensureConnected(pc.relayUrl, pc.relayId) { b -> handle(b, b.size, fromRelay = true) }
-        if (RelayClient.isConnected) RelayClient.sendUdp(pingPkt)
-      }
+    if (!Discovery.onLocalNetwork(context) || udpSilent > 1000) {
+      ensureRelay()
+      if (RelayClient.isConnected) RelayClient.sendUdp(pingPkt)
     }
-    if (silentFor > 3500 && _state.value !is LinkState.Unauthorized) _state.value = LinkState.Lost
+    val relayStarting = _state.value is LinkState.Connecting && lastPong == 0L && RelayClient.isConnecting && silentFor < 10_000
+    if (silentFor > 3500 && _state.value !is LinkState.Unauthorized && !relayStarting) {
+      _state.value = LinkState.Lost
+    }
   }
 
   private fun receiveLoop(s: DatagramSocket) {
@@ -306,7 +342,7 @@ class Connection(private val context: Context) {
     if (!Proto.isValid(b, len)) return
     if ((b[3].toInt() and 0xFF) == Proto.UNAUTHORIZED) {
       _state.value = LinkState.Unauthorized
-      io.execute { closeNow() }
+      io.execute { closeNow(forceRelayDisconnect = true) }
       return
     }
     val sl = sealer ?: return
@@ -363,8 +399,8 @@ class Connection(private val context: Context) {
   }
 
   private fun rawSend(data: ByteArray, forceUdp: Boolean = false) {
-    if (!forceUdp && viaInternet && RelayClient.isConnected) {
-      RelayClient.sendUdp(data)
+    if (!forceUdp && viaInternet) {
+      if (RelayClient.isConnected) RelayClient.sendUdp(data)
       return
     }
     val s = socket ?: return
@@ -405,7 +441,23 @@ class Connection(private val context: Context) {
 
   fun move(dx: Int, dy: Int) {
     if (dx == 0 && dy == 0) return
-    send(Proto.MOVE, 4) { putShort(dx.clampShort()); putShort(dy.clampShort()) }
+    pendingMoveX.addAndGet(dx)
+    pendingMoveY.addAndGet(dy)
+    if (moveScheduled.compareAndSet(false, true)) {
+      moveIo.execute(::drainMove)
+    }
+  }
+
+  private fun drainMove() {
+    val dx = pendingMoveX.getAndSet(0)
+    val dy = pendingMoveY.getAndSet(0)
+    moveScheduled.set(false)
+    if ((dx != 0 || dy != 0) && socket != null && sealer != null) {
+      rawSend(packet(Proto.MOVE, 4) { putShort(dx.clampShort()); putShort(dy.clampShort()) })
+    }
+    if ((pendingMoveX.get() != 0 || pendingMoveY.get() != 0) && moveScheduled.compareAndSet(false, true)) {
+      moveIo.execute(::drainMove)
+    }
   }
 
   fun scroll(vertical: Int, horizontal: Int = 0) {
@@ -455,8 +507,26 @@ class Connection(private val context: Context) {
   fun system(action: Int) = sendReliable(Proto.SYSTEM, 1) { put(action.toByte()) }
 
   /** Pointer to a point of the streamed screen, both axes 0..65535. */
-  fun moveTo(x: Int, y: Int) = send(Proto.ABS_MOVE, 4) {
-    putShort(x.coerceIn(0, 65535).toShort()); putShort(y.coerceIn(0, 65535).toShort())
+  fun moveTo(x: Int, y: Int) {
+    val cx = x.coerceIn(0, 65535).toLong()
+    val cy = y.coerceIn(0, 65535).toLong()
+    pendingAbs.set((cx shl 16) or cy)
+    if (absScheduled.compareAndSet(false, true)) {
+      moveIo.execute(::drainAbsMove)
+    }
+  }
+
+  private fun drainAbsMove() {
+    val packed = pendingAbs.getAndSet(-1L)
+    absScheduled.set(false)
+    if (packed >= 0L && socket != null && sealer != null) {
+      val x = ((packed ushr 16) and 0xFFFFL).toInt()
+      val y = (packed and 0xFFFFL).toInt()
+      rawSend(packet(Proto.ABS_MOVE, 4) { putShort(x.toShort()); putShort(y.toShort()) })
+    }
+    if (pendingAbs.get() >= 0L && absScheduled.compareAndSet(false, true)) {
+      moveIo.execute(::drainAbsMove)
+    }
   }
 
   /**
@@ -484,6 +554,13 @@ class Connection(private val context: Context) {
   private fun Int.clampShort(): Short = coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
 }
 
+internal fun keepRelayAlive(): Boolean =
+  com.pcremote.app.SpeakerService.isOn ||
+    com.pcremote.app.data.Transfers.state.value.let {
+      it is com.pcremote.app.data.TransferState.Sending || it is com.pcremote.app.data.TransferState.Receiving
+    } ||
+    com.pcremote.app.data.Transfers.folder.value?.active == true
+
 /**
  * Sends one sealed packet without a running [Connection] and waits for its answer:
  * used by home-screen widgets (the app may not be open). Blocking: call off the main thread.
@@ -496,30 +573,94 @@ object OneShot {
     val pc = com.pcremote.app.App.instance.prefs.pc.value ?: return null
     val key = pc.key ?: return null
     val sealer = Sealer(key)
-    return runCatching {
-      DatagramSocket().use { s ->
-        Discovery.bindToLocal(context, s)
-        s.soTimeout = 500
-        val addr = InetSocketAddress(InetAddress.getByName(pc.host), Proto.PORT)
-        // v1.4 A: shared counter, so this can't collide with (or be "older" than) the live link's
-        // seqs; every resend below reuses it, so the PC acts on the request only once.
-        val seq = Seq.next()
-        val data = Proto.seal(sealer, pc.token, type, seq, payload)
-        val buf = ByteArray(2048)
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-          s.send(DatagramPacket(data, data.size, addr))
-          try {
-            val p = DatagramPacket(buf, buf.size)
-            s.receive(p)
-            val (t, _, body) = Proto.unseal(sealer, buf, p.length) ?: continue
-            if (t == answer) return@use body
-          } catch (_: SocketTimeoutException) {
-          }
+    // v1.4 A: shared counter, so this can't collide with (or be "older" than) the live link's
+    // seqs; every resend below reuses it, so the PC acts on the request only once.
+    val seq = Seq.next()
+    val data = Proto.seal(sealer, pc.token, type, seq, payload)
+    val hasRelay = pc.relayId.isNotEmpty() && pc.relayUrl.isNotEmpty()
+    val viaRelayOnly = com.pcremote.app.App.instance.conn.viaInternet || !Discovery.onLocalNetwork(context)
+
+    if (!(viaRelayOnly && hasRelay)) {
+      val lanTimeout = if (hasRelay) minOf(timeoutMs, 800) else timeoutMs
+      val lan = requestLan(context, pc.host, sealer, data, answer, lanTimeout)
+      if (lan != null) return lan
+    }
+    if (hasRelay) {
+      return requestRelay(pc.relayUrl, pc.relayId, sealer, data, answer, maxOf(timeoutMs, 2000))
+    }
+    return null
+  }
+
+  private fun requestLan(
+    context: Context,
+    host: String,
+    sealer: Sealer,
+    data: ByteArray,
+    answer: Int,
+    timeoutMs: Int,
+  ): ByteArray? = runCatching {
+    DatagramSocket().use { s ->
+      Discovery.bindToLocal(context, s)
+      s.soTimeout = minOf(500, maxOf(100, timeoutMs))
+      val addr = InetSocketAddress(InetAddress.getByName(host), Proto.PORT)
+      val buf = ByteArray(2048)
+      val deadline = SystemClock.elapsedRealtime() + timeoutMs
+      while (SystemClock.elapsedRealtime() < deadline) {
+        s.send(DatagramPacket(data, data.size, addr))
+        try {
+          val p = DatagramPacket(buf, buf.size)
+          s.receive(p)
+          val (t, _, body) = Proto.unseal(sealer, buf, p.length) ?: continue
+          if (t == answer) return@use body
+        } catch (_: SocketTimeoutException) {
         }
-        null
       }
-    }.getOrNull()
+      null
+    }
+  }.getOrNull()
+
+  private fun requestRelay(
+    relayUrl: String,
+    relayId: String,
+    sealer: Sealer,
+    data: ByteArray,
+    answer: Int,
+    timeoutMs: Int,
+  ): ByteArray? {
+    val queue = LinkedBlockingQueue<ByteArray>()
+    val listener: (ByteArray) -> Unit = { queue.offer(it) }
+    RelayClient.addUdpListener(listener)
+    val openedHere = !RelayClient.isConnected
+    try {
+      if (!RelayClient.isConnected) {
+        RelayClient.ensureConnected(relayUrl, relayId, onUdp = null)
+        val connectDeadline = SystemClock.elapsedRealtime() + maxOf(timeoutMs, 3000)
+        while (!RelayClient.isConnected && SystemClock.elapsedRealtime() < connectDeadline) {
+          Thread.sleep(50)
+        }
+      }
+      if (!RelayClient.isConnected) return null
+      val deadline = SystemClock.elapsedRealtime() + timeoutMs
+      while (SystemClock.elapsedRealtime() < deadline) {
+        RelayClient.sendUdp(data)
+        val roundEnd = minOf(deadline, SystemClock.elapsedRealtime() + 450)
+        while (SystemClock.elapsedRealtime() < roundEnd) {
+          val rem = roundEnd - SystemClock.elapsedRealtime()
+          if (rem <= 0) break
+          val pkt = queue.poll(rem, TimeUnit.MILLISECONDS) ?: break
+          val (t, _, body) = Proto.unseal(sealer, pkt, pkt.size) ?: continue
+          if (t == answer) return body
+        }
+      }
+      return null
+    } catch (_: Exception) {
+      return null
+    } finally {
+      RelayClient.removeUdpListener(listener)
+      if (openedHere && com.pcremote.app.App.instance.conn.state.value is LinkState.Idle && !keepRelayAlive()) {
+        RelayClient.disconnect()
+      }
+    }
   }
 }
 

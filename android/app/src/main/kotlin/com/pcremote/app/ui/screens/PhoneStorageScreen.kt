@@ -228,6 +228,16 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
         }) {
           Icon(Icons.Filled.Share, "Share selected", tint = Jn.White)
         }
+        if (selected.size == 1) {
+          IconButton(onClick = {
+            entries.firstOrNull { it.uri.toString() in selected }?.let { target ->
+              renameText = target.name
+              renameTarget = target
+            }
+          }) {
+            Icon(Icons.Filled.Edit, "Rename", tint = Jn.White)
+          }
+        }
         IconButton(onClick = { confirmDeleteSelected = true }) {
           Icon(Icons.Filled.Delete, "Delete selected", tint = Jn.Red)
         }
@@ -358,7 +368,7 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
                 entry,
                 selected = isSel,
                 onClick = { if (selecting) toggle(entry) else openEntry(entry) },
-                onLongClick = { haptic(); if (selecting) toggle(entry) else menuTarget = entry },
+                onLongClick = { haptic(); toggle(entry) },
               )
               if (menuTarget == entry) phoneDropdown(entry)
             }
@@ -376,7 +386,7 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
                 entry,
                 selected = isSel,
                 onClick = { if (selecting) toggle(entry) else openEntry(entry) },
-                onLongClick = { haptic(); if (selecting) toggle(entry) else menuTarget = entry },
+                onLongClick = { haptic(); toggle(entry) },
               )
               if (menuTarget == entry) phoneDropdown(entry)
             }

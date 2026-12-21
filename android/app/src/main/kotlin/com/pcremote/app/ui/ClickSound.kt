@@ -61,6 +61,7 @@ object ClickSound {
     lastPlayMs = now
     val delta = if (tone.jitter > 0f) (Random.nextFloat() * 2f - 1f) * tone.jitter else 0f
     val rate = (tone.rate + delta).coerceIn(0.5f, 2.0f)
-    sp.play(soundId, tone.volume, tone.volume, 1, 0, rate)
+    val vol = (tone.volume * 0.30f).coerceIn(0f, 1f)
+    sp.play(soundId, vol, vol, 1, 0, rate)
   }
 }

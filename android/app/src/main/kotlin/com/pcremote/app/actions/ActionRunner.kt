@@ -182,6 +182,13 @@ object ActionRunner {
           is MacroStep.Key -> PcLink.tap(ctx, step.vk)
           is MacroStep.Combo -> PcLink.combo(ctx, step.vks)
           is MacroStep.Wait -> { Thread.sleep(step.ms.coerceIn(0, Macros.MAX_WAIT_MS).toLong()); true }
+          is MacroStep.OpenUrl -> Streams.openUrl(ctx, step.url)
+          is MacroStep.RunCmd -> Streams.runCommand(ctx, step.cmd)
+          is MacroStep.LaunchApp -> Streams.launchApp(ctx, step.path, step.args)
+          is MacroStep.PcAct -> {
+            val act = PcAction.entries.firstOrNull { it.name == step.actionName }
+            if (act != null) runDirect(ctx, act) != "Can't reach the PC" else false
+          }
         }
         if (!ok) return "Can't reach the PC (stopped at step ${i + 1})"
         // The live link sends and resends on its own thread; a short gap keeps a lost-then-resent

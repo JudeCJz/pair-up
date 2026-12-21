@@ -188,7 +188,7 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
         val paired = isSaved(pc)
         NeuCard(
           onClick = {
-            if (paired) onPaired(SavedPc(pc.host, saved!!.name, saved.token, saved.key)) else pairTarget = pc
+            if (paired) onPaired(saved!!.copy(host = pc.host)) else pairTarget = pc
           },
           modifier = Modifier.fillMaxWidth(),
         ) {
@@ -237,8 +237,16 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
   }
 
   pairTarget?.let { pc ->
-    val oldToken = if (saved != null && pc.name.equals(saved.name, ignoreCase = true)) saved.token else 0L
-    PinDialog(pc = pc, oldToken = oldToken, onDismiss = { pairTarget = null }, onPaired = { pairTarget = null; onPaired(it) })
+    val sameSaved = saved?.takeIf { pc.name.equals(it.name, ignoreCase = true) }
+    val oldToken = sameSaved?.token ?: 0L
+    PinDialog(
+      pc = pc,
+      oldToken = oldToken,
+      oldRelayId = sameSaved?.relayId ?: "",
+      oldRelayUrl = sameSaved?.relayUrl ?: "",
+      onDismiss = { pairTarget = null },
+      onPaired = { pairTarget = null; onPaired(it) },
+    )
   }
   if (manual) {
     ManualAddressDialog(onDismiss = { manual = false }, onNext = { host -> manual = false; pairTarget = FoundPc(host, host) })
@@ -334,7 +342,14 @@ private fun phoneName(context: android.content.Context): String =
     ?: "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
 
 @Composable
-private fun PinDialog(pc: FoundPc, oldToken: Long, onDismiss: () -> Unit, onPaired: (SavedPc) -> Unit) {
+private fun PinDialog(
+  pc: FoundPc,
+  oldToken: Long,
+  oldRelayId: String = "",
+  oldRelayUrl: String = "",
+  onDismiss: () -> Unit,
+  onPaired: (SavedPc) -> Unit,
+) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var pin by remember { mutableStateOf("") }
@@ -349,7 +364,16 @@ private fun PinDialog(pc: FoundPc, oldToken: Long, onDismiss: () -> Unit, onPair
     error = null
     scope.launch {
       when (val r = Discovery.pair(context, pc.host, pin, phoneName(context), oldToken)) {
-        is PairResult.Ok -> onPaired(SavedPc(pc.host, r.pcName, r.token, r.key))
+        is PairResult.Ok -> onPaired(
+          SavedPc(
+            pc.host,
+            r.pcName,
+            r.token,
+            r.key,
+            r.relayId.ifEmpty { oldRelayId },
+            r.relayUrl.ifEmpty { oldRelayUrl },
+          )
+        )
         PairResult.WrongPin -> error = "That PIN doesn't match. Click the PC Remote tray icon on the PC to see the right one."
         PairResult.Locked -> error = "Too many wrong tries. Wait one minute, then try again."
         PairResult.NoReply -> error = "The PC didn't answer. Make sure PC Remote is running. If it is, right-click its tray " +
