@@ -37,7 +37,7 @@ impl Touch {
         Touch { ready: false, tried: false, active: HashMap::new(), last: Instant::now() }
     }
 
-    /// `points`: (finger id, x 0..65535, y 0..65535) over the primary monitor.
+    /// `points`: (finger id, x 0..65535, y 0..65535) over the screen-view monitor.
     pub fn apply(&mut self, points: &[(u8, u16, u16)]) {
         if !self.tried {
             self.tried = true;
@@ -47,12 +47,14 @@ impl Touch {
             return;
         }
         self.last = Instant::now();
-        let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN) as i64, GetSystemMetrics(SM_CYSCREEN) as i64) };
+        // Over the screen-view monitor (touch injection takes desktop pixels).
+        let (ml, mt, mr, mb) = crate::screen::view_rect();
+        let (w, h) = ((mr - ml) as i64, (mb - mt) as i64);
         let mut frame = Vec::new();
         let mut next = HashMap::new();
         for &(id, nx, ny) in points.iter().take(10) {
-            let x = (nx as i64 * (w - 1) / 65535) as i32;
-            let y = (ny as i64 * (h - 1) / 65535) as i32;
+            let x = ml + (nx as i64 * (w - 1) / 65535) as i32;
+            let y = mt + (ny as i64 * (h - 1) / 65535) as i32;
             let flags = if self.active.contains_key(&id) {
                 POINTER_FLAG_UPDATE | POINTER_FLAG_INRANGE | POINTER_FLAG_INCONTACT
             } else {

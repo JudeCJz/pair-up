@@ -37,6 +37,9 @@ pub const TEXT: u8 = 0x21;
 pub const COMBO: u8 = 0x22;
 pub const GAMEPAD: u8 = 0x30;
 pub const GAMEPAD_OFF: u8 = 0x31;
+/// v1.4.26, PC to phone: large motor u8, small motor u8 (0..255) of this phone's virtual pad, so a
+/// game's rumble vibrates the phone. Sent on change, non-zero values repeated every 1.5 s.
+pub const RUMBLE: u8 = 0x32;
 pub const SYSTEM: u8 = 0x40;
 /// Phone asks for what's playing + volume; PC answers MEDIA_INFO_REPLY.
 pub const MEDIA_INFO: u8 = 0x50;
@@ -100,6 +103,10 @@ pub const STREAM_LIST_APPS: u8 = 24;
 pub const STREAM_LAUNCH_APP: u8 = 25;
 /// Switch Windows display mode (clone, extend, internal, external, settings).
 pub const STREAM_DISPLAY_MODE: u8 = 26;
+/// v1.4.26: window switcher (list, focus, minimize, maximize, close). See winlist.rs.
+pub const STREAM_WINDOWS: u8 = 27;
+/// v1.4.26: volume mixer (per-app volume / mute, master, default playback device). See mixer.rs.
+pub const STREAM_MIXER: u8 = 28;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

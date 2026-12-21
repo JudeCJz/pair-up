@@ -123,6 +123,8 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         CompactSwitch("Tap to click", s.tapToClick) { v -> set { it.copy(tapToClick = v) } }
         RowDivider()
         CompactSwitch("Tilt to steer (Gamepad)", s.tiltSteering) { v -> set { it.copy(tiltSteering = v) } }
+        RowDivider()
+        CompactSwitch("Game rumble vibrates the phone (Gamepad)", s.gameRumble) { v -> set { it.copy(gameRumble = v) } }
       }
 
       Category("App & Theme") {
@@ -399,7 +401,8 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
           onClick = {
             confirmForget = false
             app.conn.stop()
-            app.prefs.savePc(null)
+            // v1.4.26: with more saved PCs, the next one takes over.
+            app.prefs.forgetPc(pc.token)?.let { app.conn.start(it) }
           },
           colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
         ) { Text("Forget") }

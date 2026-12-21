@@ -114,6 +114,7 @@ import kotlin.math.roundToInt
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Slider
@@ -529,7 +530,17 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   // into the video, so keeping our copy hides the stream's lag and lines up exactly; the sender
   // replays them if its stream has to reconnect, so both sides stay the same.
   val strokes = remember { mutableStateListOf<LocalStroke>() }
-  val draw = remember { DrawClient(context.applicationContext) { msg -> toast = msg } }
+  // Which PC monitor is shown; the dock's monitor button switches it mid-stream.
+  var display by rememberSaveable { mutableIntStateOf(displayIndex) }
+  var displays by remember { mutableStateOf<List<com.pcremote.app.net.PcDisplay>>(emptyList()) }
+  LaunchedEffect(Unit) {
+    displays = runCatching {
+      kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Streams.listDisplays(context) }
+    }.getOrDefault(emptyList()).sortedBy { it.index }
+  }
+  // One drawing layer per monitor: the PC puts it over the monitor being viewed when it opens.
+  val draw = remember(display) { DrawClient(context.applicationContext) { msg -> toast = msg } }
+  DisposableEffect(draw) { onDispose { draw.close() } }
   // Set by the quality button: what to show while the new stream starts.
   var switchLabel by remember { mutableStateOf<String?>(null) }
 
@@ -589,15 +600,14 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
     ctl?.hide(WindowInsetsCompat.Type.systemBars())
     view.keepScreenOn = true
     onDispose {
-      player.stop()
-      draw.close() // the PC removes the drawings
+      player.stop() // the drawing layer is closed by its own effect (the PC removes the drawings)
       ctl?.show(WindowInsetsCompat.Type.systemBars())
       activity?.requestedOrientation = old
     }
   }
   // Stream only while visible: nothing is captured or sent with the app in the background.
-  LifecycleStartEffect(surface, half, displayIndex) {
-    surface?.let { player.start(it, half, displayIndex, switchLabel ?: "Connecting…") }
+  LifecycleStartEffect(surface, half, display) {
+    surface?.let { player.start(it, half, display, switchLabel ?: "Connecting…") }
     switchLabel = null
     onStopOrDispose { player.stop() }
   }
@@ -1093,6 +1103,26 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
         gamepadOn = !gamepadOn
         dockOpen = false
       })
+      if (displays.size > 1) {
+        val pos = displays.indexOfFirst { it.index == display }.coerceAtLeast(0)
+        val cur = displays[pos]
+        add(DockItem(
+          Icons.Filled.DesktopWindows,
+          "Monitor ${pos + 1} of ${displays.size}${if (cur.primary) " (main)" else ""}, ${cur.width} x ${cur.height}. Tap for the next one",
+        ) {
+          val next = displays[(pos + 1) % displays.size]
+          // Drawings belong to the monitor they were drawn on.
+          strokes.clear()
+          drawMode = false
+          colorsOpen = false
+          scale = 1f
+          pan = Offset.Zero
+          switchLabel = "Monitor ${(pos + 1) % displays.size + 1}…"
+          display = next.index
+          dockOpen = false
+          toast = "Monitor ${(pos + 1) % displays.size + 1} of ${displays.size}"
+        })
+      }
       if (scale > 1.02f) add(DockItem(Icons.Filled.ZoomOutMap, "Fit to screen") {
         scale = 1f; pan = Offset.Zero; dockOpen = false
       })

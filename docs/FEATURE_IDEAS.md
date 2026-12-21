@@ -14,6 +14,10 @@ footprint, clean flat UI, no emojis.
 
 ## 1. What PC Remote already has (do not re-propose)
 
+Shipped since this scan (v1.4.26): several saved PCs with switching, gamepad rumble on the phone,
+window switcher + Start menu app launcher, per-app volume mixer + playback device switch,
+macro steps Open URL / Launch app / Run command, multi-monitor switching in Screen view.
+
 Touchpad (air mouse, scroll strip, buttons, drag), full PC keyboard with Fn layer + 27
 shortcuts, Screen view (H.264, Sharp/Smooth, cursor-relative mouse, touch mode, pinch,
 draw overlay with 6 colours, draggable dock), gamepad (ViGEmBus, 4 pads, custom layout

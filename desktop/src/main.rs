@@ -13,6 +13,7 @@ mod input;
 mod lockclient;
 mod lockinput;
 mod media;
+mod mixer;
 mod projector;
 mod proto;
 mod qr;
@@ -25,6 +26,7 @@ mod tasks;
 mod touch;
 mod tray;
 mod unlock;
+mod winlist;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};

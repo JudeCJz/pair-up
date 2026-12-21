@@ -167,7 +167,8 @@ fun MoreScreen(onGamepad: () -> Unit) {
       val bytes = res.png
       if (bytes != null) {
         val bmp = withContext(Dispatchers.IO) {
-          android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+          // About 2.1 MP (8 MB) at most: plenty for a preview, a 4K picture would be 33 MB.
+          com.pcremote.app.ui.screens.files.ViewerIo.decodeImage(bytes, 2_100_000L)?.asImageBitmap()
         }
         if (bmp != null) pcPhotoPreview = bmp
         else Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
@@ -234,6 +235,12 @@ fun MoreScreen(onGamepad: () -> Unit) {
         "macros" -> V14aMoreEntries()
         "tasks" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "") {
           com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TASKS)
+        }
+        "windows" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.WindowsIcon, "Windows & apps", "") {
+          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.WINDOWS)
+        }
+        "mixer" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.MixerIcon, "Volume mixer", "") {
+          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.MIXER)
         }
       }
     }
@@ -480,7 +487,8 @@ private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
       val bytes = res.png
       if (bytes != null) {
         val bmp = withContext(Dispatchers.IO) {
-          android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+          // About 2.1 MP (8 MB) at most: plenty for a preview, a 4K picture would be 33 MB.
+          com.pcremote.app.ui.screens.files.ViewerIo.decodeImage(bytes, 2_100_000L)?.asImageBitmap()
         }
         if (bmp != null) pcPhotoPreview = bmp
         else Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()

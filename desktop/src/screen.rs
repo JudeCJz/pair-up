@@ -33,6 +33,32 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VARIANT;
 
+/// Desktop rectangle (left, top, right, bottom) of the monitor the newest screen-view stream shows.
+/// ABS_MOVE, TOUCH and DRAW coordinates (0..65535) are over this monitor; None = the primary.
+static VIEW_RECT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+
+/// The monitor phone coordinates refer to: the one being streamed, else the primary.
+pub fn view_rect() -> (i32, i32, i32, i32) {
+    if let Some(r) = VIEW_RECT.lock().ok().and_then(|g| *g) {
+        return r;
+    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    (0, 0, w, h)
+}
+
+/// Clears [VIEW_RECT] when the stream that set it ends (a newer stream may have replaced it).
+struct ViewRectGuard((i32, i32, i32, i32));
+impl Drop for ViewRectGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = VIEW_RECT.lock() {
+            if *g == Some(self.0) {
+                *g = None;
+            }
+        }
+    }
+}
+
 const MSG_CONFIG: u8 = 1;
 const MSG_FRAME: u8 = 2;
 const MSG_CURSOR: u8 = 3;
@@ -116,6 +142,12 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8) -> std::io::Result
     if closed.load(Ordering::Relaxed) {
         return Ok(());
     }
+    // Phone taps, touches and drawings now land on this monitor.
+    let r = (cap.rect.left, cap.rect.top, cap.rect.right, cap.rect.bottom);
+    if let Ok(mut g) = VIEW_RECT.lock() {
+        *g = Some(r);
+    }
+    let _view = ViewRectGuard(r);
     let (w, h) = (cap.out_w, cap.out_h);
     // ~0.12 bits per pixel per frame: crisp text without flooding the Wi-Fi.
     let bitrate = ((w * h * fps) as f64 * 0.12).clamp(1.5e6, 12e6) as u32;
@@ -273,6 +305,8 @@ struct Capture {
     half: bool,
     cursor: (u16, u16),
     cursor_visible: bool,
+    /// Desktop coordinates of the captured monitor.
+    rect: RECT,
 }
 
 /// Errors DuplicateOutput gives while another duplication of the monitor is still alive (seen:
@@ -401,7 +435,7 @@ impl Capture {
 
     fn new(half: bool, display_idx: u8) -> WinResult<Capture> {
         unsafe {
-            let (adapter, output, _rect) = select_output(display_idx)?;
+            let (adapter, output, rect) = select_output(display_idx)?;
             let mut device = None;
             let mut ctx = None;
             D3D11CreateDevice(
@@ -473,6 +507,7 @@ impl Capture {
                 half,
                 cursor: (u16::MAX, u16::MAX),
                 cursor_visible: false,
+                rect,
             })
         }
     }

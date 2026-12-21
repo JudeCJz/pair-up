@@ -89,7 +89,7 @@ pub fn is_protected(pid: u32, name: &str, own_pid: u32) -> bool {
 }
 
 /// Every process in the system (pid, exe name). Empty on failure.
-fn snapshot() -> Vec<(u32, String)> {
+pub(crate) fn snapshot() -> Vec<(u32, String)> {
     let mut out = Vec::new();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);

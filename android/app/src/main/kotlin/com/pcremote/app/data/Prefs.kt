@@ -16,6 +16,8 @@ data class Settings(
   /** 0 = follow system, 1 = light, 2 = dark. */
   val theme: Int = 0,
   val tiltSteering: Boolean = false,
+  /** v1.4.26: a PC game's gamepad rumble vibrates the phone. */
+  val gameRumble: Boolean = true,
   val volumeKeysForSlides: Boolean = true,
 )
 
@@ -47,7 +49,71 @@ class Prefs(context: Context) {
   val settings: StateFlow<Settings> = _settings.asStateFlow()
 
   private val _pc = MutableStateFlow(readPc())
+  /** The PC in use. Every other feature talks to this one. */
   val pc: StateFlow<SavedPc?> = _pc.asStateFlow()
+
+  // v1.4.26: every paired PC (the current one included), so the phone can switch between them
+  // without pairing again. Kept as JSON under "pcList"; MACs (Wake-on-LAN) travel with each PC.
+  private val pcMacs = HashMap<Long, String>() // before _pcs: readPcList() fills it
+  private val _pcs = MutableStateFlow(readPcList())
+  val pcs: StateFlow<List<SavedPc>> = _pcs.asStateFlow()
+
+  private fun readPcList(): List<SavedPc> {
+    val raw = sp.getString("pcList", null)
+    val list = raw?.let { s ->
+      runCatching {
+        val arr = org.json.JSONArray(s)
+        (0 until arr.length()).mapNotNull { i ->
+          val o = arr.optJSONObject(i) ?: return@mapNotNull null
+          val key = o.optString("key").takeIf { it.isNotEmpty() }
+            ?.let { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) } ?: return@mapNotNull null
+          val token = o.optLong("token")
+          o.optString("mac").takeIf { it.isNotEmpty() }?.let { pcMacs[token] = it }
+          SavedPc(o.optString("host"), o.optString("name"), token, key, o.optString("relayId"), o.optString("relayUrl"))
+        }
+      }.getOrNull()
+    }.orEmpty()
+    // First start with the list: it holds the one PC paired before.
+    val cur = _pc.value
+    return if (cur != null && list.none { it.token == cur.token }) list + cur else list
+  }
+
+  private fun writePcList(list: List<SavedPc>) {
+    _pcs.value = list
+    val arr = org.json.JSONArray()
+    list.forEach { p ->
+      arr.put(org.json.JSONObject().apply {
+        put("host", p.host); put("name", p.name); put("token", p.token)
+        put("key", p.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) } ?: "")
+        put("relayId", p.relayId); put("relayUrl", p.relayUrl)
+        put("mac", pcMacs[p.token] ?: "")
+      })
+    }
+    sp.edit().putString("pcList", arr.toString()).apply()
+  }
+
+  /** Makes another saved PC the one in use (the caller reconnects). */
+  fun switchPc(token: Long) {
+    val target = _pcs.value.firstOrNull { it.token == token } ?: return
+    if (_pc.value?.token == token) return
+    savePc(target)
+    savePcMac(pcMacs[token])
+  }
+
+  /**
+   * Forgets a saved PC. Forgetting the one in use moves on to the next saved PC (returned, so
+   * the caller can connect to it), or leaves none.
+   */
+  fun forgetPc(token: Long): SavedPc? {
+    pcMacs.remove(token)
+    val wasCurrent = _pc.value?.token == token
+    writePcList(_pcs.value.filterNot { it.token == token })
+    if (!wasCurrent) return _pc.value
+    savePc(null)
+    val next = _pcs.value.firstOrNull() ?: return null
+    switchPc(next.token)
+    return _pc.value
+  }
 
   private fun readSettings() = Settings(
     pointerSpeed = sp.getFloat("pointerSpeed", 1.0f),
@@ -59,6 +125,7 @@ class Prefs(context: Context) {
     keepScreenOn = sp.getBoolean("keepScreenOn", true),
     theme = sp.getInt("theme", 0),
     tiltSteering = sp.getBoolean("tiltSteering", false),
+    gameRumble = sp.getBoolean("gameRumble", true),
     volumeKeysForSlides = sp.getBoolean("volumeKeysForSlides", true),
   )
 
@@ -75,6 +142,7 @@ class Prefs(context: Context) {
       .putBoolean("keepScreenOn", s.keepScreenOn)
       .putInt("theme", s.theme)
       .putBoolean("tiltSteering", s.tiltSteering)
+      .putBoolean("gameRumble", s.gameRumble)
       .putBoolean("volumeKeysForSlides", s.volumeKeysForSlides)
       .apply()
   }
@@ -108,6 +176,16 @@ class Prefs(context: Context) {
       pc
     }
     _pc.value = merged
+    // v1.4.26: keep the saved list in step. A re-pairing of the same PC (same name, new token)
+    // replaces its entry instead of adding a second one.
+    if (merged != null) {
+      val list = _pcs.value
+      val i = list.indexOfFirst { it.token == merged.token }.takeIf { it >= 0 }
+        ?: list.indexOfFirst { old != null && it.token == old.token && it.name.equals(merged.name, ignoreCase = true) }.takeIf { it >= 0 }
+      writePcList(if (i != null) list.toMutableList().apply { set(i, merged) } else list + merged)
+    } else if (old != null) {
+      writePcList(_pcs.value.filterNot { it.token == old.token })
+    }
     sp.edit().apply {
       if (merged == null) remove("pcHost").remove("pcName").remove("pcToken").remove("pcKey").remove("pcRelayId").remove("pcRelayUrl")
       else putString("pcHost", merged.host).putString("pcName", merged.name).putLong("pcToken", merged.token)
@@ -133,6 +211,13 @@ class Prefs(context: Context) {
   fun savePcMac(mac: String?) {
     if (_pcMac.value == mac) return
     _pcMac.value = mac
+    // Remembered per PC; a null here only clears the current slot (switching / re-pairing), the
+    // saved PC keeps its MAC until it is forgotten.
+    val cur = _pc.value
+    if (mac != null && cur != null && pcMacs[cur.token] != mac) {
+      pcMacs[cur.token] = mac
+      writePcList(_pcs.value)
+    }
     sp.edit().apply { if (mac == null) remove("pcMac") else putString("pcMac", mac) }.apply()
   }
 
@@ -214,6 +299,8 @@ class Prefs(context: Context) {
       "clipboard",
       "macros",
       "tasks",
+      "windows",
+      "mixer",
     )
 
     val MORE_ITEM_LABELS = mapOf(
@@ -227,6 +314,8 @@ class Prefs(context: Context) {
       "clipboard" to "Clipboard",
       "macros" to "Macros",
       "tasks" to "Task manager",
+      "windows" to "Windows & apps",
+      "mixer" to "Volume mixer",
     )
 
     private fun normalizeMoreOrder(raw: String?): List<String> {

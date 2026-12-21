@@ -246,6 +246,8 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
             }
         },
         proto::STREAM_TASKS => crate::tasks::serve(sec, &shared),
+        proto::STREAM_WINDOWS => crate::winlist::serve(sec),
+        proto::STREAM_MIXER => crate::mixer::serve(sec),
         proto::STREAM_PROJECT => crate::projector::serve(sec),
         proto::STREAM_DRAW => crate::draw::serve(sec),
         proto::STREAM_CLIP_GET => {

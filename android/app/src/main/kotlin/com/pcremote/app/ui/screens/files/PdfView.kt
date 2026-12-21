@@ -46,7 +46,7 @@ class PdfDoc private constructor(private val file: File, private val pfd: Parcel
   val aspects = FloatArray(pageCount) { 0.707f }
 
   private val cache = object : LruCache<Int, Bitmap>(
-    (Runtime.getRuntime().maxMemory() / 8).coerceIn(8L shl 20, 48L shl 20).toInt(),
+    (Runtime.getRuntime().maxMemory() / 8).coerceIn(8L shl 20, 24L shl 20).toInt(),
   ) {
     override fun sizeOf(key: Int, value: Bitmap) = value.byteCount
   }

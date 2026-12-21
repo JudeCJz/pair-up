@@ -27,6 +27,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Folder
@@ -600,6 +601,7 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
         Gap(12)
       }
       HorizontalDivider(Modifier.padding(horizontal = 24.dp))
+      SavedPcsList(current = pc, state = state, onPicked = onDismiss)
       // ListItem has its own 16dp inset; 8dp more lines it up with the 24dp header.
       val inset = Modifier.padding(horizontal = 8.dp)
       ListItem(modifier = inset, headlineContent = { Text("Address") }, supportingContent = { Text(pc.host) })
@@ -645,10 +647,83 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
           val wake = rememberWakePc()
           OutlinedButton(onClick = wake) { Text("Wake PC") }
         }
-        Button(onClick = onChangePc) { Text("Connect to another PC") }
+        Button(onClick = onChangePc) { Text("Add a PC") }
       }
     }
   }
+}
+
+/**
+ * v1.4.26: every saved PC, with a dot: the one in use shows its link (green / orange / red), the
+ * others green when they answered a quick scan of this network and red when not. Tap one to
+ * switch to it (no pairing needed); the X forgets it.
+ */
+@Composable
+private fun SavedPcsList(current: SavedPc, state: LinkState, onPicked: () -> Unit) {
+  val pcs by app.prefs.pcs.collectAsState()
+  if (pcs.size < 2) return
+  val context = LocalContext.current
+  // Names of the PCs that answered the scan (null while scanning).
+  val found by produceState<Set<String>?>(null) {
+    val names = HashSet<String>()
+    runCatching { kotlinx.coroutines.withTimeoutOrNull(2500) { Discovery.scan(context) { names += it.name.lowercase() } } }
+    value = names
+  }
+  var forget by remember { mutableStateOf<SavedPc?>(null) }
+  Text(
+    "YOUR PCS", style = MaterialTheme.typography.labelSmall, color = Jn.Muted,
+    modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 12.dp, bottom = 4.dp),
+  )
+  pcs.forEach { p ->
+    val inUse = p.token == current.token
+    Row(
+      Modifier.fillMaxWidth()
+        .clickable(enabled = !inUse) {
+          app.prefs.switchPc(p.token)
+          app.prefs.pc.value?.let { app.conn.start(it) }
+          onPicked()
+        }
+        .padding(start = 24.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      if (inUse) {
+        StatusDot(state, 10.dp)
+      } else {
+        val f = found
+        val color = when {
+          f == null -> Jn.Muted
+          p.name.lowercase() in f -> Color(0xFF22C55E)
+          else -> Color(0xFFEF4444)
+        }
+        Box(Modifier.size(10.dp).background(color, CircleShape))
+      }
+      Spacer(Modifier.size(14.dp))
+      Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+        Text(p.name, style = MaterialTheme.typography.bodyLarge, color = if (inUse) Jn.White else Jn.White.copy(alpha = 0.85f), maxLines = 1)
+        val sub = when {
+          inUse -> statusText(state)
+          found == null -> "Looking…"
+          p.name.lowercase() in found.orEmpty() -> "On this network. Tap to switch"
+          p.relayUrl.isNotEmpty() -> "Not on this network (Internet relay set up). Tap to switch"
+          else -> "Not found on this network"
+        }
+        Text(sub, style = MaterialTheme.typography.bodySmall, color = Jn.Muted, maxLines = 1)
+      }
+      if (!inUse) {
+        IconButton(onClick = { forget = p }) { Icon(Icons.Filled.Close, "Forget ${p.name}", tint = Jn.Muted) }
+      }
+    }
+  }
+  forget?.let { p ->
+    AlertDialog(
+      onDismissRequest = { forget = null },
+      title = { Text("Forget ${p.name}?") },
+      text = { Text("To use this PC again you'll need to pair it with its PIN or QR code.") },
+      confirmButton = { TextButton(onClick = { app.prefs.forgetPc(p.token); forget = null }) { Text("Forget", color = Jn.Red) } },
+      dismissButton = { TextButton(onClick = { forget = null }) { Text("Cancel") } },
+    )
+  }
+  HorizontalDivider(Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
 }
 
 /**

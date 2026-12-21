@@ -271,6 +271,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
             last_house = Instant::now();
             srv.housekeeping();
         }
+        srv.push_rumble();
     }
 }
 
@@ -323,6 +324,15 @@ impl Server {
             sh.connected = names;
             drop(sh);
             notify_ui(NOTIFY_REFRESH);
+        }
+    }
+
+    /// Forwards games' gamepad rumble to the phones playing (within one 20 ms loop turn).
+    fn push_rumble(&mut self) {
+        for (token, large, small) in self.pads.due_rumble() {
+            if let Some(peer) = self.sessions.get(&token).map(|s| s.peer) {
+                self.reply(token, peer, proto::RUMBLE, 0, &[large, small]);
+            }
         }
     }
 

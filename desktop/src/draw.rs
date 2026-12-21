@@ -1,4 +1,4 @@
-//! DRAW stream (kind 13, v1.4.2): strokes drawn on the phone, shown over the PC's primary
+//! DRAW stream (kind 13, v1.4.2): strokes drawn on the phone, shown over the PC's viewed (else primary)
 //! monitor in a transparent, click-through, always-on-top layer. Because it is a real window,
 //! the drawings also show up in the screen view video. Closing the stream removes them.
 //!
@@ -207,14 +207,16 @@ pub fn serve(mut s: Secure) -> std::io::Result<()> {
         return s.send(&[0]);
     }
     let _guard = Guard;
-    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    // Over the monitor the phone is viewing (the primary when nothing is streamed).
+    let (l, t, r, b) = crate::screen::view_rect();
+    let (w, h) = (r - l, b - t);
     if w <= 0 || h <= 0 {
         return s.send(&[0]);
     }
     let canvas = Arc::new(Mutex::new(Canvas::new(w, h)));
     let (tx, rx) = channel::<usize>();
     let c2 = canvas.clone();
-    let th = std::thread::Builder::new().name("draw-window".into()).spawn(move || window_thread(c2, w, h, tx))?;
+    let th = std::thread::Builder::new().name("draw-window".into()).spawn(move || window_thread(c2, l, t, w, h, tx))?;
     let hwnd = rx.recv().unwrap_or(0);
     if hwnd == 0 {
         let _ = th.join();
@@ -269,11 +271,12 @@ impl Painter {
     fn show(&self, hwnd: HWND, dirty: Option<&RECT>) {
         let size = SIZE { cx: self.w, cy: self.h };
         let origin = POINT { x: 0, y: 0 };
+        // pptDst null: keep the window where it was created (over the viewed monitor).
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
         let info = UPDATELAYEREDWINDOWINFO {
             cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
             hdcDst: std::ptr::null_mut(),
-            pptDst: &origin,
+            pptDst: std::ptr::null(),
             psize: &size,
             hdcSrc: self.mem_dc,
             pptSrc: &origin,
@@ -314,7 +317,7 @@ fn w_str(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn window_thread(canvas: Arc<Mutex<Canvas>>, w: i32, h: i32, ready: std::sync::mpsc::Sender<usize>) {
+fn window_thread(canvas: Arc<Mutex<Canvas>>, x: i32, y: i32, w: i32, h: i32, ready: std::sync::mpsc::Sender<usize>) {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
         let class = w_str("PCRemoteDraw");
@@ -336,8 +339,8 @@ fn window_thread(canvas: Arc<Mutex<Canvas>>, w: i32, h: i32, ready: std::sync::m
             class.as_ptr(),
             w_str("PC Remote drawing").as_ptr(),
             WS_POPUP,
-            0,
-            0,
+            x,
+            y,
             w,
             h,
             std::ptr::null_mut(),

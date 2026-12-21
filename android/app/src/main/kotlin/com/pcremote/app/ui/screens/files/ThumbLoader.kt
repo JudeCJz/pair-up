@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
  */
 class ThumbLoader(context: Context) : Closeable {
   private val app = context.applicationContext
-  private val cacheBytes = (Runtime.getRuntime().maxMemory() / 16).coerceIn(4L shl 20, 32L shl 20).toInt()
+  private val cacheBytes = (Runtime.getRuntime().maxMemory() / 16).coerceIn(4L shl 20, 16L shl 20).toInt()
   private val cache = object : LruCache<String, Bitmap>(cacheBytes) {
     override fun sizeOf(key: String, value: Bitmap) = value.byteCount
   }

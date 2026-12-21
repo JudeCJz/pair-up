@@ -66,6 +66,7 @@ times; the PC ignores duplicate seqs. Everything else is latest-state-wins.
 | `0x22` COMBO | R | n u8, n x vk u16 | press in order, release in reverse |
 | `0x30` GAMEPAD | | buttons u16 (XInput bits), lt u8, rt u8, lx, ly, rx, ry i16 | full state, older seqs dropped; up to 4 pads |
 | `0x31` GAMEPAD_OFF | R | none | unplug this phone's virtual pad |
+| `0x32` RUMBLE | | large u8, small u8 | v1.4.26, PC to phone: the force feedback a game sets on this phone's virtual pad (0..255 per motor). Sent on change; non-zero values are repeated every 1.5 s. The phone vibrates for at most 2 s per packet, so it stops by itself if the link drops |
 | `0x40` SYSTEM | R | action u8 | 1 lock, 2 sleep, 3 shut down (20 s), 4 restart (20 s), 5 cancel shutdown, 6 sign out, 7 display off |
 | `0x41` UNLOCK | | UTF-8 PIN or password (1-128 bytes) | v1.4. Not ACKed: the phone resends with the SAME seq until it gets `0x42`. PC answers `0x42` UNLOCK_REPLY status u8: 0 typed on the lock screen, 1 PC is not locked (nothing typed), 2 lock screen control not set up on the PC, 3 failed. A resend with an already answered seq gets the same status and is never typed again; a resend while it is still typing gets no answer yet; an older seq is ignored |
 | `0x42` UNLOCK_REPLY | | status u8 | PC to phone, same seq as the UNLOCK it answers |
@@ -85,7 +86,7 @@ After that every message in both directions is one frame:
 
 | kind | name | exchange |
 |---|---|---|
-| 1 | Screen | phone sends quality u8 (0 full, 1 half) + fps u8 in one frame. PC sends frames: 1 CONFIG (w u16, h u16), 2 FRAME (flags u8 bit0 keyframe, cursor x u16, y u16, H.264 Annex-B), 3 CURSOR (x u16, y u16). Phone may send a frame starting with byte `1` = keyframe please |
+| 1 | Screen | phone sends quality u8 (0 full, 1 half) + fps u8 (+ optional monitor index u8, 0 = primary, from kind 21) in one frame. PC sends frames: 1 CONFIG (w u16, h u16), 2 FRAME (flags u8 bit0 keyframe, cursor x u16, y u16, H.264 Annex-B), 3 CURSOR (x u16, y u16). Phone may send a frame starting with byte `1` = keyframe please |
 | 2 | Audio | PC sends 1 FORMAT (rate u32, channels u8 = 2) in one frame, then 2 PCM (s16le stereo) per frame |
 | 3 | Upload | phone frame: name_len u16, name UTF-8, size u64; then data frames. PC replies `[0]`. Saved to Downloads\PC Remote, name sanitised, never overwrites |
 | 4 | Download | PC frame: count u16. Per queued file: frame `name_len u16, name, size u64`, then data frames |
@@ -97,7 +98,7 @@ After that every message in both directions is one frame:
 | 10 | Photo (v1.4) | Laptop camera. Phone sends nothing. PC replies one frame: exactly 8 bytes = PNG size u64, then PNG bytes in frames of up to 256 KB; `[0xFF]` = turned off in the tray; `[0x01]` + UTF-8 message = error (no camera, blocked in Windows privacy settings, in use by another app, no picture within 20 s). An error reply is never 8 bytes long. The PC also saves the PNG as `%USERPROFILE%\Pictures\PC Remote\PC Remote Photo YYYY-MM-DD HH.MM.SS.png` (PC local time) and shows a notification |
 | 11 | Tasks (v1.4) | Task manager, one open stream, one reply per request frame. `[0]` list -> `[0] count u16`, then per process `pid u32, cpu_tenths u16` (share of the whole machine x10, 125 = 12.5 %), `mem_mb u32` (working set), `app u8` (1 = has a visible top-level window), `name` (u16 len + UTF-8, exe name without `.exe`), `title` (u16 len + UTF-8, first window title or empty). Sorted by CPU, then memory. CPU is measured between this list and the previous one (the first list on a stream waits 400 ms for a second reading). Processes the PC can't open are listed with 0 CPU / 0 MB. `[1] pid u32` end task -> `[0]` ok, `[1]` failed or protected, `[0xFF]` power controls off. Any other request -> `[1]` |
 | 12 | Project (v1.4) | Phone to PC pictures. Phone first frame: `mode u8` (1 phone screen, 2 phone camera, 3 one photo) + UTF-8 title. Then `[1]` + JPEG (upright, <= 1920 px long side) per picture, and `[2, 1]` / `[2, 0]` = mirror left-right on / off. PC shows the newest picture in a window titled `PC Remote: <title>` (letterboxed on black, double-click = full screen, Esc leaves full screen, F11 toggles). PC sends `[1]` (credit) for every picture once it is drawn or replaced by a newer one; the phone keeps at most 2 pictures in flight. When the user closes the window the PC sends `[0]` and closes the stream. If the phone ends the stream, a live view (mode 1, 2) closes; a single photo (mode 3) stays on screen until the user closes it. `[0]` right after the hello = can't show pictures now (more than 4 windows open, or no image decoder) |
-| 13 | Draw (v1.4.2) | PC replies `[1]` ready or `[0]` can't. Phone sends `[1, color u32 ARGB, width u16 (1/1000 of the screen height), x u16, y u16]` start stroke, `[2, n u8, n x (x u16, y u16)]` points (n <= 64), `[3]` end stroke, `[4]` undo, `[5]` clear, `[6]` keepalive (every 10 s). x, y are 0..65535 over the primary monitor. The PC shows the strokes in a click-through, always-on-top transparent layer (so they also appear in the screen view); closing the stream, or 45 s without any frame, removes it. At most 2 at once |
+| 13 | Draw (v1.4.2) | PC replies `[1]` ready or `[0]` can't. Phone sends `[1, color u32 ARGB, width u16 (1/1000 of the screen height), x u16, y u16]` start stroke, `[2, n u8, n x (x u16, y u16)]` points (n <= 64), `[3]` end stroke, `[4]` undo, `[5]` clear, `[6]` keepalive (every 10 s). x, y are 0..65535 over the screen-view monitor (see below). The PC shows the strokes in a click-through, always-on-top transparent layer (so they also appear in the screen view); closing the stream, or 45 s without any frame, removes it. At most 2 at once |
 | 14 | Read (v1.4.2) | Random access to one file, to play videos / show pictures without downloading. Phone sends the path; PC replies `[1]` can't open or `[0, size u64, modified u64]`; then per request `[offset u64, len u32]` (len up to 1 MiB) one frame with the bytes (shorter at the end, empty past it) |
 | 15 | Thumbnails (v1.4.2) | Per request phone sends `[size u16, path UTF-8]`; PC replies `[0]` + PNG (Windows' own thumbnail, at most size px) or `[1]` none. One stream serves many requests |
 | 16 | Open in Explorer | Phone sends `path UTF-8`; PC opens folder (or selects file) in Windows Explorer and replies `[0]` ok or `[1]` failed |
@@ -105,9 +106,20 @@ After that every message in both directions is one frame:
 | 18 | Clipboard history | PC replies `[count u16, (len u32, utf8)...]` of recent copied text items |
 | 19 | Rename entry | Phone sends `[old_len u16, old_path, new_len u16, new_name]`; PC renames and replies `[0]` ok or `[1]` failed |
 | 20 | Delete entry | Phone sends `path UTF-8`; PC deletes file/folder and replies `[0]` ok or `[1]` failed |
+| 21 | Displays | PC replies one frame: JSON array `[{"index","name","width","height","left","top","primary"}]` of attached monitors (the index is what kind 1 takes) |
+| 22 | Open URL | Phone sends an `http(s)://` URL; PC opens it in the default browser. Reply `[0]` ok or `[1]` + UTF-8 error |
+| 23 | Run command | Phone sends a command line; PC runs `cmd /C` it without a window. Reply as kind 22 |
+| 24 | List apps | PC replies JSON `[{"name","path"}]`: Start menu shortcuts (all users + this user), up to 120, sorted |
+| 25 | Launch app | Phone sends JSON `{"path","args"}`; PC opens it with ShellExecute. Reply as kind 22 |
+| 26 | Display mode | Phone sends `clone`, `extend`, `internal` or `external` (DisplaySwitch). Reply as kind 22 |
+| 27 | Windows (v1.4.26) | One open stream, one reply per request. `[0]` list -> `[0] count u16`, per window (Z order, like Alt+Tab): `id u64` (HWND), `flags u8` (bit0 minimized, bit1 maximized, bit2 foreground), `title`, `app` (u16 len + UTF-8; exe name without `.exe`). `[1, id u64, action u8]` 0 focus, 1 minimize, 2 maximize / restore, 3 close (WM_CLOSE, like the X button) -> `[0]` ok or `[1]`. Only visible, unowned, uncloaked, titled windows that aren't PC Remote's own can be acted on |
+| 28 | Mixer (v1.4.26) | One open stream. `[0]` list -> `[0] master u8 (0..100), master mute u8, app count u16`, per app `pid u32, volume u8, mute u8, name` (pid 0 = system sounds; one row per process), then `device count u8`, per playback device `default u8, id, name` (strings u16 len + UTF-8). `[1, pid u32, vol u8]` app volume, `[2, pid u32, mute u8]` app mute, `[3, vol u8]` master, `[4, mute u8]` master mute, `[5] + device id UTF-8` default playback device (all three roles, via IPolicyConfig) -> `[0]` ok or `[1]` |
 
 Kinds 7, 8, 14, 15, 16, 17, 19 and 20 are refused with `[0xFF]` unless "Allow phones to browse and download files" is on
-in the tray menu. Kind 10 is refused with `[0xFF]` unless "Allow phones to take camera photos" is on (default on).
+in the tray menu, and kinds 22-25 answer `[1] Disabled on PC` (24: `[]`) without it.
+
+**Screen-view monitor (v1.4.26):** ABS_MOVE, TOUCH and Draw coordinates (0..65535) are over the monitor the newest
+Screen stream shows; when no stream runs, over the primary monitor. Kind 10 is refused with `[0xFF]` unless "Allow phones to take camera photos" is on (default on).
 Ending tasks (kind 11, `[1]`) needs "Allow power controls"; listing always works. Never ended: pid 0 and 4, csrss,
 wininit, winlogon, lsass, smss, services, svchost, fontdrvhost, dwm, MsMpEng, System, Registry, PCRemoteUnlock and
 PC Remote itself.

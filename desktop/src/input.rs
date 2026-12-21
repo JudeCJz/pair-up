@@ -66,36 +66,37 @@ fn unicode(unit: u16, down: bool) -> INPUT {
     i
 }
 
-/// Maps normalized primary-monitor coordinates (0..65535) to virtual-desktop absolute
-/// coordinates (0..65535), avoiding double integer floor truncation on single-monitor setups
-/// and using rounded division on multi-monitor setups.
-fn compute_abs_coords(nx: u16, ny: u16, pw: i32, ph: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
-    if pw == vw && ph == vh && vx == 0 && vy == 0 {
+/// Maps normalized coordinates over a monitor (0..65535; monitor at mx, my, size mw x mh in desktop
+/// pixels) to virtual-desktop absolute coordinates (0..65535). A single monitor that is the whole
+/// virtual desktop passes straight through, so nothing is lost to double rounding.
+#[allow(clippy::too_many_arguments)]
+fn compute_abs_coords(nx: u16, ny: u16, mx: i32, my: i32, mw: i32, mh: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> (i32, i32) {
+    if mw == vw && mh == vh && mx == vx && my == vy {
         return (nx as i32, ny as i32);
     }
-    let pw = pw.max(2) as i64;
-    let ph = ph.max(2) as i64;
+    let mw = mw.max(2) as i64;
+    let mh = mh.max(2) as i64;
     let vw = vw.max(2) as i64;
     let vh = vh.max(2) as i64;
-    let px = (nx as i64 * (pw - 1) + 65535 / 2) / 65535;
-    let py = (ny as i64 * (ph - 1) + 65535 / 2) / 65535;
+    let px = mx as i64 + (nx as i64 * (mw - 1) + 65535 / 2) / 65535;
+    let py = my as i64 + (ny as i64 * (mh - 1) + 65535 / 2) / 65535;
     let ax = (((px - vx as i64) * 65535 + (vw - 1) / 2) / (vw - 1)) as i32;
     let ay = (((py - vy as i64) * 65535 + (vh - 1) / 2) / (vh - 1)) as i32;
     (ax, ay)
 }
 
-/// Moves the pointer to a point on the primary monitor given as 0..65535 in both axes
-/// (the screen-view stream shows the primary monitor).
+/// Moves the pointer to a point on the screen-view monitor (the one being streamed, else the
+/// primary) given as 0..65535 in both axes.
 pub fn move_to(nx: u16, ny: u16) {
     if route(|| Ev::Abs(nx, ny)) {
         return;
     }
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
     unsafe {
-        let (pw, ph) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+        let (l, t, r, b) = crate::screen::view_rect();
         let (vx, vy) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let (vw, vh) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
-        let (ax, ay) = compute_abs_coords(nx, ny, pw, ph, vx, vy, vw, vh);
+        let (ax, ay) = compute_abs_coords(nx, ny, l, t, r - l, b - t, vx, vy, vw, vh);
         send(&[mouse(ax, ay, 0, (MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK) as u32)]);
     }
 }

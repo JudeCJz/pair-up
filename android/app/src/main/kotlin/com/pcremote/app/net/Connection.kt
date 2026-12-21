@@ -48,6 +48,8 @@ object Proto {
   const val COMBO = 0x22
   const val GAMEPAD = 0x30
   const val GAMEPAD_OFF = 0x31
+  /** v1.4.26, PC to phone: large motor u8, small motor u8 of this phone's virtual pad. */
+  const val RUMBLE = 0x32
   const val SYSTEM = 0x40
   const val MEDIA_INFO = 0x50
   const val MEDIA_INFO_REPLY = 0x51
@@ -83,6 +85,10 @@ object Proto {
   const val STREAM_SCREENSHOT = 9
   const val STREAM_PHOTO = 10
   const val STREAM_TASKS = 11
+  /** v1.4.26: window switcher (list, focus, minimize, maximize, close). */
+  const val STREAM_WINDOWS = 27
+  /** v1.4.26: volume mixer (per-app volume / mute, master, playback device). */
+  const val STREAM_MIXER = 28
   const val STREAM_PROJECT = 12
   /** v1.4.2: draw over the PC screen (see PROTOCOL.md, stream kind 13). */
   const val STREAM_DRAW = 13
@@ -391,6 +397,7 @@ class Connection(private val context: Context) {
         _state.value = LinkState.Online(rtt)
       }
       Proto.ACK -> pending.remove(s)
+      Proto.RUMBLE -> if (p.size >= 2) Rumble.play(context, p[0].toInt() and 0xFF, p[1].toInt() and 0xFF)
       Proto.MEDIA_INFO_REPLY -> if (p.size >= 7) runCatching {
         val vol = bb.get().toInt() and 0xFF
         val muted = bb.get().toInt() != 0

@@ -58,3 +58,22 @@ Files: `ui/PowerRow.kt` (`PowerBar`), `data/Prefs.kt` (`powerOrder`, `powerHidde
 `cd android; .\gradlew.bat :app:compileDebugKotlin`, then on a phone: pinch a piece at the
 screen edge bigger and smaller (it returns to where it was), long-press Shift (locks, letters
 uppercase), tap Win (Start opens), hold Ctrl + tap C (copies, Ctrl not locked).
+
+## v1.4.26 additions (phone + PC)
+- **Several PCs**: `Prefs.pcs` (JSON `pcList`, MAC per PC) next to `Prefs.pc` (the one in use, which
+  every feature reads). `savePc` upserts into the list (same token, or same name on re-pair);
+  `switchPc(token)`, `forgetPc(token)` (forgetting the current one moves to the next). Device sheet
+  "Your PCs": current = link dot, others green/red from a 2.5 s `Discovery.scan`.
+- **Rumble**: PC `gamepad.rs` asks ViGEm for X360 notifications (crate feature
+  `unstable_xtarget_notification`), `Server::push_rumble` sends UDP `0x32 RUMBLE [large, small]` on
+  change and repeats non-zero every 1.5 s. Phone `net/Rumble.kt` vibrates max 2 s per packet
+  (amplitude or pulses), setting "Game rumble vibrates the phone", permission VIBRATE.
+- **Windows & apps**: PC `winlist.rs` (stream 27, list / focus / minimize / maximize / close).
+  Phone `tasks/WindowsScreen.kt` via `tasks/RequestClient.kt`; apps tab uses streams 24/25.
+- **Volume mixer**: PC `mixer.rs` (stream 28; WASAPI sessions, IPolicyConfig vtable slot 13 for
+  the default device). Phone `tasks/MixerScreen.kt`; sliders resend the final value on release.
+- **Multi-monitor**: `screen.rs` `VIEW_RECT` = monitor of the newest screen stream (cleared by its
+  guard); `input::move_to`, `touch.rs` and `draw.rs` map 0..65535 onto it. Phone Screen view dock
+  button cycles monitors (`display` state, one `DrawClient` per monitor).
+- PC RAM: tray ~19 MB working set, service ~14 MB. Phone: PC photo / screenshot previews decode at
+  most ~2.1 MP; thumbnail cache cap 16 MB, PDF page cache 24 MB (both freed when their screen closes).
