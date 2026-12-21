@@ -484,9 +484,9 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
 @Composable
 private fun PhoneListItem(entry: PhoneEntry, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
   val context = LocalContext.current
-  val isImg = entry.mime.startsWith("image/")
-  val thumb by produceState<ImageBitmap?>(null, entry.uri, isImg) {
-    if (isImg) value = withContext(Dispatchers.IO) { Gallery.decode(context, entry.uri, 160)?.asImageBitmap() }
+  val isMedia = entry.mime.startsWith("image/") || entry.mime.startsWith("video/")
+  val thumb by produceState<ImageBitmap?>(null, entry.uri, isMedia) {
+    if (isMedia) value = withContext(Dispatchers.IO) { decodePhoneThumb(context, entry, 160)?.asImageBitmap() }
   }
   val dateStr = remember(entry.dateMs) { SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(entry.dateMs)) }
   val shape = RoundedCornerShape(14.dp)
@@ -523,9 +523,9 @@ private fun PhoneListItem(entry: PhoneEntry, selected: Boolean, onClick: () -> U
 @Composable
 private fun PhoneGridItem(entry: PhoneEntry, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
   val context = LocalContext.current
-  val isImg = entry.mime.startsWith("image/")
-  val thumb by produceState<ImageBitmap?>(null, entry.uri, isImg) {
-    if (isImg) value = withContext(Dispatchers.IO) { Gallery.decode(context, entry.uri, 380)?.asImageBitmap() }
+  val isMedia = entry.mime.startsWith("image/") || entry.mime.startsWith("video/")
+  val thumb by produceState<ImageBitmap?>(null, entry.uri, isMedia) {
+    if (isMedia) value = withContext(Dispatchers.IO) { decodePhoneThumb(context, entry, 380)?.asImageBitmap() }
   }
   val dateStr = remember(entry.dateMs) { SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(entry.dateMs)) }
   val shape = RoundedCornerShape(Ui.SurfaceRadius)
@@ -655,6 +655,27 @@ private fun PhoneImageViewerDialog(
       },
       dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
     )
+  }
+}
+
+private fun decodePhoneThumb(context: Context, entry: PhoneEntry, maxEdge: Int): android.graphics.Bitmap? {
+  if (entry.mime.startsWith("image/")) return Gallery.decode(context, entry.uri, maxEdge)
+  if (!entry.mime.startsWith("video/")) return null
+  if (android.os.Build.VERSION.SDK_INT >= 29) {
+    val bmp = runCatching {
+      context.contentResolver.loadThumbnail(entry.uri, android.util.Size(maxEdge, maxEdge), null)
+    }.getOrNull()
+    if (bmp != null) return bmp
+  }
+  val mmr = android.media.MediaMetadataRetriever()
+  return try {
+    mmr.setDataSource(context, entry.uri)
+    mmr.getFrameAtTime(1_000_000L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+      ?: mmr.getFrameAtTime(0L)
+  } catch (_: Exception) {
+    null
+  } finally {
+    runCatching { mmr.release() }
   }
 }
 

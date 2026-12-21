@@ -117,6 +117,7 @@ fun SecondDisplayScreen(
   var error by remember { mutableStateOf<String?>(null) }
   var modeBusy by remember { mutableStateOf(false) }
   var modeNote by remember { mutableStateOf<String?>(null) }
+  var askExtendDriver by remember { mutableStateOf(false) }
 
   // Cast phone to PC state (inline, no extra page)
   val projState by Projector.state.collectAsState()
@@ -487,14 +488,34 @@ fun SecondDisplayScreen(
       }
     }
 
-    // 4. Windows display mode (Extend only)
-    SectionTitle("WINDOWS DISPLAY MODE")
+    // 4. Extend PC desktop to phone
+    SectionTitle("EXTEND TO PHONE")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
       OutlinedButton(
         enabled = !modeBusy,
-        onClick = { applyDisplayMode("extend", "Extend") },
+        onClick = {
+          if (displays.size >= 2) {
+            ClickSound.play(ClickTone.ACTION)
+            modeBusy = true
+            modeNote = null
+            scope.launch {
+              val ok = runCatching { withContext(Dispatchers.IO) { Streams.setDisplayMode(context, "extend") } }
+                .getOrElse { false }
+              modeBusy = false
+              if (ok) {
+                delay(350)
+                onOpenDisplay(1)
+              } else {
+                modeNote = "Could not switch Windows to Extend mode"
+              }
+            }
+          } else {
+            ClickSound.play(ClickTone.SOFT)
+            askExtendDriver = true
+          }
+        },
         modifier = Modifier.fillMaxWidth(),
-      ) { Text("Extend") }
+      ) { Text("Use phone as extended monitor") }
       if (modeBusy) {
         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Jn.Red)
       }
@@ -530,6 +551,32 @@ fun SecondDisplayScreen(
         TextButton(onClick = { cameraBlocked = false; openAppSettingsForCast(context) }) { Text("App settings", color = Jn.Red) }
       },
       dismissButton = { TextButton(onClick = { cameraBlocked = false }) { Text("Cancel", color = Jn.Muted) } },
+    )
+  }
+  if (askExtendDriver) {
+    AlertDialog(
+      onDismissRequest = { askExtendDriver = false },
+      containerColor = Jn.Dialog,
+      titleContentColor = Jn.White,
+      textContentColor = Jn.Muted,
+      title = { Text("Virtual display needed on PC") },
+      text = {
+        Text(
+          "Windows needs a second monitor or a Virtual Display Driver (IddCx) to create an extended desktop.\n\n" +
+            "Install a free Virtual Display Driver on your PC, then tap Refresh — Monitor 2 will appear above and stream to your phone."
+        )
+      },
+      confirmButton = {
+        TextButton(onClick = {
+          askExtendDriver = false
+          scope.launch {
+            withContext(Dispatchers.IO) {
+              runCatching { Streams.openUrl(context, "https://github.com/VirtualDrivers/Virtual-Display-Driver/releases") }
+            }
+          }
+        }) { Text("Open driver page on PC", color = Jn.Red) }
+      },
+      dismissButton = { TextButton(onClick = { askExtendDriver = false }) { Text("Close", color = Jn.Muted) } },
     )
   }
 }

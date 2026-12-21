@@ -249,11 +249,9 @@ private fun MediaCard() {
   val media by conn.media.collectAsState()
   val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
   val scope = rememberCoroutineScope()
-  var expanded by rememberSaveable { mutableStateOf(false) }
   var draggingVolume by remember { mutableStateOf(false) }
   var sliderVolume by remember { mutableFloatStateOf((media?.volume ?: 50).toFloat()) }
   var optimisticPlaying by remember { mutableStateOf<Boolean?>(null) }
-  var optimisticMuted by remember { mutableStateOf<Boolean?>(null) }
 
   LaunchedEffect(Unit) {
     lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
@@ -265,7 +263,6 @@ private fun MediaCard() {
   }
   LaunchedEffect(media) {
     optimisticPlaying = null
-    optimisticMuted = null
   }
   LaunchedEffect(media?.volume, draggingVolume) {
     if (!draggingVolume) {
@@ -274,14 +271,11 @@ private fun MediaCard() {
   }
 
   val playing = optimisticPlaying ?: (media?.playing == true)
-  val muted = optimisticMuted ?: (media?.muted == true)
 
   fun sendMediaKey(vk: Int) {
     ClickSound.play(ClickTone.ACTION)
-    when (vk) {
-      com.pcremote.app.data.Vk.PLAY_PAUSE -> optimisticPlaying = !playing
-      com.pcremote.app.data.Vk.STOP -> optimisticPlaying = false
-      com.pcremote.app.data.Vk.VOL_MUTE -> optimisticMuted = !muted
+    if (vk == com.pcremote.app.data.Vk.PLAY_PAUSE) {
+      optimisticPlaying = !playing
     }
     conn.tap(vk)
     scope.launch {
@@ -290,45 +284,31 @@ private fun MediaCard() {
     }
   }
 
-  val title = media?.title?.takeIf { it.isNotBlank() } ?: "Nothing playing"
+  val title = media?.title?.takeIf { it.isNotBlank() } ?: "Media"
   val artist = media?.artist?.takeIf { it.isNotBlank() }
 
   NeuCard(modifier = Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-      Row(
-        modifier = Modifier.fillMaxWidth().clickable { expanded = !expanded },
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-        Spacer(Modifier.size(16.dp))
-        Column(Modifier.weight(1f)) {
-          Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-          Text(
-            text = artist ?: if (playing) "Playing" else "Media controls",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
+    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.size(10.dp))
+        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        if (artist != null) {
+          Spacer(Modifier.size(8.dp))
+          Text(artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(
-          if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-          contentDescription = if (expanded) "Collapse" else "Expand",
-          tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
       }
-      Spacer(Modifier.height(10.dp))
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
       ) {
         IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.PREV_TRACK) }) {
-          Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous track", tint = Jn.White)
+          Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous", tint = Jn.White)
         }
         Box(
           modifier = Modifier
-            .size(44.dp)
+            .size(42.dp)
             .clip(CircleShape)
             .background(Jn.Red)
             .clickable { sendMediaKey(com.pcremote.app.data.Vk.PLAY_PAUSE) },
@@ -340,62 +320,41 @@ private fun MediaCard() {
             tint = Color.White,
           )
         }
-        IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.STOP) }) {
-          Icon(Icons.Filled.Stop, contentDescription = "Stop", tint = Jn.White)
-        }
         IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.NEXT_TRACK) }) {
-          Icon(Icons.Filled.SkipNext, contentDescription = "Next track", tint = Jn.White)
-        }
-        IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.VOL_MUTE) }) {
-          Icon(
-            if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
-            contentDescription = "Mute",
-            tint = if (muted) Jn.Red else Jn.White,
-          )
+          Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Jn.White)
         }
       }
-      AnimatedVisibility(
-        visible = expanded,
-        enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(spring(stiffness = Spring.StiffnessMediumLow)),
-        exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(spring(stiffness = Spring.StiffnessMedium)),
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Row(
-          modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-          IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.VOL_DOWN) }, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.AutoMirrored.Filled.VolumeDown, contentDescription = "Volume down", tint = Jn.Muted)
-          }
-          Slider(
-            value = sliderVolume,
-            onValueChange = {
-              draggingVolume = true
-              sliderVolume = it
-            },
-            onValueChangeFinished = {
-              draggingVolume = false
-              conn.setVolume(sliderVolume.toInt().coerceIn(0, 100))
-              conn.requestMediaInfo()
-            },
-            valueRange = 0f..100f,
-            modifier = Modifier.weight(1f),
-            colors = SliderDefaults.colors(
-              thumbColor = Jn.Red,
-              activeTrackColor = Jn.Red,
-              inactiveTrackColor = Jn.Raised,
-            ),
-          )
-          IconButton(onClick = { sendMediaKey(com.pcremote.app.data.Vk.VOL_UP) }, modifier = Modifier.size(36.dp)) {
-            Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "Volume up", tint = Jn.Muted)
-          }
-          Text(
-            text = "${sliderVolume.toInt()}%",
-            fontFamily = com.pcremote.app.ui.dotFamily(),
-            style = MaterialTheme.typography.bodySmall,
-            color = Jn.White,
-          )
-        }
+        Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = Jn.Muted, modifier = Modifier.size(18.dp))
+        Slider(
+          value = sliderVolume,
+          onValueChange = {
+            draggingVolume = true
+            sliderVolume = it
+          },
+          onValueChangeFinished = {
+            draggingVolume = false
+            conn.setVolume(sliderVolume.toInt().coerceIn(0, 100))
+            conn.requestMediaInfo()
+          },
+          valueRange = 0f..100f,
+          modifier = Modifier.weight(1f),
+          colors = SliderDefaults.colors(
+            thumbColor = Jn.Red,
+            activeTrackColor = Jn.Red,
+            inactiveTrackColor = Jn.Raised,
+          ),
+        )
+        Text(
+          text = "${sliderVolume.toInt()}%",
+          fontFamily = com.pcremote.app.ui.dotFamily(),
+          style = MaterialTheme.typography.bodySmall,
+          color = Jn.Muted,
+        )
       }
     }
   }

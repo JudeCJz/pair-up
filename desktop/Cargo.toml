@@ -1,6 +1,6 @@
 [package]
 name = "pcremote-desktop"
-version = "1.4.20"
+version = "1.4.21"
 edition = "2021"
 description = "PC Remote desktop companion (tray app)"
 

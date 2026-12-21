@@ -318,14 +318,28 @@ pub fn serve_thumbs(mut s: Secure) -> std::io::Result<()> {
 pub fn thumbnail_png(path: &str, size: i32) -> Option<Vec<u8>> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::SIZE;
-    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_THUMBNAILONLY};
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY};
     use windows_sys::Win32::Graphics::Gdi::*;
     if !Path::new(path).is_file() {
         return None;
     }
+    let is_video = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "m4v" | "mkv" | "webm" | "mov" | "avi" | "wmv" | "ts"))
+        .unwrap_or(false);
     unsafe {
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
-        let hbmp = factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_THUMBNAILONLY).ok()?;
+        let hbmp = factory
+            .GetImage(SIZE { cx: size, cy: size }, SIIGBF_THUMBNAILONLY)
+            .or_else(|_| {
+                if is_video {
+                    factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_RESIZETOFIT)
+                } else {
+                    Err(windows::core::Error::from_thread())
+                }
+            })
+            .ok()?;
         let hbmp = hbmp.0 as HBITMAP;
         let mut bm: BITMAP = std::mem::zeroed();
         let ok = GetObjectW(hbmp as HGDIOBJ, std::mem::size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) != 0;
