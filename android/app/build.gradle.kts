@@ -10,8 +10,8 @@ android {
     applicationId = "com.pcremote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 153
-    versionName = "1.4.13"
+    versionCode = 154
+    versionName = "1.4.14"
   }
 
   buildTypes {

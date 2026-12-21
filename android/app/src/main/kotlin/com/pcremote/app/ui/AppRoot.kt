@@ -241,12 +241,13 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 
   Scaffold(
     topBar = {
-      // JNToolz-style bar: pixel logo + "PC REMOTE" wordmark, connection chip, settings.
+      // JNToolz-style bar: dynamic tab/sub-tool header, connection dot, power, settings.
       val inMoreSub = tab == Tab.MORE.ordinal &&
         (com.pcremote.app.ui.screens.MoreNav.macros || com.pcremote.app.ui.screens.MoreNav.inSubPage)
-      val barTitle = if (inMoreSub) com.pcremote.app.ui.screens.MoreNav.subTitle ?: "" else Tab.entries[tab].title
-      val subBack = if (inMoreSub) com.pcremote.app.ui.screens.MoreNav.subBack else null
-      val subAction = if (inMoreSub) com.pcremote.app.ui.screens.MoreNav.subAction else null
+      val useSubHeader = tab == Tab.FILES.ordinal || inMoreSub
+      val barTitle = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subTitle ?: "" else Tab.entries[tab].title
+      val subBack = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subBack else null
+      val subAction = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subAction else null
       TopAppBar(
         expandedHeight = 52.dp,
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
@@ -359,6 +360,11 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
               .align(Alignment.BottomCenter)
               .fillMaxWidth()
               .padding(Ui.ScreenPadding),
+            onOpenScreenshots = {
+              tab = Tab.MORE.ordinal
+              com.pcremote.app.ui.screens.MoreNav.macros = false
+              com.pcremote.app.ui.screens.MoreNav.openPhonePictures = true
+            },
           )
         }
       }
@@ -369,6 +375,8 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     if (tab != Tab.MORE.ordinal) {
       com.pcremote.app.ui.screens.MoreNav.macros = false
       com.pcremote.app.ui.screens.MoreNav.inSubPage = false
+    }
+    if (tab != Tab.MORE.ordinal && tab != Tab.FILES.ordinal) {
       com.pcremote.app.ui.screens.MoreNav.subTitle = null
       com.pcremote.app.ui.screens.MoreNav.subBack = null
       com.pcremote.app.ui.screens.MoreNav.subAction = null
@@ -430,16 +438,8 @@ private fun ConnectionChip(pc: SavedPc, state: LinkState, onClick: () -> Unit) {
       .neuRaised(50.dp, elevation = 3.dp, color = Jn.Card)
       .semantics { stateDescription = statusText(state) },
   ) {
-    Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
       StatusDot(state)
-      Spacer(Modifier.size(8.dp))
-      Text(
-        pc.name,
-        style = MaterialTheme.typography.labelLarge,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.widthIn(max = 120.dp),
-      )
     }
   }
 }

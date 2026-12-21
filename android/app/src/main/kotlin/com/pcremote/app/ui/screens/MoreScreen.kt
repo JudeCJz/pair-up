@@ -87,7 +87,15 @@ fun MoreScreen(onGamepad: () -> Unit) {
   var showSlides by rememberSaveable { mutableStateOf(false) }
   var showScreenshots by rememberSaveable { mutableStateOf(false) }
   var showStorage by rememberSaveable { mutableStateOf(false) }
+  var storageInitialRoot by remember { mutableStateOf<com.pcremote.app.data.PhoneRoot?>(null) }
   var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
+  LaunchedEffect(MoreNav.openPhonePictures) {
+    if (MoreNav.openPhonePictures) {
+      MoreNav.openPhonePictures = false
+      storageInitialRoot = com.pcremote.app.data.PhoneRoot.PICTURES
+      showStorage = true
+    }
+  }
   val inSub = showSlides || showScreenshots || showStorage || clipboardHistory != null
   LaunchedEffect(inSub) { MoreNav.inSubPage = inSub }
 
@@ -100,7 +108,10 @@ fun MoreScreen(onGamepad: () -> Unit) {
     return
   }
   if (showStorage) {
-    PhoneStorageScreen(onBack = { showStorage = false })
+    PhoneStorageScreen(
+      initialRoot = storageInitialRoot,
+      onBack = { showStorage = false; storageInitialRoot = null },
+    )
     return
   }
   val context = LocalContext.current
@@ -148,7 +159,7 @@ fun MoreScreen(onGamepad: () -> Unit) {
     }
     OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
     OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
-    OpenCard(Icons.Filled.Folder, "Phone storage", "Saved Downloads & Pictures") { showStorage = true }
+    OpenCard(Icons.Filled.Folder, "Phone storage", "") { showStorage = true }
     SpeakerCard()
     ClipboardCard(onOpenHistory = { clipboardHistory = it })
     // v1.4 A entries

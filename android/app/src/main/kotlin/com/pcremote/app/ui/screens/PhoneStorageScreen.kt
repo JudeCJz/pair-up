@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.VideoFile
@@ -97,6 +99,7 @@ import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.NeuCard
 import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
+import com.pcremote.app.ui.neuPressed
 import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.rememberHaptic
 import java.text.SimpleDateFormat
@@ -109,11 +112,12 @@ import kotlinx.coroutines.withContext
 /** File browser for PC Remote's saved folders on the phone (Downloads/PC Remote & Pictures/PC Remote). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PhoneStorageScreen(onBack: () -> Unit) {
+fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val haptic = rememberHaptic()
-  var activeRoot by rememberSaveable { mutableStateOf<PhoneRoot?>(null) }
+  var activeRoot by rememberSaveable { mutableStateOf(initialRoot) }
+  LaunchedEffect(initialRoot) { if (initialRoot != null) activeRoot = initialRoot }
   var reloadKey by remember { mutableIntStateOf(0) }
   var loading by remember { mutableStateOf(false) }
   var entries by remember { mutableStateOf<List<PhoneEntry>>(emptyList()) }
@@ -123,18 +127,31 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
   var renameTarget by remember { mutableStateOf<PhoneEntry?>(null) }
   var renameText by remember { mutableStateOf("") }
   var deleteTarget by remember { mutableStateOf<PhoneEntry?>(null) }
+  var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+  var confirmDeleteSelected by remember { mutableStateOf(false) }
+  val selecting = selected.isNotEmpty()
   val browserPrefs = remember { context.getSharedPreferences("file_browser", Context.MODE_PRIVATE) }
   var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", false)) }
 
   val imageEntries = remember(entries) { entries.filter { it.mime.startsWith("image/") } }
 
+  fun toggle(e: PhoneEntry) {
+    val k = e.uri.toString()
+    selected = if (k in selected) selected - k else selected + k
+  }
+
   BackHandler {
-    if (activeRoot != null) activeRoot = null else onBack()
+    when {
+      selecting -> selected = emptySet()
+      activeRoot != null -> activeRoot = null
+      else -> onBack()
+    }
   }
 
   LaunchedEffect(activeRoot, reloadKey) {
     loading = true
     if (activeRoot == null) {
+      selected = emptySet()
       counts = withContext(Dispatchers.IO) {
         PhoneRoot.entries.associateWith { r ->
           val list = PhoneStorage.list(context, r)
@@ -143,6 +160,8 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
       }
     } else {
       entries = withContext(Dispatchers.IO) { PhoneStorage.list(context, activeRoot!!) }
+      val valid = entries.mapTo(HashSet()) { it.uri.toString() }
+      selected = selected.filterTo(HashSet()) { it in valid }
     }
     loading = false
   }
@@ -163,22 +182,71 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
       .onFailure { Toast.makeText(context, "No app to open ${e.name}", Toast.LENGTH_SHORT).show() }
   }
 
-  androidx.compose.runtime.DisposableEffect(activeRoot, gridView) {
-    MoreNav.subTitle = activeRoot?.title ?: "Phone storage"
-    MoreNav.subBack = { if (activeRoot != null) activeRoot = null else onBack() }
-    MoreNav.subAction = {
-      IconButton(onClick = { reloadKey++ }) {
-        Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White)
+  androidx.compose.runtime.DisposableEffect(activeRoot, gridView, selecting) {
+    if (selecting) {
+      MoreNav.subTitle = "${selected.size} selected"
+      MoreNav.subBack = { selected = emptySet() }
+      MoreNav.subAction = {
+        IconButton(onClick = {
+          selected = if (selected.size == entries.size) emptySet() else entries.mapTo(HashSet()) { it.uri.toString() }
+        }) {
+          Icon(Icons.Filled.SelectAll, "Select all", tint = Jn.White)
+        }
+        IconButton(onClick = {
+          val uris = entries.filter { it.uri.toString() in selected }.map { it.uri }
+          if (uris.isNotEmpty()) {
+            selected = emptySet()
+            scope.launch {
+              val ok = Transfers.send(context, uris)
+              Toast.makeText(context, if (ok) "Sent to PC" else "Couldn't send to PC", Toast.LENGTH_SHORT).show()
+            }
+          }
+        }) {
+          Icon(Icons.Filled.UploadFile, "Send to PC", tint = Jn.White)
+        }
+        IconButton(onClick = {
+          val sel = entries.filter { it.uri.toString() in selected }
+          val uris = ArrayList(sel.map { it.uri })
+          if (uris.isNotEmpty()) {
+            val intent = if (uris.size == 1) {
+              Intent(Intent.ACTION_SEND).apply {
+                type = sel.first().mime
+                putExtra(Intent.EXTRA_STREAM, uris.first())
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              }
+            } else {
+              Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                type = "*/*"
+                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+              }
+            }
+            runCatching { context.startActivity(Intent.createChooser(intent, "Share files")) }
+          }
+        }) {
+          Icon(Icons.Filled.Share, "Share selected", tint = Jn.White)
+        }
+        IconButton(onClick = { confirmDeleteSelected = true }) {
+          Icon(Icons.Filled.Delete, "Delete selected", tint = Jn.Red)
+        }
       }
-      IconButton(onClick = {
-        gridView = !gridView
-        browserPrefs.edit().putBoolean("grid_view", gridView).apply()
-      }) {
-        Icon(
-          if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-          if (gridView) "List view" else "Grid view",
-          tint = Jn.White,
-        )
+    } else {
+      MoreNav.subTitle = activeRoot?.title ?: "Phone storage"
+      MoreNav.subBack = { if (activeRoot != null) activeRoot = null else onBack() }
+      MoreNav.subAction = {
+        IconButton(onClick = { reloadKey++ }) {
+          Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White)
+        }
+        IconButton(onClick = {
+          gridView = !gridView
+          browserPrefs.edit().putBoolean("grid_view", gridView).apply()
+        }) {
+          Icon(
+            if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+            if (gridView) "List view" else "Grid view",
+            tint = Jn.White,
+          )
+        }
       }
     }
     onDispose {
@@ -186,6 +254,9 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
       MoreNav.subBack = null
       MoreNav.subAction = null
     }
+  }
+  LaunchedEffect(selected.size, selecting) {
+    if (selecting) MoreNav.subTitle = "${selected.size} selected"
   }
 
   Column(Modifier.fillMaxSize().background(Jn.Black)) {
@@ -247,7 +318,13 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           items(entries, key = { it.uri.toString() }) { entry ->
-            PhoneGridItem(entry, onClick = { openEntry(entry) }, onLongClick = { haptic(); menuTarget = entry })
+            val isSel = entry.uri.toString() in selected
+            PhoneGridItem(
+              entry,
+              selected = isSel,
+              onClick = { if (selecting) toggle(entry) else openEntry(entry) },
+              onLongClick = { haptic(); if (selecting) toggle(entry) else menuTarget = entry },
+            )
           }
         }
         else -> LazyColumn(
@@ -256,7 +333,13 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
           verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
           items(entries, key = { it.uri.toString() }) { entry ->
-            PhoneListItem(entry, onClick = { openEntry(entry) }, onLongClick = { haptic(); menuTarget = entry })
+            val isSel = entry.uri.toString() in selected
+            PhoneListItem(
+              entry,
+              selected = isSel,
+              onClick = { if (selecting) toggle(entry) else openEntry(entry) },
+              onLongClick = { haptic(); if (selecting) toggle(entry) else menuTarget = entry },
+            )
           }
         }
       }
@@ -284,12 +367,38 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
           Toast.makeText(context, if (ok) "Sent to PC" else "Couldn't send to PC", Toast.LENGTH_SHORT).show()
         }
       },
+      onSelect = { menuTarget = null; toggle(target) },
       onRename = {
         menuTarget = null
         renameText = target.name
         renameTarget = target
       },
       onDelete = { menuTarget = null; deleteTarget = target },
+    )
+  }
+
+  if (confirmDeleteSelected) {
+    val count = selected.size
+    AlertDialog(
+      onDismissRequest = { confirmDeleteSelected = false },
+      title = { Text("Delete $count ${if (count == 1) "file" else "files"}?") },
+      text = { Text("Selected files will be removed from this phone.") },
+      confirmButton = {
+        Button(
+          onClick = {
+            confirmDeleteSelected = false
+            val targets = entries.filter { it.uri.toString() in selected }
+            scope.launch {
+              val deleted = withContext(Dispatchers.IO) { targets.count { PhoneStorage.delete(context, it) } }
+              selected = emptySet()
+              reloadKey++
+              Toast.makeText(context, "Deleted $deleted", Toast.LENGTH_SHORT).show()
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+        ) { Text("Delete") }
+      },
+      dismissButton = { TextButton(onClick = { confirmDeleteSelected = false }) { Text("Cancel") } },
     )
   }
 
@@ -354,7 +463,7 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhoneListItem(entry: PhoneEntry, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun PhoneListItem(entry: PhoneEntry, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
   val context = LocalContext.current
   val isImg = entry.mime.startsWith("image/")
   val thumb by produceState<ImageBitmap?>(null, entry.uri, isImg) {
@@ -365,7 +474,8 @@ private fun PhoneListItem(entry: PhoneEntry, onClick: () -> Unit, onLongClick: (
   Row(
     Modifier
       .fillMaxWidth()
-      .neuRaised(14.dp, elevation = 3.dp)
+      .then(if (selected) Modifier.neuPressed(14.dp) else Modifier.neuRaised(14.dp, elevation = 3.dp))
+      .then(if (selected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
       .clip(shape)
       .combinedClickable(onClick = onClick, onLongClick = onLongClick)
       .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -392,7 +502,7 @@ private fun PhoneListItem(entry: PhoneEntry, onClick: () -> Unit, onLongClick: (
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhoneGridItem(entry: PhoneEntry, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun PhoneGridItem(entry: PhoneEntry, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
   val context = LocalContext.current
   val isImg = entry.mime.startsWith("image/")
   val thumb by produceState<ImageBitmap?>(null, entry.uri, isImg) {
@@ -403,7 +513,8 @@ private fun PhoneGridItem(entry: PhoneEntry, onClick: () -> Unit, onLongClick: (
   Column(
     Modifier
       .fillMaxWidth()
-      .neuRaised(Ui.SurfaceRadius, elevation = 4.dp)
+      .then(if (selected) Modifier.neuPressed(Ui.SurfaceRadius) else Modifier.neuRaised(Ui.SurfaceRadius, elevation = 4.dp))
+      .then(if (selected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
       .clip(shape)
       .combinedClickable(onClick = onClick, onLongClick = onLongClick)
       .padding(8.dp),
@@ -545,6 +656,7 @@ private fun PhoneEntryMenu(
   onOpen: () -> Unit,
   onShare: () -> Unit,
   onSendToPc: () -> Unit,
+  onSelect: () -> Unit,
   onRename: () -> Unit,
   onDelete: () -> Unit,
 ) {
@@ -552,6 +664,7 @@ private fun PhoneEntryMenu(
     StorageAction(Icons.AutoMirrored.Filled.OpenInNew, "Open", onClick = onOpen),
     StorageAction(Icons.Filled.UploadFile, "Send to PC", onClick = onSendToPc),
     StorageAction(Icons.Filled.Share, "Share", onClick = onShare),
+    StorageAction(Icons.Filled.SelectAll, "Select", onClick = onSelect),
     StorageAction(Icons.Filled.Edit, "Rename", onClick = onRename),
     StorageAction(Icons.Filled.Delete, "Delete", danger = true, onClick = onDelete),
   )

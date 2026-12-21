@@ -96,6 +96,7 @@ import kotlinx.coroutines.withContext
 object MoreNav {
   var macros by mutableStateOf(false)
   var inSubPage by mutableStateOf(false)
+  var openPhonePictures by mutableStateOf(false)
   var subTitle by mutableStateOf<String?>(null)
   var subBack by mutableStateOf<(() -> Unit)?>(null)
   var subAction by mutableStateOf<(@Composable () -> Unit)?>(null)

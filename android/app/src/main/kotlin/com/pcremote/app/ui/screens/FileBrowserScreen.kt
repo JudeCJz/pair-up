@@ -227,59 +227,42 @@ fun FileBrowserScreen(onBack: () -> Unit) {
     if (entry.dir) stack = stack + entry.path else viewing = entry
   }
 
+  DisposableEffect(folderTitle, currentPath, isStart, gridView) {
+    MoreNav.subTitle = folderTitle
+    MoreNav.subBack = ::goBack
+    MoreNav.subAction = {
+      if (!isStart) {
+        IconButton(onClick = { copyPath(currentPath) }) {
+          Icon(Icons.Filled.ContentCopy, contentDescription = "Copy folder path", tint = Jn.White)
+        }
+        IconButton(onClick = { sendToFolder(currentPath) }) {
+          Icon(Icons.Filled.UploadFile, contentDescription = "Send file here", tint = Jn.White)
+        }
+      }
+      IconButton(onClick = {
+        gridView = !gridView
+        browserPrefs.edit().putBoolean("grid_view", gridView).apply()
+      }) {
+        Icon(
+          imageVector = if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
+          contentDescription = if (gridView) "List view" else "Grid view",
+          tint = Jn.White,
+        )
+      }
+    }
+    onDispose {
+      MoreNav.subTitle = null
+      MoreNav.subBack = null
+      MoreNav.subAction = null
+    }
+  }
+
   Box(
     Modifier
       .fillMaxSize()
       .background(Jn.Black),
   ) {
     Column(Modifier.fillMaxSize()) {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(top = 8.dp, end = Ui.ScreenPadding),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-        IconButton(onClick = ::goBack) {
-          Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Jn.White)
-        }
-        Column(Modifier.weight(1f)) {
-          Text(
-            text = folderTitle,
-            style = MaterialTheme.typography.titleMedium,
-            color = Jn.White,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-          )
-          if (!isStart) {
-            Text(
-              text = currentPath,
-              style = MaterialTheme.typography.labelSmall,
-              color = Jn.Muted,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-            )
-          }
-        }
-        if (!isStart) {
-          IconButton(onClick = { copyPath(currentPath) }) {
-            Icon(Icons.Filled.ContentCopy, contentDescription = "Copy folder path", tint = Jn.White)
-          }
-          IconButton(onClick = { sendToFolder(currentPath) }) {
-            Icon(Icons.Filled.UploadFile, contentDescription = "Send file here", tint = Jn.White)
-          }
-        }
-        IconButton(onClick = {
-          gridView = !gridView
-          browserPrefs.edit().putBoolean("grid_view", gridView).apply()
-        }) {
-          Icon(
-            imageVector = if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-            contentDescription = if (gridView) "List view" else "Grid view",
-            tint = Jn.White,
-          )
-        }
-      }
-
       Box(
         modifier = Modifier
           .weight(1f)
@@ -924,6 +907,7 @@ private fun FolderConfirmDialog(f: FolderDownload) {
 internal fun TransferOverlay(
   state: TransferState,
   modifier: Modifier = Modifier,
+  onOpenScreenshots: (() -> Unit)? = null,
 ) {
   val shape = RoundedCornerShape(Ui.KeyRadius)
   Column(
@@ -971,11 +955,16 @@ internal fun TransferOverlay(
           Text(text = state.message, style = MaterialTheme.typography.bodySmall, color = Jn.White, modifier = Modifier.weight(1f))
           TextButton(onClick = {
             if (state.message.contains("screenshot", ignoreCase = true) || state.message.contains("Pictures", ignoreCase = true)) {
-              runCatching {
-                context.startActivity(
-                  Intent(Intent.ACTION_VIEW, android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                )
+              if (onOpenScreenshots != null) {
+                Transfers.clear()
+                onOpenScreenshots()
+              } else {
+                runCatching {
+                  context.startActivity(
+                    Intent(Intent.ACTION_VIEW, android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                  )
+                }
               }
             } else {
               openPhoneDownloads(context)
