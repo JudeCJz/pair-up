@@ -125,5 +125,14 @@ class Prefs(context: Context) {
     sp.edit().putInt("speakerBoostPct", v).apply()
   }
   // /v1.4.1 boost
+
+  private val _gamepadOverlayOpacity = MutableStateFlow(sp.getFloat("gamepad_overlay_opacity", 0.7f).coerceIn(0.2f, 1.0f))
+  val gamepadOverlayOpacity: StateFlow<Float> = _gamepadOverlayOpacity.asStateFlow()
+  fun setGamepadOverlayOpacity(opacity: Float) {
+    val v = opacity.coerceIn(0.2f, 1.0f)
+    if (_gamepadOverlayOpacity.value == v) return
+    _gamepadOverlayOpacity.value = v
+    sp.edit().putFloat("gamepad_overlay_opacity", v).apply()
+  }
   // /v1.4 A prefs
 }

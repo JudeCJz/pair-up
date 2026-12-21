@@ -133,7 +133,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Live controller state, written by the controls and read by the sender loop. */
-private class Pad {
+internal class Pad {
   var buttons by mutableIntStateOf(0)
   var lt by mutableIntStateOf(0)
   var rt by mutableIntStateOf(0)
@@ -163,7 +163,7 @@ private class Pad {
  * Every piece of the controller that can be moved and resized on its own (v1.4.1).
  * [aspect] = width / height; [minSize]..[maxSize] = height as a fraction of the pad area's height.
  */
-private enum class Piece(val id: String, val title: String, val aspect: Float, val minSize: Float, val maxSize: Float, val round: Boolean) {
+internal enum class Piece(val id: String, val title: String, val aspect: Float, val minSize: Float, val maxSize: Float, val round: Boolean) {
   LT("lt", "LT trigger", 2f, 0.10f, 0.32f, false),
   LB("lb", "LB bumper", 2f, 0.10f, 0.32f, false),
   RB("rb", "RB bumper", 2f, 0.10f, 0.32f, false),
@@ -181,13 +181,13 @@ private enum class Piece(val id: String, val title: String, val aspect: Float, v
 }
 
 /** Smallest piece on screen, whatever the saved fraction says. */
-private val MinPiece = 32.dp
+internal val MinPiece = 32.dp
 
 /**
  * Default layout for a pad area of [aspect] = width / height. Positions are worked out in units of
  * the area's height from the left edge, right edge or centre, so it fits any phone shape.
  */
-private fun defaultSpot(p: Piece, aspect: Float): PieceSpot {
+internal fun defaultSpot(p: Piece, aspect: Float): PieceSpot {
   val a = max(aspect, 1f)
   fun l(h: Float) = h / a
   fun r(h: Float) = 1f - h / a
@@ -211,14 +211,14 @@ private fun defaultSpot(p: Piece, aspect: Float): PieceSpot {
 }
 
 /** Allowed heights (fraction of [h]) for [p] in a [w] x [h] px area. */
-private fun sizeRange(p: Piece, w: Float, h: Float, minPx: Float): ClosedFloatingPointRange<Float> {
+internal fun sizeRange(p: Piece, w: Float, h: Float, minPx: Float): ClosedFloatingPointRange<Float> {
   val hi = min(p.maxSize, min(1f, w / (h * p.aspect)))
   val lo = min(max(p.minSize, minPx / h), hi)
   return lo..hi
 }
 
 /** Clamps size to the piece's range and the centre so the whole piece stays inside the area. */
-private fun clampSpot(p: Piece, s: PieceSpot, w: Float, h: Float, minPx: Float): PieceSpot {
+internal fun clampSpot(p: Piece, s: PieceSpot, w: Float, h: Float, minPx: Float): PieceSpot {
   val size = s.size.coerceIn(sizeRange(p, w, h, minPx))
   val hw = size * h * p.aspect / 2f / w
   val hh = size / 2f
@@ -570,23 +570,23 @@ private fun EditOverlay(p: Piece, selected: Boolean) {
 }
 
 @Composable
-private fun PieceContent(p: Piece, pad: Pad, height: Dp) {
+internal fun PieceContent(p: Piece, pad: Pad, height: Dp, consumeTouch: Boolean = false) {
   val fill = Modifier.fillMaxSize()
   when (p) {
-    Piece.LT -> Shoulder("LT", true, height, fill, onDown = { pad.lt = 255 }, onUp = { pad.lt = 0 })
-    Piece.LB -> Shoulder("LB", false, height, fill, onDown = { pad.set(PadButton.LB, true) }, onUp = { pad.set(PadButton.LB, false) })
-    Piece.RB -> Shoulder("RB", false, height, fill, onDown = { pad.set(PadButton.RB, true) }, onUp = { pad.set(PadButton.RB, false) })
-    Piece.RT -> Shoulder("RT", true, height, fill, onDown = { pad.rt = 255 }, onUp = { pad.rt = 0 })
+    Piece.LT -> Shoulder("LT", true, height, fill, consumeTouch, onDown = { pad.lt = 255 }, onUp = { pad.lt = 0 })
+    Piece.LB -> Shoulder("LB", false, height, fill, consumeTouch, onDown = { pad.set(PadButton.LB, true) }, onUp = { pad.set(PadButton.LB, false) })
+    Piece.RB -> Shoulder("RB", false, height, fill, consumeTouch, onDown = { pad.set(PadButton.RB, true) }, onUp = { pad.set(PadButton.RB, false) })
+    Piece.RT -> Shoulder("RT", true, height, fill, consumeTouch, onDown = { pad.rt = 255 }, onUp = { pad.rt = 0 })
     Piece.LS -> Stick("Left stick", fill, onMove = { x, y -> pad.lx = x; pad.ly = y }, onPress = { pad.set(PadButton.L3, it) })
     Piece.RS -> Stick("Right stick", fill, onMove = { x, y -> pad.rx = x; pad.ry = y }, onPress = { pad.set(PadButton.R3, it) })
     Piece.DPAD -> DPad(height, fill, pad)
-    Piece.Y -> FaceButton("Y", Color(0xFFEAB308), Color(0xFF0B1120), PadButton.Y, pad, height, fill)
-    Piece.X -> FaceButton("X", Color(0xFF2563EB), Color.White, PadButton.X, pad, height, fill)
-    Piece.B -> FaceButton("B", Color(0xFFDC2626), Color.White, PadButton.B, pad, height, fill)
-    Piece.A -> FaceButton("A", Color(0xFF16A34A), Color.White, PadButton.A, pad, height, fill)
-    Piece.BACK -> SmallPadButton("View", Icons.Filled.FilterNone, PadButton.BACK, pad, height, fill)
-    Piece.GUIDE -> SmallPadButton("Xbox", Icons.Filled.SportsEsports, PadButton.GUIDE, pad, height, fill)
-    Piece.START -> SmallPadButton("Menu", Icons.Filled.Menu, PadButton.START, pad, height, fill)
+    Piece.Y -> FaceButton("Y", Color(0xFFEAB308), Color(0xFF0B1120), PadButton.Y, pad, height, fill, consumeTouch)
+    Piece.X -> FaceButton("X", Color(0xFF2563EB), Color.White, PadButton.X, pad, height, fill, consumeTouch)
+    Piece.B -> FaceButton("B", Color(0xFFDC2626), Color.White, PadButton.B, pad, height, fill, consumeTouch)
+    Piece.A -> FaceButton("A", Color(0xFF16A34A), Color.White, PadButton.A, pad, height, fill, consumeTouch)
+    Piece.BACK -> SmallPadButton("View", Icons.Filled.FilterNone, PadButton.BACK, pad, height, fill, consumeTouch)
+    Piece.GUIDE -> SmallPadButton("Xbox", Icons.Filled.SportsEsports, PadButton.GUIDE, pad, height, fill, consumeTouch)
+    Piece.START -> SmallPadButton("Menu", Icons.Filled.Menu, PadButton.START, pad, height, fill, consumeTouch)
   }
 }
 
@@ -782,13 +782,14 @@ private fun ProfilesDialog(state: GamepadProfilesState, onDismiss: () -> Unit, o
 }
 
 @Composable
-private fun Shoulder(label: String, trigger: Boolean, height: Dp, modifier: Modifier, onDown: () -> Unit, onUp: () -> Unit) {
+private fun Shoulder(label: String, trigger: Boolean, height: Dp, modifier: Modifier, consumeTouch: Boolean = false, onDown: () -> Unit, onUp: () -> Unit) {
   val cs = MaterialTheme.colorScheme
   val r = height * 0.38f
   HoldButton(
     onDown, { onUp() }, modifier,
     description = if (trigger) "$label trigger" else "$label bumper",
     releaseOnExit = false,
+    consumeTouch = consumeTouch,
     shape = if (trigger) RoundedCornerShape(topStart = r, topEnd = r, bottomStart = r / 2, bottomEnd = r / 2) else RoundedCornerShape(r / 2),
     color = if (trigger) cs.primaryContainer else cs.surfaceContainerHigh,
   ) { pressed ->
@@ -798,20 +799,21 @@ private fun Shoulder(label: String, trigger: Boolean, height: Dp, modifier: Modi
 }
 
 @Composable
-private fun SmallPadButton(label: String, icon: ImageVector, bit: Int, pad: Pad, size: Dp, modifier: Modifier) {
+private fun SmallPadButton(label: String, icon: ImageVector, bit: Int, pad: Pad, size: Dp, modifier: Modifier, consumeTouch: Boolean = false) {
   HoldButton(
     { pad.set(bit, true) }, { pad.set(bit, false) }, modifier,
-    description = "$label button", releaseOnExit = false, shape = CircleShape,
+    description = "$label button", releaseOnExit = false, consumeTouch = consumeTouch, shape = CircleShape,
   ) { Icon(icon, null, Modifier.size((size * 0.42f).coerceIn(14.dp, 32.dp))) }
 }
 
 @Composable
-private fun FaceButton(label: String, color: Color, ink: Color, bit: Int, pad: Pad, size: Dp, modifier: Modifier) {
+private fun FaceButton(label: String, color: Color, ink: Color, bit: Int, pad: Pad, size: Dp, modifier: Modifier, consumeTouch: Boolean = false) {
   val font = (size.value * 0.4f).coerceIn(12f, 40f)
   HoldButton(
     { pad.set(bit, true) }, { pad.set(bit, false) }, modifier,
     description = "$label button",
     releaseOnExit = false,
+    consumeTouch = consumeTouch,
     shape = CircleShape,
     color = color.copy(alpha = 0.85f),
     pressedColor = color,
@@ -844,6 +846,7 @@ private fun DPad(size: Dp, modifier: Modifier, pad: Pad) {
       .pointerInput(Unit) {
         awaitEachGesture {
           val first = awaitFirstDown(requireUnconsumed = false)
+          first.consume()
           fun dir(p: Offset): Int {
             val c = Offset(this.size.width / 2f, this.size.height / 2f)
             val d = p - c
@@ -918,6 +921,7 @@ private fun Stick(name: String, modifier: Modifier, onMove: (Float, Float) -> Un
           val center = Offset(this.size.width / 2f, this.size.height / 2f)
           val max = radius * 0.8f
           val down = awaitFirstDown(requireUnconsumed = false)
+          down.consume()
           // Double-TAP and hold = press the stick (L3/R3). A thumb that lifts and comes back
           // after moving the stick doesn't count, so it won't click by accident mid-game.
           clicked = down.uptimeMillis - lastTapUp < 280
@@ -968,7 +972,7 @@ private fun Stick(name: String, modifier: Modifier, onMove: (Float, Float) -> Un
 
 /** Reads the gravity sensor while the app is visible and reports steering from -1 (left) to 1 (right). */
 @Composable
-private fun TiltSensor(enabled: Boolean, onTilt: (Float) -> Unit) {
+internal fun TiltSensor(enabled: Boolean, onTilt: (Float) -> Unit) {
   val context = LocalContext.current
   val view = LocalView.current
   val report by rememberUpdatedState(onTilt)

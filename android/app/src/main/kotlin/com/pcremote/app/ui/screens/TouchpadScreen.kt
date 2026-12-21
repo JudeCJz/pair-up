@@ -98,6 +98,13 @@ fun TouchpadScreen() {
             onClick = {
               com.pcremote.app.ui.ClickSound.play(com.pcremote.app.ui.ClickTone.SOFT)
               airMouse = !airMouse
+              if (airMouse) {
+                android.widget.Toast.makeText(
+                  context,
+                  "Tilt phone to move cursor · tap Air again to stop",
+                  android.widget.Toast.LENGTH_SHORT,
+                ).show()
+              }
             },
             shape = RoundedCornerShape(Ui.KeyRadius),
             color = Color.Transparent,

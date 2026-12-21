@@ -10,6 +10,8 @@ mod draw;
 mod files;
 mod gamepad;
 mod input;
+mod lockclient;
+mod lockinput;
 mod media;
 mod projector;
 mod proto;
@@ -21,6 +23,7 @@ mod stream;
 mod tasks;
 mod touch;
 mod tray;
+mod unlock;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -65,6 +68,31 @@ pub fn notify_ui(what: u32) {
 }
 
 fn main() {
+    // Lock screen control modes (see unlock.rs). These never touch the tray, the config or
+    // the network, and must be checked before anything else.
+    if let Some(mode) = std::env::args().nth(1) {
+        match mode.as_str() {
+            unlock::ARG_SERVICE => return unlock::run_service(),
+            unlock::ARG_HELPER => std::process::exit(unlock::run_helper() as i32),
+            unlock::ARG_SIGNIN => std::process::exit(unlock::run_signin() as i32),
+            unlock::ARG_INSTALL => std::process::exit(unlock::install() as i32),
+            unlock::ARG_REMOVE => std::process::exit(unlock::remove() as i32),
+            _ => {}
+        }
+    }
+    // With lock screen control set up, PC Remote runs as administrator via the service. A
+    // normal-rights start (Start menu, Run key, installer) asks the service for the elevated
+    // Program Files copy and leaves. Only when that copy is this same version.
+    let from_service = std::env::args().any(|a| a == unlock::ARG_FROM_SERVICE);
+    if !from_service
+        && !tray::is_admin()
+        && !tray::already_running()
+        && unlock::service_installed()
+        && unlock::copy_is_current()
+        && lockclient::start_elevated()
+    {
+        return;
+    }
     if !tray::single_instance() {
         return;
     }
@@ -88,7 +116,7 @@ fn main() {
             "PC Remote is running".into(),
             "Click here to see the pairing PIN. It starts with Windows (change this in its tray menu).".into(),
         ));
-    } else if tray::autostart_enabled() {
+    } else if tray::autostart_enabled() && !tray::running_from_service_copy() {
         tray::set_autostart(true); // keep the path current if the exe moved
     }
     clip::start_watcher();

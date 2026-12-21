@@ -53,6 +53,7 @@ pub const CAP_FILES_WAITING: u8 = 4;
 pub const CAP_FILE_BROWSE: u8 = 8;
 pub const CAP_CAMERA: u8 = 16;
 pub const CAP_TASKS: u8 = 32;
+pub const CAP_SIGNIN: u8 = 128;
 
 // TCP streams (same port). Hello: "PR" 2 kind id u64 | seal(aad = those 12 bytes, "hello").
 // Then every message both ways is one frame: len u32 | seal(aad = [direction, kind], data).

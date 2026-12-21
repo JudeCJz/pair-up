@@ -106,23 +106,22 @@ class MainActivity : ComponentActivity() {
   }
 
   override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
-    when (ev.actionMasked) {
-      android.view.MotionEvent.ACTION_DOWN -> {
-        com.pcremote.app.ui.ClickSound.beginTouch()
-        tapDownX = ev.x
-        tapDownY = ev.y
-        tapDownAt = android.os.SystemClock.uptimeMillis()
-      }
-      android.view.MotionEvent.ACTION_UP -> {
-        if (ev.pointerCount == 1 && android.os.SystemClock.uptimeMillis() - tapDownAt < 280L) {
-          val dx = ev.x - tapDownX
-          val dy = ev.y - tapDownY
-          if (dx * dx + dy * dy <= tapSlopPx * tapSlopPx) {
-            com.pcremote.app.ui.ClickSound.play(com.pcremote.app.ui.ClickTone.TAP, fromFallback = true)
-          }
+    if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+      com.pcremote.app.ui.ClickSound.beginTouch()
+      tapDownX = ev.x
+      tapDownY = ev.y
+      tapDownAt = android.os.SystemClock.uptimeMillis()
+    }
+    val handled = super.dispatchTouchEvent(ev)
+    if (ev.actionMasked == android.view.MotionEvent.ACTION_UP) {
+      if (ev.pointerCount == 1 && android.os.SystemClock.uptimeMillis() - tapDownAt < 280L) {
+        val dx = ev.x - tapDownX
+        val dy = ev.y - tapDownY
+        if (dx * dx + dy * dy <= tapSlopPx * tapSlopPx) {
+          com.pcremote.app.ui.ClickSound.play(com.pcremote.app.ui.ClickTone.TAP, fromFallback = true)
         }
       }
     }
-    return super.dispatchTouchEvent(ev)
+    return handled
   }
 }

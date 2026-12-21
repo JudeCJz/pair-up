@@ -241,10 +241,12 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
   Scaffold(
     topBar = {
       // JNToolz-style bar: pixel logo + "PC REMOTE" wordmark, connection chip, settings.
+      val hideMoreHeader = tab == Tab.MORE.ordinal &&
+        (com.pcremote.app.ui.screens.MoreNav.macros || com.pcremote.app.ui.screens.MoreNav.inSubPage)
       TopAppBar(
         expandedHeight = 52.dp,
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
-        title = { TabHeader(Tab.entries[tab]) },
+        title = { if (!hideMoreHeader) TabHeader(Tab.entries[tab]) },
         actions = {
           ConnectionChip(pc, state, onClick = { ClickSound.play(ClickTone.SOFT); showSheet = true })
           IconButton(onClick = { ClickSound.play(ClickTone.ACTION); showPowerBar = !showPowerBar }) {
@@ -324,7 +326,12 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     }
   }
   // v1.4 A: leaving the More tab closes the Macros page, like any other tab switch.
-  LaunchedEffect(tab) { if (tab != Tab.MORE.ordinal) com.pcremote.app.ui.screens.MoreNav.macros = false }
+  LaunchedEffect(tab) {
+    if (tab != Tab.MORE.ordinal) {
+      com.pcremote.app.ui.screens.MoreNav.macros = false
+      com.pcremote.app.ui.screens.MoreNav.inSubPage = false
+    }
+  }
 
   if (showSheet) {
     ConnectionSheet(pc, state, onDismiss = { showSheet = false }, onChangePc = { showSheet = false; onChangePc() })

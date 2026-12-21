@@ -45,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,16 +81,19 @@ import kotlinx.coroutines.withContext
 fun MoreScreen(onGamepad: () -> Unit) {
   // Sub-pages drawn in the More tab's place (back arrow / back gesture returns here).
   var showSlides by rememberSaveable { mutableStateOf(false) }
+  var showScreenshots by rememberSaveable { mutableStateOf(false) }
+  var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
+  val inSub = showSlides || showScreenshots || clipboardHistory != null
+  LaunchedEffect(inSub) { MoreNav.inSubPage = inSub }
+
   if (showSlides) {
     SlidesScreen(onBack = { showSlides = false })
     return
   }
-  var showScreenshots by rememberSaveable { mutableStateOf(false) }
   if (showScreenshots) {
     ScreenshotsGalleryScreen(onBack = { showScreenshots = false })
     return
   }
-  var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   clipboardHistory?.let { items ->

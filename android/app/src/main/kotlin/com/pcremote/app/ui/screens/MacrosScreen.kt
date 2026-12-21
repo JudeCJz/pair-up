@@ -95,6 +95,7 @@ import kotlinx.coroutines.withContext
  */
 object MoreNav {
   var macros by mutableStateOf(false)
+  var inSubPage by mutableStateOf(false)
 }
 
 private data class MacroTemplate(val name: String, val icon: String, val steps: List<MacroStep>)

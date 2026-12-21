@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,10 +24,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -52,10 +58,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -67,11 +71,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
@@ -101,10 +110,20 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Draw
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.ui.unit.IntOffset
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.pcremote.app.data.GamepadProfiles
 import com.pcremote.app.net.DrawClient
+import com.pcremote.app.net.PadState
 import com.pcremote.app.net.SecureSocket
+import com.pcremote.app.ui.settings
 import com.pcremote.app.ui.screens.screenview.DockItem
 import com.pcremote.app.ui.screens.screenview.DrawColors
 import com.pcremote.app.ui.screens.screenview.DrawWidths
@@ -361,6 +380,40 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   var drawMode by rememberSaveable { mutableStateOf(false) }
   var drawColor by rememberSaveable { mutableIntStateOf(0) }
   var drawWidth by rememberSaveable { mutableIntStateOf(1) }
+  var gamepadOn by rememberSaveable { mutableStateOf(false) }
+  val gamepadOpacity by app.prefs.gamepadOverlayOpacity.collectAsState()
+  val pad = remember { Pad() }
+  val s = settings()
+  val profiles by GamepadProfiles.state.collectAsState()
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+
+  pad.tiltOn = s.tiltSteering
+  TiltSensor(enabled = gamepadOn && s.tiltSteering) { pad.tilt = it }
+  LaunchedEffect(gamepadOn) {
+    if (!gamepadOn) return@LaunchedEffect
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      var last: PadState? = null
+      var lastSent = 0L
+      while (true) {
+        val st = pad.snapshot()
+        val now = SystemClock.uptimeMillis()
+        if (st != last || now - lastSent >= 200L) {
+          conn.gamepad(st)
+          last = st
+          lastSent = now
+        }
+        delay(16L)
+      }
+    }
+  }
+  DisposableEffect(gamepadOn) {
+    onDispose {
+      if (gamepadOn) {
+        pad.clear()
+        conn.gamepadOff()
+      }
+    }
+  }
   // Shown on the phone until Undo / Clear. The PC draws the very same strokes (same coordinates)
   // into the video, so keeping our copy hides the stream's lag and lines up exactly; the sender
   // replays them if its stream has to reconnect, so both sides stay the same.
@@ -381,6 +434,7 @@ private fun ScreenViewContent(onExit: () -> Unit) {
   BackHandler(onBack = {
     when {
       dockOpen || colorsOpen -> { dockOpen = false; colorsOpen = false }
+      typing -> typing = false
       drawMode -> drawMode = false
       else -> onExit()
     }
@@ -472,10 +526,11 @@ private fun ScreenViewContent(onExit: () -> Unit) {
           val first = awaitFirstDown(requireUnconsumed = false)
           // Started on the dock or the typing bar (they claim their touches): never for the PC.
           if (first.isConsumed) return@awaitEachGesture
-          if (dockOpen || colorsOpen) {
-            // Touching outside the open dock just closes it; nothing reaches the PC.
+          if (dockOpen || colorsOpen || typing) {
+            // Touching outside the open dock / typing bar just closes it; nothing reaches the PC.
             dockOpen = false
             colorsOpen = false
+            typing = false
             first.consume()
             while (true) {
               val ev = awaitPointerEvent()
@@ -765,8 +820,69 @@ private fun ScreenViewContent(onExit: () -> Unit) {
         Text(it, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
       }
     }
+    if (gamepadOn) {
+      val density = LocalDensity.current
+      val profile = profiles.current
+      BoxWithConstraints(
+        Modifier.fillMaxSize()
+          .windowInsetsPadding(WindowInsets.displayCutout)
+          .padding(horizontal = 12.dp, vertical = 8.dp)
+          .graphicsLayer { alpha = gamepadOpacity },
+      ) {
+        val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val minPx = with(density) { MinPiece.toPx() }
+        val aspect = w / h
+        Piece.entries.forEach { p ->
+          val sp = clampSpot(p, profile.spots[p.id] ?: defaultSpot(p, aspect), w, h, minPx)
+          val ph = sp.size * h
+          val pw = ph * p.aspect
+          val hDp = with(density) { ph.toDp() }
+          val wDp = with(density) { pw.toDp() }
+          val x = (sp.x * w - pw / 2f).roundToInt()
+          val y = (sp.y * h - ph / 2f).roundToInt()
+          key(p) {
+            Box(Modifier.offset { IntOffset(x, y) }.size(wDp, hDp)) {
+              PieceContent(p, pad, hDp, consumeTouch = true)
+            }
+          }
+        }
+      }
+      Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xCC111318),
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .windowInsetsPadding(WindowInsets.displayCutout)
+          .padding(top = 10.dp)
+          .claimTouches(),
+      ) {
+        Row(
+          Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          Text("${(gamepadOpacity * 100).roundToInt()}%", color = Color.White, style = MaterialTheme.typography.labelMedium)
+          Slider(
+            value = gamepadOpacity,
+            onValueChange = { app.prefs.setGamepadOverlayOpacity(it) },
+            valueRange = 0.2f..1.0f,
+            modifier = Modifier.width(120.dp).height(32.dp),
+          )
+          IconButton(onClick = { gamepadOn = false }, modifier = Modifier.size(32.dp)) {
+            Icon(Icons.Filled.Close, "Close gamepad overlay", tint = Color.White, modifier = Modifier.size(18.dp))
+          }
+        }
+      }
+    }
     if (typing) {
-      QuickTyping(Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.displayCutout))
+      QuickTyping(
+        modifier = Modifier
+          .align(Alignment.TopCenter)
+          .windowInsetsPadding(WindowInsets.displayCutout)
+          .padding(top = if (gamepadOn) 54.dp else 10.dp),
+        onDismiss = { typing = false },
+      )
     }
 
     val soundOn = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting
@@ -815,14 +931,17 @@ private fun ScreenViewContent(onExit: () -> Unit) {
         typing = !typing
         dockOpen = false
       })
+      add(DockItem(Icons.Filled.SportsEsports, if (gamepadOn) "Hide gamepad" else "Gamepad overlay", active = gamepadOn) {
+        gamepadOn = !gamepadOn
+        dockOpen = false
+      })
       if (scale > 1.02f) add(DockItem(Icons.Filled.ZoomOutMap, "Fit to screen") {
         scale = 1f; pan = Offset.Zero; dockOpen = false
       })
     }
     ScreenDock(
       Modifier.fillMaxSize()
-        .windowInsetsPadding(WindowInsets.displayCutout)
-        .padding(bottom = if (typing) 76.dp else 0.dp),
+        .windowInsetsPadding(WindowInsets.displayCutout),
       open = dockOpen,
       onToggle = { dockOpen = !dockOpen; colorsOpen = false },
       items = items,
@@ -874,35 +993,61 @@ private fun VideoSurface(onSurface: (Surface?) -> Unit) {
   )
 }
 
-/** Compact typing bar for screen view: types live, plus Enter / Backspace / Esc. */
+/** Minimalistic floating typing pill at the top of screen view; disappears when dismissed. */
 @Composable
-private fun QuickTyping(modifier: Modifier) {
+private fun QuickTyping(modifier: Modifier, onDismiss: () -> Unit) {
   val conn = app.conn
   val mark = "​"
   var value by remember { mutableStateOf(TextFieldValue(mark, TextRange(1))) }
-  Surface(modifier.fillMaxWidth().claimTouches(), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-      OutlinedTextField(
-        value = value,
-        onValueChange = { next ->
-          val hasMark = next.text.startsWith(mark)
-          val oldBody = value.text.removePrefix(mark)
-          val newBody = if (hasMark) next.text.substring(1) else next.text.replace(mark, "")
-          var p = 0
-          while (p < oldBody.length && p < newBody.length && oldBody[p] == newBody[p]) p++
-          repeat(oldBody.length - p + if (hasMark) 0 else 1) { conn.tap(Vk.BACK) }
-          newBody.substring(p).takeIf { it.isNotEmpty() }?.let { conn.text(it) }
-          value = if (hasMark && newBody.length <= 40) next else TextFieldValue(mark + newBody.takeLast(40), TextRange(newBody.takeLast(40).length + 1))
-        },
-        label = { Text("Type on the PC") },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Send),
-        keyboardActions = KeyboardActions(onSend = { conn.tap(Vk.ENTER); value = TextFieldValue(mark, TextRange(1)) }),
-        modifier = Modifier.weight(1f),
-      )
-      IconButton(onClick = { conn.tap(Vk.BACK) }) { Icon(Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace") }
-      IconButton(onClick = { conn.tap(Vk.ENTER) }) { Icon(Icons.AutoMirrored.Filled.KeyboardReturn, "Enter") }
-      TextButton(onClick = { conn.tap(Vk.ESC) }) { Text("Esc") }
+  val focusRequester = remember { FocusRequester() }
+  LaunchedEffect(Unit) { focusRequester.requestFocus() }
+  Surface(
+    modifier = modifier.widthIn(min = 220.dp, max = 340.dp).claimTouches(),
+    shape = RoundedCornerShape(999.dp),
+    color = Color(0xCC111318),
+  ) {
+    Row(
+      Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+      Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+        if (value.text == mark) {
+          Text("Type…", color = Color(0x88FFFFFF), fontSize = 13.sp)
+        }
+        BasicTextField(
+          value = value,
+          onValueChange = { next ->
+            val hasMark = next.text.startsWith(mark)
+            val oldBody = value.text.removePrefix(mark)
+            val newBody = if (hasMark) next.text.substring(1) else next.text.replace(mark, "")
+            var p = 0
+            while (p < oldBody.length && p < newBody.length && oldBody[p] == newBody[p]) p++
+            repeat(oldBody.length - p + if (hasMark) 0 else 1) { conn.tap(Vk.BACK) }
+            newBody.substring(p).takeIf { it.isNotEmpty() }?.let { conn.text(it) }
+            value = if (hasMark && newBody.length <= 40) next else TextFieldValue(mark + newBody.takeLast(40), TextRange(newBody.takeLast(40).length + 1))
+          },
+          singleLine = true,
+          textStyle = TextStyle(color = Color.White, fontSize = 13.sp),
+          cursorBrush = SolidColor(Color.White),
+          keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Send),
+          keyboardActions = KeyboardActions(onSend = {
+            conn.tap(Vk.ENTER)
+            value = TextFieldValue(mark, TextRange(1))
+            onDismiss()
+          }),
+          modifier = Modifier.fillMaxWidth().focusRequester(focusRequester),
+        )
+      }
+      IconButton(onClick = { conn.tap(Vk.BACK) }, modifier = Modifier.size(30.dp)) {
+        Icon(Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", tint = Color.White, modifier = Modifier.size(16.dp))
+      }
+      IconButton(onClick = { conn.tap(Vk.ENTER); onDismiss() }, modifier = Modifier.size(30.dp)) {
+        Icon(Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", tint = Color.White, modifier = Modifier.size(16.dp))
+      }
+      IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+        Icon(Icons.Filled.Close, "Close keyboard", tint = Color(0xAAFFFFFF), modifier = Modifier.size(16.dp))
+      }
     }
   }
 }

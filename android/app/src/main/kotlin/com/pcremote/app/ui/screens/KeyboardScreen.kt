@@ -56,7 +56,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.pcremote.app.data.Vk
 import com.pcremote.app.net.Connection
 import com.pcremote.app.net.LinkState
-import com.pcremote.app.ui.ClickSound
 import com.pcremote.app.ui.ClickTone
 import com.pcremote.app.ui.HoldButton
 import com.pcremote.app.ui.Jn
@@ -355,7 +354,6 @@ private fun KeyCap(k: KeyDef, kb: KeyboardModel, modifier: Modifier) {
 
   val onDown: () -> Unit = {
     holding = true
-    ClickSound.play(if (k.kind != Kind.KEY || k.muted) ClickTone.MOD else ClickTone.KEY)
     when (k.kind) {
       Kind.KEY -> kb.down(k.vk)
       Kind.MOD -> kb.mods.down(k.vk)
@@ -376,6 +374,7 @@ private fun KeyCap(k: KeyDef, kb: KeyboardModel, modifier: Modifier) {
     onUp = { onUp() },
     modifier = modifier,
     description = k.desc ?: text,
+    tone = if (k.kind != Kind.KEY || k.muted) ClickTone.MOD else ClickTone.KEY,
     color = containerColor,
     shape = RoundedCornerShape(Ui.KeyRadius),
   ) { pressed ->

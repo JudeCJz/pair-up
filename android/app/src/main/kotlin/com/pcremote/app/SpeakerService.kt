@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.tanh
 
@@ -180,7 +181,8 @@ class SpeakerService : Service() {
     private var reduction = 1f
 
     fun process(b: ByteArray, off: Int, len: Int, percent: Int) {
-      val target = percent.coerceIn(MIN_PCT, MAX_PCT) / 100f
+      val steps = (percent.coerceIn(MIN_PCT, MAX_PCT) - 100) / 100f
+      val target = 2f.pow(steps)
       if (target == 1f && gain == 1f) {
         return // fast path: untouched
       }
@@ -200,7 +202,7 @@ class SpeakerService : Service() {
     }
 
     private fun saturate(v: Float): Float =
-      if (abs(v) <= 0.7f) v else (0.7f + 0.29f * tanh((abs(v) - 0.7f) / 0.29f)) * if (v < 0f) -1f else 1f
+      if (abs(v) <= 0.85f) v else (0.85f + 0.14f * tanh((abs(v) - 0.85f) / 0.14f)) * if (v < 0f) -1f else 1f
 
     private fun put(b: ByteArray, i: Int, v: Float) {
       val s = (v * 32767f).roundToInt().coerceIn(-32768, 32767)

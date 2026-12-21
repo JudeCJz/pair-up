@@ -80,12 +80,12 @@ fun settings(): Settings = app.prefs.settings.collectAsState().value
 
 /** Short vibration on press, if the user has haptics turned on. */
 @Composable
-fun rememberHaptic(): () -> Unit {
+fun rememberHaptic(tone: ClickTone = ClickTone.KEY): () -> Unit {
   val h = LocalHapticFeedback.current
   val on = settings().haptics
-  return remember(h, on) {
+  return remember(h, on, tone) {
     {
-      ClickSound.play(ClickTone.KEY)
+      ClickSound.play(tone)
       if (on) h.performHapticFeedback(HapticFeedbackType.VirtualKey)
     }
   }
@@ -109,6 +109,8 @@ fun HoldButton(
   description: String,
   enabled: Boolean = true,
   releaseOnExit: Boolean = true,
+  consumeTouch: Boolean = false,
+  tone: ClickTone = ClickTone.KEY,
   shape: Shape = RoundedCornerShape(Ui.KeyRadius),
   color: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
   pressedColor: Color = MaterialTheme.colorScheme.primary,
@@ -123,7 +125,7 @@ fun HoldButton(
   val down by rememberUpdatedState(onDown)
   val up by rememberUpdatedState(onUp)
   val isEnabled by rememberUpdatedState(enabled)
-  val haptic by rememberUpdatedState(rememberHaptic())
+  val haptic by rememberUpdatedState(rememberHaptic(tone))
   val scope = rememberCoroutineScope()
   Box(
     modifier
@@ -149,6 +151,7 @@ fun HoldButton(
       .pointerInput(Unit) {
         awaitEachGesture {
           val first = awaitFirstDown(requireUnconsumed = false)
+          if (consumeTouch) first.consume()
           if (!isEnabled) {
             waitForUpOrCancellation()
             return@awaitEachGesture

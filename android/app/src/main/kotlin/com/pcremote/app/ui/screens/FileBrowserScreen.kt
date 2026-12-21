@@ -732,14 +732,14 @@ private fun DriveUsageBar(total: Long, free: Long, compact: Boolean = false) {
       progress = { frac },
       modifier = Modifier
         .fillMaxWidth()
-        .height(5.dp)
+        .height(6.dp)
         .clip(RoundedCornerShape(3.dp)),
       color = barColor,
-      trackColor = Jn.Pressed,
+      trackColor = Jn.Border,
     )
     Text(
-      text = if (compact) "$pct% used · ${FileKinds.formatSize(safeFree)} free"
-      else "${FileKinds.formatSize(safeFree)} free of ${FileKinds.formatSize(total)} · $pct%",
+      text = if (compact) "${FileKinds.formatSize(used)} used · ${FileKinds.formatSize(safeFree)} free ($pct%)"
+      else "${FileKinds.formatSize(used)} used · ${FileKinds.formatSize(safeFree)} free of ${FileKinds.formatSize(total)} ($pct%)",
       style = MaterialTheme.typography.labelSmall,
       color = Jn.Muted,
       maxLines = 1,
