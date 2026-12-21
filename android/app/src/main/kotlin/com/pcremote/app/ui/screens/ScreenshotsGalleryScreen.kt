@@ -7,6 +7,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,10 +32,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Cast
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Share
@@ -41,9 +46,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -90,6 +99,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Built-in gallery for screenshots & PC photos saved in Pictures/PC Remote. */
+private data class GalleryAction(val icon: ImageVector, val label: String, val danger: Boolean = false, val onClick: () -> Unit)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
@@ -100,6 +111,10 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
   var loading by remember { mutableStateOf(true) }
   var reloadKey by remember { mutableIntStateOf(0) }
   var viewerIdx by remember { mutableStateOf<Int?>(null) }
+  var menuIdx by remember { mutableStateOf<Int?>(null) }
+  var renameTarget by remember { mutableStateOf<GalleryItem?>(null) }
+  var renameText by remember { mutableStateOf("") }
+  var deleteTarget by remember { mutableStateOf<GalleryItem?>(null) }
   var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
   var confirmDeleteSelected by remember { mutableStateOf(false) }
   val selecting = selected.isNotEmpty()
@@ -120,19 +135,42 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
     loading = false
   }
 
+  androidx.compose.runtime.DisposableEffect(selecting) {
+    if (selecting) {
+      MoreNav.subTitle = "${selected.size} selected"
+      MoreNav.subBack = { selected = emptySet() }
+      MoreNav.subAction = null
+    } else {
+      MoreNav.subTitle = "Screenshots"
+      MoreNav.subBack = onBack
+      MoreNav.subAction = {
+        IconButton(onClick = {
+          scope.launch {
+            Transfers.screenshot(context)
+            reloadKey++
+          }
+        }) {
+          Icon(Icons.Filled.Screenshot, contentDescription = "Take screenshot", tint = Jn.Red)
+        }
+      }
+    }
+    onDispose {
+      MoreNav.subTitle = null
+      MoreNav.subBack = null
+      MoreNav.subAction = null
+    }
+  }
+  LaunchedEffect(selected.size, selecting) {
+    if (selecting) MoreNav.subTitle = "${selected.size} selected"
+  }
+
   Column(Modifier.fillMaxSize().background(Jn.Black)) {
-    Row(
-      Modifier.fillMaxWidth().padding(top = 8.dp, end = Ui.ScreenPadding),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      if (selecting) {
-        IconButton(onClick = { selected = emptySet() }) {
-          Icon(Icons.Filled.Close, "Clear selection", tint = Jn.White)
-        }
-        Column(Modifier.weight(1f)) {
-          Text("${selected.size} selected", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
-          Text("Tap items to select", style = MaterialTheme.typography.labelSmall, color = Jn.Muted)
-        }
+    if (selecting) {
+      Row(
+        Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text("Tap items to select", style = MaterialTheme.typography.labelSmall, color = Jn.Muted, modifier = Modifier.weight(1f))
         IconButton(onClick = {
           selected = if (selected.size == items.size) emptySet() else items.mapTo(HashSet()) { it.uri.toString() }
         }) {
@@ -161,20 +199,6 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
         }
         IconButton(onClick = { confirmDeleteSelected = true }) {
           Icon(Icons.Filled.Delete, "Delete selected", tint = Jn.Red)
-        }
-      } else {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
-        Column(Modifier.weight(1f)) {
-          Text("Screenshots", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
-          Text("${items.size} saved in ${Gallery.FOLDER}", style = MaterialTheme.typography.labelSmall, color = Jn.Muted)
-        }
-        IconButton(onClick = {
-          scope.launch {
-            Transfers.screenshot(context)
-            reloadKey++
-          }
-        }) {
-          Icon(Icons.Filled.Screenshot, contentDescription = "Take screenshot", tint = Jn.Red)
         }
       }
     }
@@ -213,7 +237,7 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
               selecting = selecting,
               isSelected = isSel,
               onClick = { if (selecting) toggle(item) else viewerIdx = idx },
-              onLongClick = { haptic(); toggle(item) },
+              onLongClick = { haptic(); if (selecting) toggle(item) else menuIdx = idx },
             )
           }
         }
@@ -248,6 +272,91 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
     )
   }
 
+  menuIdx?.let { idx ->
+    val target = items.getOrNull(idx)
+    if (target != null) {
+      GalleryItemMenu(
+        item = target,
+        onDismiss = { menuIdx = null },
+        onView = { menuIdx = null; viewerIdx = idx },
+        onShowOnPc = {
+          menuIdx = null
+          scope.launch {
+            val err = PhotoProjector.show(context.applicationContext, target.uri)
+            Toast.makeText(context, err ?: "Showing on PC", Toast.LENGTH_SHORT).show()
+          }
+        },
+        onShare = {
+          menuIdx = null
+          val send = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, target.uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
+          runCatching { context.startActivity(Intent.createChooser(send, "Share screenshot")) }
+        },
+        onSelect = { menuIdx = null; toggle(target) },
+        onRename = {
+          menuIdx = null
+          renameText = target.name.removeSuffix(".png")
+          renameTarget = target
+        },
+        onDelete = { menuIdx = null; deleteTarget = target },
+      )
+    } else {
+      menuIdx = null
+    }
+  }
+
+  renameTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { renameTarget = null },
+      title = { Text("Rename screenshot") },
+      text = {
+        OutlinedTextField(
+          value = renameText,
+          onValueChange = { renameText = it },
+          singleLine = true,
+          label = { Text("File name") },
+        )
+      },
+      confirmButton = {
+        Button(onClick = {
+          val next = renameText
+          renameTarget = null
+          scope.launch {
+            val ok = withContext(Dispatchers.IO) { Gallery.rename(context, target, next) }
+            Toast.makeText(context, if (ok) "Renamed" else "Couldn't rename", Toast.LENGTH_SHORT).show()
+            if (ok) reloadKey++
+          }
+        }) { Text("Rename") }
+      },
+      dismissButton = { TextButton(onClick = { renameTarget = null }) { Text("Cancel") } },
+    )
+  }
+
+  deleteTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { deleteTarget = null },
+      title = { Text("Delete screenshot?") },
+      text = { Text(target.name) },
+      confirmButton = {
+        Button(
+          onClick = {
+            deleteTarget = null
+            scope.launch {
+              val ok = withContext(Dispatchers.IO) { Gallery.delete(context, target) }
+              Toast.makeText(context, if (ok) "Deleted" else "Couldn't delete", Toast.LENGTH_SHORT).show()
+              if (ok) reloadKey++
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError),
+        ) { Text("Delete") }
+      },
+      dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancel") } },
+    )
+  }
+
   viewerIdx?.let { idx ->
     val current = items.getOrNull(idx)
     if (current != null) {
@@ -263,6 +372,77 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
       )
     } else {
       viewerIdx = null
+    }
+  }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun GalleryItemMenu(
+  item: GalleryItem,
+  onDismiss: () -> Unit,
+  onView: () -> Unit,
+  onShowOnPc: () -> Unit,
+  onShare: () -> Unit,
+  onSelect: () -> Unit,
+  onRename: () -> Unit,
+  onDelete: () -> Unit,
+) {
+  val actions = listOf(
+    GalleryAction(Icons.AutoMirrored.Filled.OpenInNew, "View", onClick = onView),
+    GalleryAction(Icons.Filled.Cast, "Show on PC", onClick = onShowOnPc),
+    GalleryAction(Icons.Filled.Share, "Share", onClick = onShare),
+    GalleryAction(Icons.Filled.SelectAll, "Select", onClick = onSelect),
+    GalleryAction(Icons.Filled.Edit, "Rename", onClick = onRename),
+    GalleryAction(Icons.Filled.Delete, "Delete", danger = true, onClick = onDelete),
+  )
+  val dateStr = remember(item.dateMs) {
+    SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(item.dateMs))
+  }
+  ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Jn.Black, contentColor = Jn.White) {
+    Column(
+      Modifier
+        .fillMaxWidth()
+        .navigationBarsPadding()
+        .padding(horizontal = 16.dp, vertical = 4.dp)
+        .padding(bottom = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Image, null, tint = Jn.White, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+          Text(item.name, style = MaterialTheme.typography.titleSmall, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(dateStr, style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1)
+        }
+      }
+      actions.chunked(2).forEach { pair ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          pair.forEach { act ->
+            val shape = RoundedCornerShape(12.dp)
+            Row(
+              Modifier
+                .weight(1f)
+                .neuRaised(12.dp, elevation = 3.dp)
+                .clip(shape)
+                .clickable(onClick = act.onClick)
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(act.icon, null, tint = if (act.danger) Jn.Red else Jn.White, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(10.dp))
+              Text(
+                act.label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (act.danger) Jn.Red else Jn.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
+          }
+          if (pair.size == 1) Spacer(Modifier.weight(1f))
+        }
+      }
     }
   }
 }

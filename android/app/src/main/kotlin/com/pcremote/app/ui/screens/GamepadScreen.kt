@@ -76,6 +76,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -143,13 +144,22 @@ internal class Pad {
   var ry by mutableFloatStateOf(0f)
   var tilt by mutableFloatStateOf(0f)
   var tiltOn by mutableStateOf(false)
+  private val wake = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+  fun nudge() { wake.trySend(Unit) }
+  suspend fun awaitChange() { wake.receive() }
 
   fun set(bit: Int, down: Boolean) {
-    buttons = if (down) buttons or bit else buttons and bit.inv()
+    val next = if (down) buttons or bit else buttons and bit.inv()
+    if (next != buttons) {
+      buttons = next
+      nudge()
+    }
   }
 
   fun clear() {
     buttons = 0; lt = 0; rt = 0; lx = 0f; ly = 0f; rx = 0f; ry = 0f
+    nudge()
   }
 
   fun snapshot(): PadState {
@@ -280,14 +290,14 @@ private fun GamepadContent(onExit: () -> Unit) {
   val profile = profiles.current
   var editing by rememberSaveable { mutableStateOf(false) }
   val editingNow by rememberUpdatedState(editing)
-  // Working copy of the current profile's layout; written back when a gesture ends.
-  var spots by remember(profile.id) { mutableStateOf(profile.spots) }
+  // Working copy of the current profile's layout; SnapshotStateMap updates only the touched piece.
+  val spots = remember(profile.id) { mutableStateMapOf<String, PieceSpot>().apply { putAll(profile.spots) } }
   var selected by remember { mutableStateOf<Piece?>(null) }
   var barAtBottom by rememberSaveable { mutableStateOf(false) }
   var showProfiles by remember { mutableStateOf(false) }
   var confirmReset by remember { mutableStateOf(false) }
 
-  fun persist() = GamepadProfiles.saveSpots(profile.id, spots)
+  fun persist() = GamepadProfiles.saveSpots(profile.id, spots.toMap())
   fun finishEditing() { persist(); editing = false; selected = null }
 
   BackHandler(onBack = onExit)
@@ -310,8 +320,8 @@ private fun GamepadContent(onExit: () -> Unit) {
   // Editing never plays: whatever was held is let go, and only a neutral pad is sent.
   LaunchedEffect(editing) { if (editing) pad.clear() }
 
-  // Sends state at most 60 times a second when it changes, and every 200 ms anyway as a
-  // heartbeat (the PC re-centres the pad if it hears nothing for 1 s). Stops in the background.
+  // Sends state immediately on any button/stick change (up to ~120 Hz for sticks), plus a
+  // 200 ms heartbeat (the PC re-centres the pad if it hears nothing for 1 s). Stops in background.
   LaunchedEffect(Unit) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       var last: PadState? = null
@@ -320,12 +330,13 @@ private fun GamepadContent(onExit: () -> Unit) {
       while (true) {
         val now = SystemClock.uptimeMillis()
         val st = if (editingNow) neutral else pad.snapshot()
-        if (st != last || now - lastAt > 200) {
+        if (st != last || now - lastAt >= 200) {
           conn.gamepad(st)
           last = st
           lastAt = now
         }
-        delay(16)
+        kotlinx.coroutines.withTimeoutOrNull(200L) { pad.awaitChange() }
+        delay(4)
       }
     }
   }
@@ -346,12 +357,7 @@ private fun GamepadContent(onExit: () -> Unit) {
       val aspect = if (ready) w / h else 2f
 
       fun spotOf(p: Piece): PieceSpot = clampSpot(p, spots[p.id] ?: defaultSpot(p, aspect), w, h, minPx)
-      fun change(p: Piece, pan: Offset, zoom: Float) {
-        val cur = spotOf(p)
-        spots = spots + (p.id to clampSpot(p, PieceSpot(cur.x + pan.x / w, cur.y + pan.y / h, cur.size * zoom), w, h, minPx))
-      }
       val spotOfNow by rememberUpdatedState(::spotOf)
-      val changeNow by rememberUpdatedState(::change)
       val persistNow by rememberUpdatedState(::persist)
 
       // 1.4.0 layout -> Default profile, once, now that the real pad shape is known.
@@ -360,7 +366,10 @@ private fun GamepadContent(onExit: () -> Unit) {
           val conv = convertLegacy(groups, w, h, minPx)
           if (conv.isNotEmpty()) {
             GamepadProfiles.saveSpots(id, conv)
-            if (id == GamepadProfiles.state.value.currentId) spots = conv
+            if (id == GamepadProfiles.state.value.currentId) {
+              spots.clear()
+              spots.putAll(conv)
+            }
           }
         }
       }
@@ -384,11 +393,10 @@ private fun GamepadContent(onExit: () -> Unit) {
       // Edit mode gesture layer in fixed parent coordinates (above pieces so PieceContent never
       // steals touches, and below EditBar so toolbar controls always work).
       if (editing && ready) {
-        val hitSlopPx = with(density) { 8.dp.toPx() }
+        val hitSlopPx = with(density) { 14.dp.toPx() }
+        val dragStartPx = with(density) { 3.dp.toPx() }
         Box(
           Modifier.fillMaxSize().pointerInput(w, h, profile.id) {
-            val slop = viewConfiguration.touchSlop
-
             fun inBounds(p: Piece, pos: Offset): Boolean {
               val s = spotOfNow(p)
               val pw = s.size * h * p.aspect
@@ -457,7 +465,7 @@ private fun GamepadContent(onExit: () -> Unit) {
                     } else if (startSpan > 1f) {
                       val base = spotOfNow(target)
                       val nextSize = startSize * (curSpan / startSpan).coerceIn(0.25f, 4f)
-                      spots = spots + (target.id to clampSpot(target, base.copy(size = nextSize), w, h, minPx))
+                      spots[target.id] = clampSpot(target, base.copy(size = nextSize), w, h, minPx)
                       changed = true
                     }
                   }
@@ -474,7 +482,7 @@ private fun GamepadContent(onExit: () -> Unit) {
                     }
                   } else if (hit != null) {
                     if (!dragStarted) {
-                      if ((p0.position - down.position).getDistance() > slop) {
+                      if ((p0.position - down.position).getDistance() > dragStartPx) {
                         dragStarted = true
                         dragAnchor = p0.position
                         dragStartSpot = spotOfNow(hit)
@@ -483,7 +491,7 @@ private fun GamepadContent(onExit: () -> Unit) {
                       val s0 = dragStartSpot ?: spotOfNow(hit)
                       val dx = (p0.position.x - dragAnchor.x) / w
                       val dy = (p0.position.y - dragAnchor.y) / h
-                      spots = spots + (hit.id to clampSpot(hit, s0.copy(x = s0.x + dx, y = s0.y + dy), w, h, minPx))
+                      spots[hit.id] = clampSpot(hit, s0.copy(x = s0.x + dx, y = s0.y + dy), w, h, minPx)
                       changed = true
                     }
                   }
@@ -514,10 +522,10 @@ private fun GamepadContent(onExit: () -> Unit) {
           range = sel?.let { sizeRange(it, w, h, minPx) },
           barAtBottom = barAtBottom,
           onProfiles = { persist(); showProfiles = true },
-          onSize = { v -> sel?.let { p -> val c = spotOf(p); spots = spots + (p.id to clampSpot(p, c.copy(size = v), w, h, minPx)) } },
+          onSize = { v -> sel?.let { p -> val c = spotOf(p); spots[p.id] = clampSpot(p, c.copy(size = v), w, h, minPx) } },
           onSizeDone = { persist() },
           onFlip = { barAtBottom = !barAtBottom },
-          onResetPiece = { sel?.let { p -> spots = spots - p.id; persist() } },
+          onResetPiece = { sel?.let { p -> spots.remove(p.id); persist() } },
           onReset = { confirmReset = true },
           onDone = { finishEditing() },
         )
@@ -550,7 +558,7 @@ private fun GamepadContent(onExit: () -> Unit) {
     text = { Text("Put every control of \"${profile.name}\" back where it started?") },
     confirmButton = {
       TextButton(onClick = {
-        spots = emptyMap(); selected = null; persist(); confirmReset = false
+        spots.clear(); selected = null; persist(); confirmReset = false
       }) { Text("Reset", color = Jn.Red) }
     },
     dismissButton = { TextButton(onClick = { confirmReset = false }) { Text("Cancel") } },
@@ -573,12 +581,12 @@ private fun EditOverlay(p: Piece, selected: Boolean) {
 internal fun PieceContent(p: Piece, pad: Pad, height: Dp, consumeTouch: Boolean = false) {
   val fill = Modifier.fillMaxSize()
   when (p) {
-    Piece.LT -> Shoulder("LT", true, height, fill, consumeTouch, onDown = { pad.lt = 255 }, onUp = { pad.lt = 0 })
+    Piece.LT -> Shoulder("LT", true, height, fill, consumeTouch, onDown = { pad.lt = 255; pad.nudge() }, onUp = { pad.lt = 0; pad.nudge() })
     Piece.LB -> Shoulder("LB", false, height, fill, consumeTouch, onDown = { pad.set(PadButton.LB, true) }, onUp = { pad.set(PadButton.LB, false) })
     Piece.RB -> Shoulder("RB", false, height, fill, consumeTouch, onDown = { pad.set(PadButton.RB, true) }, onUp = { pad.set(PadButton.RB, false) })
-    Piece.RT -> Shoulder("RT", true, height, fill, consumeTouch, onDown = { pad.rt = 255 }, onUp = { pad.rt = 0 })
-    Piece.LS -> Stick("Left stick", fill, onMove = { x, y -> pad.lx = x; pad.ly = y }, onPress = { pad.set(PadButton.L3, it) })
-    Piece.RS -> Stick("Right stick", fill, onMove = { x, y -> pad.rx = x; pad.ry = y }, onPress = { pad.set(PadButton.R3, it) })
+    Piece.RT -> Shoulder("RT", true, height, fill, consumeTouch, onDown = { pad.rt = 255; pad.nudge() }, onUp = { pad.rt = 0; pad.nudge() })
+    Piece.LS -> Stick("Left stick", fill, onMove = { x, y -> pad.lx = x; pad.ly = y; pad.nudge() }, onPress = { pad.set(PadButton.L3, it) })
+    Piece.RS -> Stick("Right stick", fill, onMove = { x, y -> pad.rx = x; pad.ry = y; pad.nudge() }, onPress = { pad.set(PadButton.R3, it) })
     Piece.DPAD -> DPad(height, fill, pad)
     Piece.Y -> FaceButton("Y", Color(0xFFEAB308), Color(0xFF0B1120), PadButton.Y, pad, height, fill, consumeTouch)
     Piece.X -> FaceButton("X", Color(0xFF2563EB), Color.White, PadButton.X, pad, height, fill, consumeTouch)
@@ -836,6 +844,7 @@ private fun DPad(size: Dp, modifier: Modifier, pad: Pad) {
       if (new and bits.inv() != 0) haptic()
       bits = new
       pad.buttons = (pad.buttons and all.inv()) or new
+      pad.nudge()
     }
   }
   val idle = MaterialTheme.colorScheme.surfaceContainerHigh

@@ -51,11 +51,16 @@ import com.pcremote.app.ui.settings
 @Composable
 fun SlidesScreen(onBack: () -> Unit) {
   BackHandler(onBack = onBack)
-  Column(Modifier.fillMaxSize()) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-      IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to More") }
-      Text("Slides", style = MaterialTheme.typography.titleMedium)
+  androidx.compose.runtime.DisposableEffect(Unit) {
+    MoreNav.subTitle = "Slides"
+    MoreNav.subBack = onBack
+    MoreNav.subAction = null
+    onDispose {
+      MoreNav.subTitle = null
+      MoreNav.subBack = null
     }
+  }
+  Column(Modifier.fillMaxSize()) {
     Column(
       Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(Ui.ScreenPadding),
       verticalArrangement = Arrangement.spacedBy(Ui.Gap),

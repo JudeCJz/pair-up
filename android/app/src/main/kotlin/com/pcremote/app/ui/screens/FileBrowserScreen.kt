@@ -212,13 +212,6 @@ fun FileBrowserScreen(onBack: () -> Unit) {
     }
   }
 
-  LaunchedEffect(transferState) {
-    if (transferState is TransferState.Done) {
-      delay(3000)
-      Transfers.clear()
-    }
-  }
-
   val folderTitle = remember(currentPath) {
     if (currentPath.isEmpty()) {
       "PC files"
@@ -413,17 +406,6 @@ fun FileBrowserScreen(onBack: () -> Unit) {
       verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
       folderState?.let { FolderCard(it) }
-      // The folder card already says how a folder download ended.
-      val sameAsFolder = folderState?.message?.let { m ->
-        (transferState as? TransferState.Done)?.message == m || (transferState as? TransferState.Failed)?.message == m
-      } == true
-      val showSingle = folderState?.active != true && !sameAsFolder && (
-        transferState is TransferState.Sending ||
-          transferState is TransferState.Receiving ||
-          transferState is TransferState.Done ||
-          transferState is TransferState.Failed
-        )
-      if (showSingle) TransferOverlay(state = transferState, modifier = Modifier.fillMaxWidth())
     }
   }
 
@@ -939,7 +921,7 @@ private fun FolderConfirmDialog(f: FolderDownload) {
 }
 
 @Composable
-private fun TransferOverlay(
+internal fun TransferOverlay(
   state: TransferState,
   modifier: Modifier = Modifier,
 ) {
@@ -987,7 +969,18 @@ private fun TransferOverlay(
         val context = LocalContext.current
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
           Text(text = state.message, style = MaterialTheme.typography.bodySmall, color = Jn.White, modifier = Modifier.weight(1f))
-          TextButton(onClick = { openPhoneDownloads(context) }) { Text("Open", color = Jn.Red) }
+          TextButton(onClick = {
+            if (state.message.contains("screenshot", ignoreCase = true) || state.message.contains("Pictures", ignoreCase = true)) {
+              runCatching {
+                context.startActivity(
+                  Intent(Intent.ACTION_VIEW, android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+              }
+            } else {
+              openPhoneDownloads(context)
+            }
+          }) { Text("Open", color = Jn.Red) }
         }
       }
       is TransferState.Failed -> {

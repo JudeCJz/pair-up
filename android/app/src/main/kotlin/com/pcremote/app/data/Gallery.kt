@@ -108,6 +108,20 @@ object Gallery {
     else context.contentResolver.delete(item.uri, null, null) > 0
   }.getOrDefault(false)
 
+  /** Renames [item] in MediaStore or app storage. Returns true if renamed. */
+  fun rename(context: Context, item: GalleryItem, newName: String): Boolean = runCatching {
+    val clean = newName.trim().let { if (it.endsWith(".png", ignoreCase = true)) it else "$it.png" }
+    if (clean.isBlank() || clean == ".png") return@runCatching false
+    if (item.filePath != null) {
+      val f = File(item.filePath)
+      val dst = File(f.parentFile, clean)
+      !dst.exists() && f.renameTo(dst)
+    } else {
+      val v = ContentValues().apply { put(MediaStore.Images.Media.DISPLAY_NAME, clean) }
+      context.contentResolver.update(item.uri, v, null, null) > 0
+    }
+  }.getOrDefault(false)
+
   /** Decodes a sampled bitmap with max side [maxEdge] px. */
   fun decode(context: Context, uri: Uri, maxEdge: Int): Bitmap? = runCatching {
     val cr = context.contentResolver

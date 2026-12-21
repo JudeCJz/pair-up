@@ -101,7 +101,7 @@ fun TouchpadScreen() {
               if (airMouse) {
                 android.widget.Toast.makeText(
                   context,
-                  "Tilt phone to move cursor · tap Air again to stop",
+                  "Hold touchpad while moving phone in the air",
                   android.widget.Toast.LENGTH_SHORT,
                 ).show()
               }

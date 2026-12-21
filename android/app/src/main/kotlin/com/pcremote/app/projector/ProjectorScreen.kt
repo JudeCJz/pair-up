@@ -176,15 +176,15 @@ fun ProjectorScreen(onBack: () -> Unit) {
       ) {
         when (val s = state) {
           ProjState.Idle -> {
-            Choice(Icons.Filled.PhoneAndroid, ProjMode.SCREEN.label, "Mirror this phone's screen in a window on the PC. Double-click the window for full screen.") {
+            Choice(Icons.Filled.PhoneAndroid, ProjMode.SCREEN.label, "") {
               begin(ProjMode.SCREEN)
             }
             Choice(
               Icons.Filled.Videocam, ProjMode.CAMERA.label,
-              if (hasCamera) CAMERA_HONEST else "This phone has no camera.",
+              if (hasCamera) "" else "No camera.",
               enabled = hasCamera,
             ) { begin(ProjMode.CAMERA) }
-            Choice(Icons.Filled.Image, ProjMode.PHOTO.label, "Show one picture big on the PC. Pick another to replace it.") { pick() }
+            Choice(Icons.Filled.Image, ProjMode.PHOTO.label, "") { pick() }
           }
           is ProjState.Connecting -> Running(s.mode, showing = false, onPick = ::pick)
           is ProjState.Showing -> Running(s.mode, showing = true, onPick = ::pick)
@@ -370,7 +370,9 @@ private fun Choice(icon: ImageVector, title: String, subtitle: String, enabled: 
     Spacer(Modifier.size(16.dp))
     Column(Modifier.weight(1f)) {
       Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = if (enabled) Jn.White else Jn.Muted)
-      Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+      if (subtitle.isNotEmpty()) {
+        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+      }
     }
   }
 }

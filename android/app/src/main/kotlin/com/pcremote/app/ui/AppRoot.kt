@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
@@ -241,13 +242,24 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
   Scaffold(
     topBar = {
       // JNToolz-style bar: pixel logo + "PC REMOTE" wordmark, connection chip, settings.
-      val hideMoreHeader = tab == Tab.MORE.ordinal &&
+      val inMoreSub = tab == Tab.MORE.ordinal &&
         (com.pcremote.app.ui.screens.MoreNav.macros || com.pcremote.app.ui.screens.MoreNav.inSubPage)
+      val barTitle = if (inMoreSub) com.pcremote.app.ui.screens.MoreNav.subTitle ?: "" else Tab.entries[tab].title
+      val subBack = if (inMoreSub) com.pcremote.app.ui.screens.MoreNav.subBack else null
+      val subAction = if (inMoreSub) com.pcremote.app.ui.screens.MoreNav.subAction else null
       TopAppBar(
         expandedHeight = 52.dp,
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
-        title = { if (!hideMoreHeader) TabHeader(Tab.entries[tab]) },
+        navigationIcon = {
+          if (subBack != null) {
+            IconButton(onClick = subBack) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Jn.White)
+            }
+          }
+        },
+        title = { if (barTitle.isNotEmpty()) TabHeader(barTitle) },
         actions = {
+          subAction?.invoke()
           ConnectionChip(pc, state, onClick = { ClickSound.play(ClickTone.SOFT); showSheet = true })
           IconButton(onClick = { ClickSound.play(ClickTone.ACTION); showPowerBar = !showPowerBar }) {
             Icon(
@@ -322,6 +334,33 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
             Tab.SCREEN -> {}
           }
         }
+        val transferState by Transfers.state.collectAsState()
+        val folderState by Transfers.folder.collectAsState()
+        LaunchedEffect(transferState) {
+          if (transferState is com.pcremote.app.data.TransferState.Done || transferState is com.pcremote.app.data.TransferState.Failed) {
+            kotlinx.coroutines.delay(3000)
+            Transfers.clear()
+          }
+        }
+        val sameAsFolder = folderState?.message?.let { m ->
+          (transferState as? com.pcremote.app.data.TransferState.Done)?.message == m ||
+            (transferState as? com.pcremote.app.data.TransferState.Failed)?.message == m
+        } == true
+        val showTransfer = folderState?.active != true && !sameAsFolder && (
+          transferState is com.pcremote.app.data.TransferState.Sending ||
+            transferState is com.pcremote.app.data.TransferState.Receiving ||
+            transferState is com.pcremote.app.data.TransferState.Done ||
+            transferState is com.pcremote.app.data.TransferState.Failed
+          )
+        if (showTransfer) {
+          com.pcremote.app.ui.screens.TransferOverlay(
+            state = transferState,
+            modifier = Modifier
+              .align(Alignment.BottomCenter)
+              .fillMaxWidth()
+              .padding(Ui.ScreenPadding),
+          )
+        }
       }
     }
   }
@@ -330,6 +369,9 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     if (tab != Tab.MORE.ordinal) {
       com.pcremote.app.ui.screens.MoreNav.macros = false
       com.pcremote.app.ui.screens.MoreNav.inSubPage = false
+      com.pcremote.app.ui.screens.MoreNav.subTitle = null
+      com.pcremote.app.ui.screens.MoreNav.subBack = null
+      com.pcremote.app.ui.screens.MoreNav.subAction = null
     }
   }
 
@@ -339,9 +381,9 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 }
 
 @Composable
-private fun TabHeader(current: Tab) {
+private fun TabHeader(title: String) {
   Text(
-    current.title.uppercase(),
+    title.uppercase(),
     fontSize = 15.sp,
     fontWeight = FontWeight.Bold,
     fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,

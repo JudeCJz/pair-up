@@ -402,7 +402,8 @@ private fun ScreenViewContent(onExit: () -> Unit) {
           last = st
           lastSent = now
         }
-        delay(16L)
+        kotlinx.coroutines.withTimeoutOrNull(200L) { pad.awaitChange() }
+        delay(4L)
       }
     }
   }

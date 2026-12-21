@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
 import androidx.compose.material.icons.filled.Slideshow
@@ -82,8 +83,9 @@ fun MoreScreen(onGamepad: () -> Unit) {
   // Sub-pages drawn in the More tab's place (back arrow / back gesture returns here).
   var showSlides by rememberSaveable { mutableStateOf(false) }
   var showScreenshots by rememberSaveable { mutableStateOf(false) }
+  var showStorage by rememberSaveable { mutableStateOf(false) }
   var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
-  val inSub = showSlides || showScreenshots || clipboardHistory != null
+  val inSub = showSlides || showScreenshots || showStorage || clipboardHistory != null
   LaunchedEffect(inSub) { MoreNav.inSubPage = inSub }
 
   if (showSlides) {
@@ -92,6 +94,10 @@ fun MoreScreen(onGamepad: () -> Unit) {
   }
   if (showScreenshots) {
     ScreenshotsGalleryScreen(onBack = { showScreenshots = false })
+    return
+  }
+  if (showStorage) {
+    PhoneStorageScreen(onBack = { showStorage = false })
     return
   }
   val context = LocalContext.current
@@ -149,6 +155,7 @@ fun MoreScreen(onGamepad: () -> Unit) {
     }
     OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
     OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
+    OpenCard(Icons.Filled.Folder, "Phone storage", "Saved Downloads & Pictures") { showStorage = true }
     SpeakerCard()
     ClipboardCard(onOpenHistory = { clipboardHistory = it })
     // v1.4 A entries
@@ -334,22 +341,22 @@ private fun ClipboardHistoryScreen(
 ) {
   BackHandler(onBack = onBack)
   var expandedIdx by remember { mutableStateOf<Int?>(null) }
-
-  Column(Modifier.fillMaxSize().background(Jn.Black)) {
-    Row(
-      Modifier.fillMaxWidth().padding(top = 8.dp, end = Ui.ScreenPadding),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
-      Column(Modifier.weight(1f)) {
-        Text("PC clipboard history", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
-        Text("${items.size} ${if (items.size == 1) "entry" else "entries"} · tap to copy", style = MaterialTheme.typography.labelSmall, color = Jn.Muted)
-      }
+  androidx.compose.runtime.DisposableEffect(Unit) {
+    MoreNav.subTitle = "Clipboard"
+    MoreNav.subBack = onBack
+    MoreNav.subAction = {
       IconButton(onClick = onRefresh) {
         Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Jn.Red)
       }
     }
+    onDispose {
+      MoreNav.subTitle = null
+      MoreNav.subBack = null
+      MoreNav.subAction = null
+    }
+  }
 
+  Column(Modifier.fillMaxSize().background(Jn.Black)) {
     if (items.isEmpty()) {
       Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
         Note("PC clipboard history is empty.")

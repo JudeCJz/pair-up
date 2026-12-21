@@ -96,6 +96,9 @@ import kotlinx.coroutines.withContext
 object MoreNav {
   var macros by mutableStateOf(false)
   var inSubPage by mutableStateOf(false)
+  var subTitle by mutableStateOf<String?>(null)
+  var subBack by mutableStateOf<(() -> Unit)?>(null)
+  var subAction by mutableStateOf<(@Composable () -> Unit)?>(null)
 }
 
 private data class MacroTemplate(val name: String, val icon: String, val steps: List<MacroStep>)
@@ -140,16 +143,25 @@ fun MacrosScreen(onBack: () -> Unit) {
     return
   }
   BackHandler(onBack = onBack)
-  Column(Modifier.fillMaxSize().background(Jn.Black)) {
-    Header("Macros", onBack, "Back to More") {
+  androidx.compose.runtime.DisposableEffect(Unit) {
+    MoreNav.subTitle = "Macros"
+    MoreNav.subBack = onBack
+    MoreNav.subAction = {
       IconButton(onClick = {
         val m = Macros.newMacro(context)
         Macros.save(context, m)
         editing = m.id
       }) { Icon(Icons.Filled.Add, "New macro", tint = Jn.White) }
     }
+    onDispose {
+      MoreNav.subTitle = null
+      MoreNav.subBack = null
+      MoreNav.subAction = null
+    }
+  }
+  Column(Modifier.fillMaxSize().background(Jn.Black)) {
     LazyColumn(
-      contentPadding = PaddingValues(start = Ui.ScreenPadding, end = Ui.ScreenPadding, bottom = Ui.ScreenPadding),
+      contentPadding = PaddingValues(Ui.ScreenPadding),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       if (macros.isEmpty()) {
