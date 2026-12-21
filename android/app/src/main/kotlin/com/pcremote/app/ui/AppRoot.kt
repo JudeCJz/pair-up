@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -239,15 +240,16 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
   // Back from any tab goes to Touchpad first instead of closing the app.
   BackHandler(enabled = tab != Tab.TOUCHPAD.ordinal) { tab = Tab.TOUCHPAD.ordinal }
 
+  val inMoreSub = tab == Tab.MORE.ordinal &&
+    (com.pcremote.app.ui.screens.MoreNav.macros || com.pcremote.app.ui.screens.MoreNav.inSubPage)
+  val useSubHeader = tab == Tab.FILES.ordinal || inMoreSub
+  val barTitle = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subTitle ?: "" else Tab.entries[tab].title
+  val subBack = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subBack else null
+  val subAction = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subAction else null
+
   Scaffold(
     topBar = {
       // JNToolz-style bar: dynamic tab/sub-tool header, connection dot, power, settings.
-      val inMoreSub = tab == Tab.MORE.ordinal &&
-        (com.pcremote.app.ui.screens.MoreNav.macros || com.pcremote.app.ui.screens.MoreNav.inSubPage)
-      val useSubHeader = tab == Tab.FILES.ordinal || inMoreSub
-      val barTitle = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subTitle ?: "" else Tab.entries[tab].title
-      val subBack = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subBack else null
-      val subAction = if (useSubHeader) com.pcremote.app.ui.screens.MoreNav.subAction else null
       TopAppBar(
         expandedHeight = 52.dp,
         colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
@@ -260,7 +262,6 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
         },
         title = { if (barTitle.isNotEmpty()) TabHeader(barTitle) },
         actions = {
-          subAction?.invoke()
           ConnectionChip(pc, state, onClick = { ClickSound.play(ClickTone.SOFT); showSheet = true })
           IconButton(onClick = { ClickSound.play(ClickTone.ACTION); showPowerBar = !showPowerBar }) {
             Icon(
@@ -335,6 +336,23 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
             Tab.SCREEN -> {}
           }
         }
+        if (useSubHeader && subAction != null) {
+          Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = Color(0xE6181A20),
+            border = androidx.compose.foundation.BorderStroke(1.dp, Jn.Border),
+            modifier = Modifier
+              .align(Alignment.BottomEnd)
+              .padding(end = 14.dp, bottom = 14.dp),
+          ) {
+            Row(
+              Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              subAction()
+            }
+          }
+        }
         val transferState by Transfers.state.collectAsState()
         val folderState by Transfers.folder.collectAsState()
         LaunchedEffect(transferState) {
@@ -359,7 +377,11 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
             modifier = Modifier
               .align(Alignment.BottomCenter)
               .fillMaxWidth()
-              .padding(Ui.ScreenPadding),
+              .padding(
+                start = Ui.ScreenPadding,
+                end = Ui.ScreenPadding,
+                bottom = if (useSubHeader && subAction != null) 72.dp else Ui.ScreenPadding,
+              ),
             onOpenScreenshots = {
               tab = Tab.MORE.ordinal
               com.pcremote.app.ui.screens.MoreNav.macros = false
@@ -429,18 +451,15 @@ private fun QrPairingDialog() {
 
 @Composable
 private fun ConnectionChip(pc: SavedPc, state: LinkState, onClick: () -> Unit) {
-  Surface(
+  IconButton(
     onClick = onClick,
-    shape = RoundedCornerShape(50),
-    color = Color.Transparent,
-    modifier = Modifier
-      .padding(end = 4.dp)
-      .neuRaised(50.dp, elevation = 3.dp, color = Jn.Card)
-      .semantics { stateDescription = statusText(state) },
+    modifier = Modifier.semantics { stateDescription = statusText(state) },
   ) {
-    Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-      StatusDot(state)
-    }
+    Box(
+      Modifier
+        .size(10.dp)
+        .background(if (state is LinkState.Online) Color(0xFF22C55E) else Jn.Red, CircleShape),
+    )
   }
 }
 
