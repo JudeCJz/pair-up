@@ -342,10 +342,37 @@ object Streams {
   }
 
   /** Full-resolution PNG of the PC's main screen. */
-  fun screenshot(context: Context): ByteArray = open(context, Proto.STREAM_SCREENSHOT).use { s ->
+  fun screenshot(context: Context): ByteArray = synchronized(screenshotLock) {
+    // One at a time (the Display tab's preview and the button would block each other on the PC),
+    // and again after a pause: the PC can't capture for a moment while its display changes.
+    var last: IOException? = null
+    for (wait in longArrayOf(0, 700, 1500)) {
+      if (wait > 0) Thread.sleep(wait)
+      try {
+        return takeScreenshot(context)
+      } catch (e: NotPaired) {
+        throw e
+      } catch (e: PcError) {
+        throw e // the PC already tried everything and says why
+      } catch (e: IOException) {
+        last = e
+      }
+    }
+    throw last!!
+  }
+
+  private val screenshotLock = Any()
+
+  private fun takeScreenshot(context: Context): ByteArray = open(context, Proto.STREAM_SCREENSHOT).use { s ->
+    s.setReadTimeout(20_000)
     val head = s.recv()
-    if (head.size < 8) throw IOException("The PC couldn't take a screenshot")
+    if (head.size < 8) {
+      val why = runCatching { String(s.recv(), Charsets.UTF_8) }.getOrNull()
+      if (!why.isNullOrBlank()) throw PcError(why)
+      throw IOException("The PC couldn't take a screenshot")
+    }
     val size = le(head).long.toInt()
+    if (size !in 1..(256 shl 20)) throw IOException("The PC sent a broken screenshot")
     val out = java.io.ByteArrayOutputStream(size)
     while (out.size() < size) out.write(s.recv())
     out.toByteArray()

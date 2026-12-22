@@ -52,7 +52,7 @@ import com.pcremote.app.ui.settings
 fun SlidesScreen(onBack: () -> Unit) {
   BackHandler(onBack = onBack)
   androidx.compose.runtime.DisposableEffect(Unit) {
-    MoreNav.subTitle = "Slides"
+    MoreNav.subTitle = "Slides & laser"
     MoreNav.subBack = onBack
     MoreNav.subAction = null
     onDispose {
@@ -92,6 +92,7 @@ private fun Slides() {
     KeyButton("Black", { conn.tap(Vk.letter('B')) }, Modifier.weight(1f), icon = Icons.Filled.DarkMode, height = 64, description = "Black screen")
     KeyButton("End", { conn.tap(Vk.ESC) }, Modifier.weight(1f), icon = Icons.Filled.Close, height = 64, description = "End show")
   }
+  LaserPointer()
   SectionTitle("Start")
   KeyRow {
     KeyButton("PowerPoint", { conn.tap(Vk.f(5)) }, Modifier.weight(1f), icon = Icons.Filled.Slideshow, height = 64)

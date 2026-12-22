@@ -109,6 +109,11 @@ impl Pads {
         }
     }
 
+    /// A virtual pad is plugged in (its rumble must be forwarded quickly).
+    pub fn any(&self) -> bool {
+        !self.pads.is_empty()
+    }
+
     pub fn neutral(&mut self, token: u64) {
         if let Some(pad) = self.pads.get_mut(&token) {
             let _ = pad.target.update(&XGamepad::default());

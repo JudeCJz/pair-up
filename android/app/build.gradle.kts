@@ -10,8 +10,8 @@ android {
     applicationId = "com.pcremote.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 166
-    versionName = "1.4.26"
+    versionCode = 170
+    versionName = "1.5.0"
   }
 
   buildTypes {
@@ -55,5 +55,6 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
+  testImplementation("junit:junit:4.13.2")
   debugImplementation(libs.androidx.compose.ui.tooling)
 }

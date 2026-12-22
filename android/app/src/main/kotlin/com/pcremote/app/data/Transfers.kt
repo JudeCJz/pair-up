@@ -299,6 +299,7 @@ object Transfers {
 
   private fun failText(e: Exception, what: String) = when (e) {
     is Streams.NotPaired -> "Pair with a PC first."
+    is Streams.PcError -> e.message ?: "The PC couldn't do that"
     is java.net.SocketTimeoutException, is java.net.ConnectException ->
       "Couldn't reach the PC. Check it's on and PC Remote is running, then try again."
     else -> "Sending $what stopped: ${e.message ?: "connection lost"}. Try again."

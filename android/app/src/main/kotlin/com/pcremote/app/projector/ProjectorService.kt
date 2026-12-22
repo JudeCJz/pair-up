@@ -73,7 +73,10 @@ class ProjectorService : Service() {
         val data = IntentCompat.getParcelableExtra(intent, EXTRA_DATA, Intent::class.java)
         begin(ProjMode.SCREEN) { if (data == null) null else ScreenSession(code, data) }
       }
-      ACTION_CAMERA -> begin(ProjMode.CAMERA) { CameraSession(intent.getBooleanExtra(EXTRA_FRONT, false)) }
+      ACTION_CAMERA -> {
+        val mode = if (intent.getBooleanExtra(EXTRA_WEBCAM, false)) ProjMode.WEBCAM else ProjMode.CAMERA
+        begin(mode) { CameraSession(intent.getBooleanExtra(EXTRA_FRONT, false), mode) }
+      }
       ACTION_SWITCH -> (session as? CameraSession)?.switchCamera()
       else -> { // ACTION_STOP, or a restart without an intent
         end(null)
@@ -96,7 +99,7 @@ class ProjectorService : Service() {
       ServiceCompat.startForeground(this, NOTIFICATION_ID, notification(mode), type)
     } catch (e: Exception) {
       // SecurityException (permission missing) or ForegroundServiceStartNotAllowedException.
-      fail(mode, if (mode == ProjMode.CAMERA) "Android didn't allow the camera. Open the app and try again." else "Android didn't allow screen sharing. Try again.")
+      fail(mode, if (mode != ProjMode.SCREEN) "Android didn't allow the camera. Open the app and try again." else "Android didn't allow screen sharing. Try again.")
       return
     }
     val s = make()
@@ -176,9 +179,9 @@ class ProjectorService : Service() {
     val open = PendingIntent.getActivity(this, 12, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
     val pc = runCatching { App.instance.prefs.pc.value?.name }.getOrNull() ?: "the PC"
     return NotificationCompat.Builder(this, CHANNEL)
-      .setSmallIcon(if (mode == ProjMode.CAMERA) android.R.drawable.ic_menu_camera else android.R.drawable.ic_menu_slideshow)
-      .setContentTitle("Showing on $pc")
-      .setContentText(if (mode == ProjMode.CAMERA) "Phone camera. Tap Stop to end." else "Phone screen. Tap Stop to end.")
+      .setSmallIcon(if (mode != ProjMode.SCREEN) android.R.drawable.ic_menu_camera else android.R.drawable.ic_menu_slideshow)
+      .setContentTitle(if (mode == ProjMode.WEBCAM) "Webcam for $pc" else "Showing on $pc")
+      .setContentText(if (mode == ProjMode.SCREEN) "Phone screen. Tap Stop to end." else "Phone camera. Tap Stop to end.")
       .setContentIntent(open)
       .addAction(0, "Stop", stop)
       .setOngoing(true)
@@ -245,8 +248,8 @@ class ProjectorService : Service() {
       if (!stopped) selfStop(Projector.closedMessage(byPc, early))
     }
 
-    /** Max 20 pictures per second. */
-    protected fun tooSoon(now: Long) = now - lastSent < 50
+    /** Max 20 pictures per second (webcam: 30, minus a little so a 30 fps camera isn't halved). */
+    protected fun tooSoon(now: Long) = now - lastSent < if (mode == ProjMode.WEBCAM) 28 else 50
   }
 
   // ---- phone screen: MediaProjection -> VirtualDisplay -> ImageReader (RGBA) -> JPEG
@@ -451,7 +454,7 @@ class ProjectorService : Service() {
 
   // ---- phone camera: Camera2 -> ImageReader (YUV_420_888) -> NV21 -> upright -> JPEG
 
-  private inner class CameraSession(private var front: Boolean) : Session(ProjMode.CAMERA) {
+  private inner class CameraSession(private var front: Boolean, mode: ProjMode) : Session(mode) {
     private val cm = getSystemService(CameraManager::class.java)
     private var device: CameraDevice? = null
     private var capture: CameraCaptureSession? = null
@@ -500,7 +503,8 @@ class ProjectorService : Service() {
       facingFront = chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_FRONT
       front = facingFront
       Projector.setFront(facingFront)
-      link?.sendMirror(facingFront)
+      // Video apps mirror your own preview themselves; the others must see the real picture.
+      if (mode == ProjMode.CAMERA) link?.sendMirror(facingFront)
       val sizes = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(ImageFormat.YUV_420_888).orEmpty()
       val size = chooseSize(sizes.toList()) ?: return selfStop("The camera couldn't start")
       val fps = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES).orEmpty()
@@ -738,6 +742,7 @@ class ProjectorService : Service() {
     private const val EXTRA_CODE = "code"
     private const val EXTRA_DATA = "data"
     private const val EXTRA_FRONT = "front"
+    private const val EXTRA_WEBCAM = "webcam"
 
     /** After the user allowed screen capture ([Activity.RESULT_OK] + its data). Call from the visible app. */
     fun startScreen(context: Context, resultCode: Int, data: Intent) {
@@ -746,13 +751,17 @@ class ProjectorService : Service() {
     }
 
     /** Needs the CAMERA permission already granted. Call from the visible app. */
-    fun startCamera(context: Context, front: Boolean) {
-      Projector.set(ProjState.Connecting(ProjMode.CAMERA))
-      start(context, Intent(context, ProjectorService::class.java).setAction(ACTION_CAMERA).putExtra(EXTRA_FRONT, front))
+    fun startCamera(context: Context, front: Boolean, webcam: Boolean = false) {
+      Projector.set(ProjState.Connecting(if (webcam) ProjMode.WEBCAM else ProjMode.CAMERA))
+      start(context, Intent(context, ProjectorService::class.java).setAction(ACTION_CAMERA).putExtra(EXTRA_FRONT, front).putExtra(EXTRA_WEBCAM, webcam))
     }
 
     private fun start(context: Context, intent: Intent) {
-      val mode = if (intent.action == ACTION_CAMERA) ProjMode.CAMERA else ProjMode.SCREEN
+      val mode = when {
+        intent.action != ACTION_CAMERA -> ProjMode.SCREEN
+        intent.getBooleanExtra(EXTRA_WEBCAM, false) -> ProjMode.WEBCAM
+        else -> ProjMode.CAMERA
+      }
       try {
         ContextCompat.startForegroundService(context, intent)
       } catch (_: Exception) {

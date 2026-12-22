@@ -45,6 +45,7 @@ struct Session {
     btn_seq: HashMap<u8, u32>,
     touch_seq: Option<u32>,
     abs_seq: Option<u32>,
+    laser_seq: Option<u32>,
 }
 
 /// Records `seq` for `k` and returns true if it is newer than anything seen for that key.
@@ -73,6 +74,7 @@ impl Session {
             btn_seq: HashMap::new(),
             touch_seq: None,
             abs_seq: None,
+            laser_seq: None,
         }
     }
 
@@ -100,6 +102,19 @@ impl Session {
     }
 }
 
+/// Wakes the server loop at once (a packet arrived through the relay).
+pub fn wake() {
+    static SOCK: std::sync::OnceLock<Option<UdpSocket>> = std::sync::OnceLock::new();
+    if let Some(s) = SOCK.get_or_init(|| UdpSocket::bind(("127.0.0.1", 0)).ok()) {
+        let _ = s.send_to(&[0], ("127.0.0.1", proto::port())); // too short to be a packet: ignored
+    }
+}
+
+/// How long the loop may sleep: short only while a gamepad's rumble has to be forwarded.
+/// (Windows rounds these up to its 15.6 ms clock: "20 ms" really takes about 31.)
+const TICK_PAD: Duration = Duration::from_millis(20);
+const TICK_IDLE: Duration = Duration::from_millis(250);
+
 struct Server {
     sock: UdpSocket,
     shared: Arc<Mutex<Shared>>,
@@ -117,6 +132,27 @@ struct Server {
     /// Sign-in screen receiver (see unlock.rs): no pairing, input + power only.
     signin: bool,
     relay: Option<crate::relay::RelayHandle>,
+}
+
+/// NOTIFY payload: app, title, text (each u16 length + UTF-8) -> what the tray shows.
+fn parse_note(p: &[u8]) -> Option<(String, String)> {
+    let mut r = Reader::new(p);
+    let mut next = |max: usize| -> Option<String> {
+        let n = r.u16()? as usize;
+        let s = String::from_utf8_lossy(r.take(n)?).to_string();
+        Some(s.chars().map(|c| if c.is_control() && c != '\n' { ' ' } else { c }).take(max).collect())
+    };
+    let (app, title, text) = (next(30)?, next(60)?, next(250)?);
+    let head = match (app.trim(), title.trim()) {
+        ("", "") => "Phone".to_string(),
+        (a, "") => a.to_string(),
+        ("", t) => t.to_string(),
+        (a, t) if a == t => a.to_string(),
+        (a, t) => format!("{a}: {t}"),
+    };
+    // Windows drops a notification without text.
+    let text = if text.trim().is_empty() { "New notification".to_string() } else { text.trim().to_string() };
+    Some((head, text))
 }
 
 /// What the sign-in screen receiver answers. Everything else is ignored there.
@@ -182,7 +218,7 @@ fn sealed_packet(c: &Cipher, token: u64, ty: u8, seq: u32, payload: &[u8]) -> Ve
 fn bind(patience: Duration) -> std::io::Result<UdpSocket> {
     let start = Instant::now();
     loop {
-        match UdpSocket::bind(("0.0.0.0", proto::PORT)) {
+        match UdpSocket::bind(("0.0.0.0", proto::port())) {
             Ok(s) => return Ok(s),
             Err(e) if start.elapsed() >= patience => return Err(e),
             Err(_) => std::thread::sleep(Duration::from_millis(500)),
@@ -198,6 +234,7 @@ pub fn run_signin(cfg: crate::config::Config) {
         gamepad_ok: false,
         error: None,
         balloons: Vec::new(),
+        phone_notes: Vec::new(),
         revoke_all: false,
         outbox: Vec::new(),
         last_received: None,
@@ -228,7 +265,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
             return;
         }
     };
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(20)));
+    let _ = sock.set_read_timeout(Some(TICK_IDLE));
     let pc_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "My PC".into());
     let (relay_tx, relay_rx) = mpsc::channel();
     let relay_handle = if !signin {
@@ -260,7 +297,13 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
 
     let mut buf = [0u8; 4096];
     let mut last_house = Instant::now();
+    let mut tick = TICK_IDLE;
     loop {
+        let want = if srv.pads.any() { TICK_PAD } else { TICK_IDLE };
+        if want != tick {
+            tick = want;
+            let _ = srv.sock.set_read_timeout(Some(tick));
+        }
         if let Ok((n, addr)) = srv.sock.recv_from(&mut buf) {
             srv.handle(&buf[..n], Peer::Udp(addr));
         }
@@ -643,6 +686,27 @@ impl Server {
                     input::move_to(x, y);
                 }
             }
+            proto::LASER => {
+                let s = self.sessions.get_mut(&token).unwrap();
+                if s.laser_seq.is_some_and(|last| (seq.wrapping_sub(last) as i32) <= 0) {
+                    return;
+                }
+                s.laser_seq = Some(seq);
+                if let Some(spot) = crate::laser::parse(payload) {
+                    crate::laser::update(spot);
+                }
+            }
+            proto::NOTIFY => {
+                if let Some(note) = parse_note(payload) {
+                    let mut sh = self.shared.lock().unwrap();
+                    // The tray empties this at once; the limit only stops a flood.
+                    if sh.cfg.notify_allowed && sh.phone_notes.len() < 8 {
+                        sh.phone_notes.push(note);
+                        drop(sh);
+                        notify_ui(NOTIFY_REFRESH);
+                    }
+                }
+            }
             proto::MEDIA_INFO => {
                 let i = crate::media::info();
                 let mut out = vec![i.volume, i.muted as u8, i.playing as u8];
@@ -749,5 +813,21 @@ impl Server {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    use super::parse_note;
+
+    fn note(parts: [&str; 3]) -> Vec<u8> {
+        parts.iter().flat_map(|s| [&(s.len() as u16).to_le_bytes()[..], s.as_bytes()].concat()).collect()
+    }
+
+    #[test]
+    fn notes() {
+        assert_eq!(parse_note(&note(["Chat", "Sam", "hi"])).unwrap(), ("Chat: Sam".into(), "hi".into()));
+        assert_eq!(parse_note(&note(["Chat", "", ""])).unwrap(), ("Chat".into(), "New notification".into()));
+        assert!(parse_note(&note(["Chat", "Sam", "hi"])[..9]).is_none());
     }
 }

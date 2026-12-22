@@ -1,6 +1,9 @@
 # Rust
 desktop/target/
 
+# Cloudflare's local cache (holds account details)
+.wrangler/
+
 # Android
 android/.gradle/
 android/build/

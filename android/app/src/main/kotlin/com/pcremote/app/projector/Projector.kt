@@ -26,6 +26,7 @@ enum class ProjMode(val wire: Int, val label: String) {
   SCREEN(1, "Phone screen"),
   CAMERA(2, "Phone camera"),
   PHOTO(3, "Photo"),
+  WEBCAM(4, "Webcam"),
 }
 
 sealed interface ProjState {
@@ -81,7 +82,11 @@ object Projector {
     else -> "Can't reach the PC. Is PC Remote running on it?"
   }
 
+  /** Why the PC ended the current session, when it said so (webcam). */
+  @Volatile internal var pcReason: String? = null
+
   internal fun closedMessage(byPc: Boolean, early: Boolean): String = when {
+    pcReason != null -> pcReason!!
     byPc && early -> "The PC didn't accept it. Update PC Remote on the PC to 1.4 or later."
     byPc -> "Closed on the PC"
     else -> "Lost the connection to the PC"
@@ -133,7 +138,10 @@ internal class ProjectorLink private constructor(private val socket: SecureSocke
               gotCredit = true
               listener.onCredit()
             }
-            0 -> break
+            0 -> {
+              if (f.size > 1) Projector.pcReason = String(f, 1, f.size - 1, Charsets.UTF_8)
+              break
+            }
           }
         }
       } catch (_: EOFException) {
@@ -194,6 +202,7 @@ internal class ProjectorLink private constructor(private val socket: SecureSocke
 
     /** Opens the stream and sends the mode frame. Blocking network: never on the main thread. */
     fun open(context: Context, mode: ProjMode, title: String, listener: Listener): ProjectorLink {
+      Projector.pcReason = null
       val s = Streams.open(context, Proto.STREAM_PROJECT)
       try {
         s.send(byteArrayOf(mode.wire.toByte()) + title.take(60).toByteArray(Charsets.UTF_8))
@@ -211,7 +220,7 @@ internal fun projectorTitle(context: Context, mode: ProjMode): String {
   val name = runCatching { com.pcremote.app.net.QrPairing.phoneName(context) }.getOrDefault("Phone")
   return when (mode) {
     ProjMode.SCREEN -> "$name screen"
-    ProjMode.CAMERA -> "$name camera"
+    ProjMode.CAMERA, ProjMode.WEBCAM -> "$name camera"
     ProjMode.PHOTO -> "$name photo"
   }
 }

@@ -14,6 +14,9 @@ footprint, clean flat UI, no emojis.
 
 ## 1. What PC Remote already has (do not re-propose)
 
+Added in v1.5.0: remote terminal (F1), air laser pointer (H3), phone notifications on the PC (E1), phone as webcam
+(B16), automatic updates (I11), adaptive bitrate (B2).
+
 Shipped since this scan (v1.4.26): several saved PCs with switching, gamepad rumble on the phone,
 window switcher + Start menu app launcher, per-app volume mixer + playback device switch,
 macro steps Open URL / Launch app / Run command, multi-monitor switching in Screen view.

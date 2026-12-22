@@ -481,6 +481,7 @@ pub fn remove() -> u32 {
         }
     }
     firewall_rule(None);
+    crate::webcam::uninstall();
     if let Some(dir) = install_dir() {
         let exe = dir.join(EXE_NAME);
         let mut gone = !exe.exists();

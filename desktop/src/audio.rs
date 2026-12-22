@@ -104,7 +104,9 @@ fn capture(s: &mut Secure) -> Result<(), Fail> {
                 }
                 cap.ReleaseBuffer(frames)?;
             }
-            if !out.is_empty() {
+            // Behind by a quarter second (slow internet link): skip sound instead of playing it
+            // later and later.
+            if !out.is_empty() && s.backlog() < 48 * 1024 {
                 send(s, 2, &out)?;
             }
         }

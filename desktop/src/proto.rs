@@ -6,6 +6,20 @@
 //!                  aad = the 12 plain header bytes
 
 pub const PORT: u16 = 47800;
+/// [PORT], or in debug builds the one a test instance was given: it can run next to the
+/// installed PC Remote without touching it (see tests/e2e.py).
+pub fn port() -> u16 {
+    test_port().unwrap_or(PORT)
+}
+
+pub fn test_port() -> Option<u16> {
+    if cfg!(debug_assertions) {
+        std::env::var("PCREMOTE_TEST_PORT").ok()?.parse().ok()
+    } else {
+        None
+    }
+}
+
 pub const MAGIC: &[u8; 2] = b"PR";
 pub const VERSION: u8 = 2;
 pub const SEALED: u8 = 0xE0;
@@ -32,6 +46,8 @@ pub const SCROLL: u8 = 0x12;
 pub const ABS_MOVE: u8 = 0x13;
 /// Fingers down on the streamed screen: n u8, n × (id u8, x u16, y u16). n = 0 lifts all.
 pub const TOUCH: u8 = 0x14;
+/// Laser pointer circle (see laser.rs), latest wins.
+pub const LASER: u8 = 0x15;
 pub const KEY: u8 = 0x20;
 pub const TEXT: u8 = 0x21;
 pub const COMBO: u8 = 0x22;
@@ -49,6 +65,9 @@ pub const SET_VOLUME: u8 = 0x52;
 /// PC status (CPU, RAM, battery, GPU) for the stats card and widget.
 pub const STATS: u8 = 0x53;
 pub const STATS_REPLY: u8 = 0x54;
+
+/// A phone notification to show on the PC: app, title, text (u16 length + UTF-8 each).
+pub const NOTIFY: u8 = 0x60;
 
 pub const CAP_GAMEPAD: u8 = 1;
 pub const CAP_POWER: u8 = 2;
@@ -107,6 +126,8 @@ pub const STREAM_DISPLAY_MODE: u8 = 26;
 pub const STREAM_WINDOWS: u8 = 27;
 /// v1.4.26: volume mixer (per-app volume / mute, master, default playback device). See mixer.rs.
 pub const STREAM_MIXER: u8 = 28;
+/// Remote terminal in a pseudo console. See term.rs.
+pub const STREAM_TERM: u8 = 29;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;
@@ -115,7 +136,7 @@ pub const PAIR_EXPIRED: u8 = 3;
 
 /// Types the phone resends until ACKed (a lost "key up" would leave a key stuck).
 pub fn is_reliable(ty: u8) -> bool {
-    matches!(ty, BYE | BUTTON | KEY | TEXT | COMBO | GAMEPAD_OFF | SYSTEM)
+    matches!(ty, BYE | BUTTON | KEY | TEXT | COMBO | GAMEPAD_OFF | SYSTEM | NOTIFY)
 }
 
 pub fn open_header(ty: u8) -> Vec<u8> {

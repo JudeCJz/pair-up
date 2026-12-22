@@ -106,6 +106,14 @@ impl Secure {
         }
     }
 
+    /// Bytes waiting in the relay's queue (0 on the local network, where TCP itself holds back).
+    pub fn backlog(&self) -> usize {
+        match &self.s {
+            StreamIo::Tcp(_) => 0,
+            StreamIo::Relay(r) => r.backlog(),
+        }
+    }
+
     /// Closes the connection both ways, which also wakes a thread blocked in `recv` on a clone.
     pub fn shutdown(&self) {
         match &self.s {
@@ -125,7 +133,7 @@ fn send_png(sec: &mut Secure, png: &[u8]) -> std::io::Result<()> {
 }
 
 pub fn run(shared: Arc<Mutex<Shared>>) {
-    let Ok(listener) = TcpListener::bind(("0.0.0.0", proto::PORT)) else { return };
+    let Ok(listener) = TcpListener::bind(("0.0.0.0", proto::port())) else { return };
     for conn in listener.incoming().flatten() {
         let sh = shared.clone();
         let _ = std::thread::Builder::new().name("stream".into()).spawn(move || {
@@ -134,7 +142,7 @@ pub fn run(shared: Arc<Mutex<Shared>>) {
     }
 }
 
-fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
+fn handle(s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     handle_io(StreamIo::Tcp(s), shared)
@@ -142,7 +150,12 @@ fn handle(mut s: TcpStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
 
 pub fn handle_relay(s: crate::relay::RelayStream, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
     s.set_read_timeout(Some(Duration::from_secs(10)));
-    handle_io(StreamIo::Relay(s), shared)
+    let end = s.try_clone()?;
+    let r = handle_io(StreamIo::Relay(s), shared);
+    // A TCP stream closes by itself when it is dropped; a relay stream has to say so, or the
+    // phone waits for more forever.
+    end.shutdown();
+    r
 }
 
 fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()> {
@@ -223,7 +236,8 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
         }
         proto::STREAM_SCREENSHOT => match crate::screen::screenshot_png() {
             Ok(png) => send_png(&mut sec, &png),
-            Err(_) => sec.send(&[]),
+            // Empty = failed (all that older phones understand), then why.
+            Err(why) => sec.send(&[]).and_then(|_| sec.send(why.as_bytes())),
         },
         // Reply is [0xFF] (turned off), [0x01] + message (error), or size u64 + PNG chunks.
         // A real PNG size frame is 8 bytes, so it can't be mistaken for the 1-byte-led replies
@@ -248,6 +262,7 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
         proto::STREAM_TASKS => crate::tasks::serve(sec, &shared),
         proto::STREAM_WINDOWS => crate::winlist::serve(sec),
         proto::STREAM_MIXER => crate::mixer::serve(sec),
+        proto::STREAM_TERM => crate::term::serve(sec, files_allowed),
         proto::STREAM_PROJECT => crate::projector::serve(sec),
         proto::STREAM_DRAW => crate::draw::serve(sec),
         proto::STREAM_CLIP_GET => {
@@ -380,7 +395,7 @@ mod tests {
 
         // Outgoing: [slot(2) | 0x01 | chanId(4) | raw_sealed_frame] with NO 4-byte length prefix
         sec.send(b"hello-world").unwrap();
-        let wire = out_rx.try_recv().unwrap();
+        let wire = out_rx.next().unwrap();
         assert_eq!(&wire[0..3], &[1, 0, 0x01]);
         assert_eq!(&wire[3..7], &9u32.to_le_bytes());
         let raw_sealed = &wire[7..];

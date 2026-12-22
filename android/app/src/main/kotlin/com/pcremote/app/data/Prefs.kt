@@ -41,6 +41,9 @@ class SavedPc(
   override fun hashCode() = ((host.hashCode() * 31 + token.hashCode()) * 31 + relayId.hashCode()) * 31 + relayUrl.hashCode()
 }
 
+/** The laser pointer's look: [size] = diameter in 1/1000 of the PC screen's height. */
+data class LaserStyle(val size: Int, val opacity: Float, val speed: Float, val color: Int, val ring: Boolean)
+
 /** Small key-value settings in SharedPreferences, exposed as flows the UI observes. */
 class Prefs(context: Context) {
   private val sp = context.getSharedPreferences("pcremote", Context.MODE_PRIVATE)
@@ -262,6 +265,66 @@ class Prefs(context: Context) {
   }
   // /v1.4 A prefs
 
+  private val _laser = MutableStateFlow(
+    LaserStyle(
+      size = sp.getInt("laserSize", 220), opacity = sp.getFloat("laserOpacity", 0.35f),
+      speed = sp.getFloat("laserSpeed", 1f), color = sp.getInt("laserColor", 0), ring = sp.getBoolean("laserRing", false),
+    ),
+  )
+  val laser: StateFlow<LaserStyle> = _laser.asStateFlow()
+  fun setLaser(v: LaserStyle) {
+    _laser.value = v
+    sp.edit().putInt("laserSize", v.size).putFloat("laserOpacity", v.opacity).putFloat("laserSpeed", v.speed)
+      .putInt("laserColor", v.color).putBoolean("laserRing", v.ring).apply()
+  }
+
+  /** Terminal: commands kept as one-tap buttons. */
+  private val _commands = MutableStateFlow(readStrings("termCommands"))
+  val commands: StateFlow<List<String>> = _commands.asStateFlow()
+  fun setCommands(list: List<String>) { _commands.value = list; writeStrings("termCommands", list) }
+
+  /** Phone notifications to the PC: on, apps left out (package names), apps seen (package to name). */
+  private val _notify = MutableStateFlow(sp.getBoolean("notifyPc", false))
+  val notifyPc: StateFlow<Boolean> = _notify.asStateFlow()
+  fun setNotifyPc(on: Boolean) { _notify.value = on; sp.edit().putBoolean("notifyPc", on).apply() }
+
+  private val _notifyMuted = MutableStateFlow(readStrings("notifyMuted").toSet())
+  val notifyMuted: StateFlow<Set<String>> = _notifyMuted.asStateFlow()
+  fun setNotifyMuted(pkg: String, muted: Boolean) {
+    val next = if (muted) _notifyMuted.value + pkg else _notifyMuted.value - pkg
+    _notifyMuted.value = next
+    writeStrings("notifyMuted", next.toList())
+  }
+
+  private val _notifyApps = MutableStateFlow(
+    readStrings("notifyApps").mapNotNull { s -> s.split('|', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap(),
+  )
+  val notifyApps: StateFlow<Map<String, String>> = _notifyApps.asStateFlow()
+  @Synchronized fun sawNotifyApp(pkg: String, label: String) {
+    if (_notifyApps.value[pkg] == label) return
+    val next = _notifyApps.value + (pkg to label)
+    _notifyApps.value = next
+    writeStrings("notifyApps", next.map { "${it.key}|${it.value}" })
+  }
+
+  var updateCheckedAt: Long
+    get() = sp.getLong("updateCheckedAt", 0L)
+    set(v) = sp.edit().putLong("updateCheckedAt", v).apply()
+  var updateSkipped: String
+    get() = sp.getString("updateSkipped", "") ?: ""
+    set(v) = sp.edit().putString("updateSkipped", v).apply()
+  private val _autoUpdate = MutableStateFlow(sp.getBoolean("autoUpdate", true))
+  val autoUpdate: StateFlow<Boolean> = _autoUpdate.asStateFlow()
+  fun setAutoUpdate(on: Boolean) { _autoUpdate.value = on; sp.edit().putBoolean("autoUpdate", on).apply() }
+
+  private fun readStrings(key: String): List<String> = runCatching {
+    val a = org.json.JSONArray(sp.getString(key, "[]"))
+    List(a.length()) { a.getString(it) }
+  }.getOrDefault(emptyList())
+
+  private fun writeStrings(key: String, list: List<String>) =
+    sp.edit().putString(key, org.json.JSONArray(list).toString()).apply()
+
   // Top header power bar: button order and which buttons are hidden (Settings > Power bar).
   private val _powerOrder = MutableStateFlow(normalizePowerOrder(sp.getString("power_order", null)))
   val powerOrder: StateFlow<List<String>> = _powerOrder.asStateFlow()
@@ -301,13 +364,16 @@ class Prefs(context: Context) {
       "tasks",
       "windows",
       "mixer",
+      "terminal",
+      "webcam",
+      "notifications",
     )
 
     val MORE_ITEM_LABELS = mapOf(
       "screenshot" to "Take screenshot",
       "pc_camera" to "PC camera",
       "gamepad" to "Gamepad",
-      "slides" to "Slides",
+      "slides" to "Slides & laser",
       "media" to "Media controls",
       "phone_storage" to "Phone storage",
       "speaker" to "Phone as speaker",
@@ -316,6 +382,9 @@ class Prefs(context: Context) {
       "tasks" to "Task manager",
       "windows" to "Windows & apps",
       "mixer" to "Volume mixer",
+      "terminal" to "Terminal",
+      "webcam" to "Webcam",
+      "notifications" to "Notifications to PC",
     )
 
     private fun normalizeMoreOrder(raw: String?): List<String> {

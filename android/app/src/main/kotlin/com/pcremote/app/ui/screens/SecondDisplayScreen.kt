@@ -157,7 +157,7 @@ fun SecondDisplayScreen(
   fun goProj(mode: ProjMode) = when (mode) {
     ProjMode.SCREEN -> startScreenCast()
     ProjMode.CAMERA -> startCameraCast()
-    ProjMode.PHOTO -> {}
+    ProjMode.PHOTO, ProjMode.WEBCAM -> {}
   }
 
   val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -438,7 +438,7 @@ fun SecondDisplayScreen(
                 fontWeight = FontWeight.SemiBold,
               )
             }
-            if (mode == ProjMode.CAMERA) {
+            if (mode == ProjMode.CAMERA || mode == ProjMode.WEBCAM) {
               OutlinedButton(onClick = { ProjectorService.switchCamera(context) }, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.Cameraswitch, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.size(8.dp))

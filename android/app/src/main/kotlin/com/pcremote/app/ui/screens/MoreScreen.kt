@@ -227,7 +227,7 @@ fun MoreScreen(onGamepad: () -> Unit) {
           "",
         ) { takePcPhoto() }
         "gamepad" -> OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
-        "slides" -> OpenCard(Icons.Filled.Slideshow, "Slides", "") { showSlides = true }
+        "slides" -> OpenCard(Icons.Filled.Slideshow, "Slides & laser", "") { showSlides = true }
         "media" -> MediaCard()
         "phone_storage" -> OpenCard(Icons.Filled.Folder, "Phone storage", "") { showStorage = true }
         "speaker" -> SpeakerCard()
@@ -241,6 +241,15 @@ fun MoreScreen(onGamepad: () -> Unit) {
         }
         "mixer" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.MixerIcon, "Volume mixer", "") {
           com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.MIXER)
+        }
+        "terminal" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.TerminalIcon, "Terminal", "") {
+          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TERMINAL)
+        }
+        "webcam" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Webcam", "") {
+          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.PROJECTOR)
+        }
+        "notifications" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.NotificationsIcon, "Notifications to PC", "") {
+          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.NOTIFICATIONS)
         }
       }
     }

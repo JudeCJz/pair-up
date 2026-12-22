@@ -43,6 +43,10 @@ object Proto {
   const val SCROLL = 0x12
   const val ABS_MOVE = 0x13
   const val TOUCH = 0x14
+  /** Laser pointer circle over the PC's screen (see SlidesScreen), latest wins. */
+  const val LASER = 0x15
+  /** A phone notification for the PC: app, title, text (u16 length + UTF-8 each). */
+  const val NOTIFY = 0x60
   const val KEY = 0x20
   const val TEXT = 0x21
   const val COMBO = 0x22
@@ -89,6 +93,8 @@ object Proto {
   const val STREAM_WINDOWS = 27
   /** v1.4.26: volume mixer (per-app volume / mute, master, playback device). */
   const val STREAM_MIXER = 28
+  /** Remote terminal (PowerShell / cmd). */
+  const val STREAM_TERM = 29
   const val STREAM_PROJECT = 12
   /** v1.4.2: draw over the PC screen (see PROTOCOL.md, stream kind 13). */
   const val STREAM_DRAW = 13
@@ -271,6 +277,7 @@ class Connection(private val context: Context) {
         startedAt = SystemClock.elapsedRealtime()
         RelayClient.resetBackoff()
         _state.value = LinkState.Connecting
+        holdWifi(true)
         Thread({ receiveLoop(s) }, "pcremote-rx").apply { isDaemon = true }.start()
         if (!Discovery.onLocalNetwork(context)) {
           ensureRelay()
@@ -279,6 +286,25 @@ class Connection(private val context: Context) {
       } catch (e: Exception) {
         _state.value = LinkState.Lost
       }
+    }
+  }
+
+  /**
+   * Wi-Fi chips nap between packets and add 50-200 ms to the first ones after a pause. While the
+   * app is on screen and connected this keeps the radio awake; it is released in [closeNow].
+   */
+  private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+
+  private fun holdWifi(on: Boolean) {
+    if (!on) {
+      runCatching { wifiLock?.release() }
+      wifiLock = null
+    } else if (wifiLock == null) runCatching {
+      @Suppress("DEPRECATION")
+      val mode = if (android.os.Build.VERSION.SDK_INT >= 29) android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+      else android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF
+      wifiLock = (context.applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+        .createWifiLock(mode, "pcremote:link").apply { setReferenceCounted(false); acquire() }
     }
   }
 
@@ -297,6 +323,7 @@ class Connection(private val context: Context) {
   private fun closeNow(forceRelayDisconnect: Boolean = false) {
     pingTask?.cancel(false)
     pingTask = null
+    holdWifi(false)
     socket?.close()
     socket = null
     target = null
@@ -567,6 +594,23 @@ class Connection(private val context: Context) {
     }
   }
 
+  private val pendingLaser = java.util.concurrent.atomic.AtomicReference<ByteArray?>(null)
+
+  /**
+   * The laser circle: [x], [y] 0..65535 over the PC's screen, [size] = diameter in 1/1000 of the
+   * screen height. The PC hides it by itself 0.7 s after the last call.
+   */
+  fun laser(show: Boolean, x: Int, y: Int, size: Int, argb: Int, ring: Boolean) {
+    val body = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+      .put(if (show) 1 else 0).putShort(x.coerceIn(0, 65535).toShort()).putShort(y.coerceIn(0, 65535).toShort())
+      .putShort(size.toShort()).putInt(argb).put(if (ring) 1 else 0).array()
+    // Only the newest position matters: a busy sender skips the ones in between.
+    if (pendingLaser.getAndSet(body) == null) moveIo.execute {
+      val b = pendingLaser.getAndSet(null) ?: return@execute
+      if (socket != null && sealer != null) repeat(if (show) 1 else 3) { rawSend(packet(Proto.LASER, b.size) { put(b) }) }
+    }
+  }
+
   fun requestMediaInfo() = send(Proto.MEDIA_INFO)
   fun requestStats() = send(Proto.STATS)
 
@@ -577,6 +621,9 @@ class Connection(private val context: Context) {
 
 internal fun keepRelayAlive(): Boolean =
   com.pcremote.app.SpeakerService.isOn ||
+    // Webcam / casting run on in the background, and a shell should survive a look at another app.
+    com.pcremote.app.projector.Projector.running ||
+    com.pcremote.app.tasks.Terminal.state.value != com.pcremote.app.tasks.Terminal.State.OFF ||
     com.pcremote.app.data.Transfers.state.value.let {
       it is com.pcremote.app.data.TransferState.Sending || it is com.pcremote.app.data.TransferState.Receiving
     } ||

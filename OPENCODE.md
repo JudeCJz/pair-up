@@ -32,6 +32,21 @@ testing themselves, the agent builds and publishes.
   on 1.4.1. The Android side compiles and lints clean but has never been run on a phone by an agent.
   The user tests on the phone.
 
+## Changes in 1.5.0 (2026-12-22, built and tested, not released yet)
+
+- **Terminal** (`desktop/src/term.rs` ConPTY, `TermScreen.kt` VT parser with unit tests, `TerminalScreen.kt`).
+- **Laser pointer** (`laser.rs`, `LaserPointer.kt` on the Slides page): gyroscope aiming, UDP `0x15`.
+- **Notifications to PC** (`notify/`): NotificationListenerService, UDP `0x60`, LAN or relay, app closed too.
+- **Webcam** (`webcam.rs`, `desktop/vcam/`): Windows 11 virtual camera. `assets/PCRemoteCam.dll` is embedded in the exe;
+  rebuild it with `build-cam.ps1` after touching `vcam/`. Needs the elevated copy (lock screen control) once to register.
+- **Updates** (`update.rs`, `data/Updater.kt`): both read the latest release of this repo (public since 1.5.0). Each release
+  needs `PCRemote.apk` and `PCRemote.exe`.
+- **Latency:** decoded pictures are shown at once (not with the next frame), encoder never holds a frame back, video flow
+  control + adaptive bitrate, relay loop waits on sockets instead of polling, Wi-Fi low-latency lock while connected.
+- **Relay fixes:** streams the PC ends are now closed for the phone, bulk data is held back instead of queued in memory,
+  input overtakes it, sound skips instead of lagging, webcam / casting / terminal survive the app going to the background.
+- **Test everything:** `desktop/tests/e2e.py` drives a separate debug instance over LAN and a real relay (52 checks).
+
 ## Changes in 1.4.8 (2026-12-21)
 
 - **Keyboard** (`KeyboardScreen.kt`): all numpad keys removed; Ins/Menu/Del and PrtSc/ScrLk/Pause moved

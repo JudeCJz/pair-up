@@ -2,11 +2,11 @@
 
 # PC Remote
 
-Control a Windows PC from an Android phone over Wi-Fi or a USB cable: touchpad, keyboard,
+Control a Windows PC from an Android phone over Wi-Fi, a USB cable or the internet (through your own relay): touchpad, keyboard,
 live screen, Xbox gamepad, slides, files, task manager and power controls, also on the lock screen
 and on the sign-in screen right after the PC starts.
 
-No ads, no account, no tracking. Everything stays on your local network.
+No ads, no account, no tracking. Everything is end-to-end encrypted between your phone and your PC.
 
 | Part | Folder | Size |
 |---|---|---|
@@ -17,7 +17,7 @@ No ads, no account, no tracking. Everything stays on your local network.
 
 The latest builds are in this repo's [`release/`](release) folder:
 
-- **Phone:** [`release/PCRemote.apk`](release/PCRemote.apk). Open it on the phone (signed in to GitHub), tap the download icon, and install.
+- **Phone:** [`release/PCRemote.apk`](release/PCRemote.apk). Open it on the phone, tap the download icon, and install.
 - **PC:** [`release/PCRemote.exe`](release/PCRemote.exe).
 
 The same files are attached to every [GitHub Release](../../releases).
@@ -38,6 +38,9 @@ phone's camera. A QR code works once and expires after 10 minutes.
 The app and the tray companion must be from the same release: v1.3.0 changed pairing and
 encryption, so v1.3.0 cannot talk to v1.2.1 or older. After updating, pair each phone once more.
 
+**Updates:** from 1.5.0 on, both apps look for new versions here. The phone asks before installing; the PC updates itself
+while no phone is connected (tray menu > Settings > Update automatically).
+
 ## Features
 
 | Tab | What it does |
@@ -45,7 +48,7 @@ encryption, so v1.3.0 cannot talk to v1.2.1 or older. After updating, pair each 
 | Touchpad | Move, tap to click, two-finger tap to right-click, two-finger scroll, tap then touch again to drag, scroll strip, left/middle/right buttons, **air mouse** (point the phone like a TV remote), power row (lock, screen off, sleep, sign out, restart, shut down, with confirmation and cancel) |
 | Keyboard | A **full PC QWERTY keyboard** with an Fn layer (F1-F12, Home/End/PgUp/PgDn, Ins/Del, PrtSc, media and volume keys). Hold a key and it repeats; Ctrl/Alt/Shift/Win: tap = normal tap, hold with another key = shortcut, long-press = stays held until tapped again. 27 labelled Windows shortcuts |
 | Screen | **The PC screen live on the phone** (hardware H.264, Sharp or Smooth, switching in well under a second). The cursor moves with your finger like a touchpad (it never jumps to the finger): tap = click, hold = right-click, drag = drag. Touch mode sends real multi-touch. Pinch = zoom, two fingers = scroll. The controls are a small dot you can drag anywhere; tap it to open them. **Draw** over the PC screen from the phone (6 colours, 3 sizes, undo, clear). With several monitors, the dock's monitor button switches between them mid-stream, and taps, touch and drawings land on the monitor you see |
-| More | **Files** (send phone to PC, PC to phone, Share → PC Remote from any app, and **browse the PC**: thumbnails, tap a picture, video, song, PDF or text file to open it over Wi-Fi without downloading, long-press to download a file or a **whole folder**), **Gamepad** (Xbox 360 controller, needs the free [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, up to 4 phones as P1-P4; drag and resize every button, stick, trigger and bumper on its own and keep **named layout profiles**; a game's **rumble vibrates the phone**), **Slides** (next/prev, black screen, phone volume keys turn slides, start PowerPoint or Google Slides), **Phone as speaker** (PC sound on the phone, boost up to 400% with a soft limiter), **Clipboard** (both ways), **Macros** (each with its own icon: any emoji or letters), **PC camera photo**, **Task manager** (CPU/RAM per app, end tasks), **Windows & apps** (switch to, minimize, maximize or close any open window; Show desktop, Task view; open Start menu apps), **Volume mixer** (volume and mute per app, master volume, pick the playback device), **Several PCs** (pair more than one and switch from the connection dot, each with its own reachability dot), **Show on PC** (phone screen, camera or a photo in a window on the PC), **PC status** |
+| More | **Files** (send phone to PC, PC to phone, Share → PC Remote from any app, and **browse the PC**: thumbnails, tap a picture, video, song, PDF or text file to open it over Wi-Fi without downloading, long-press to download a file or a **whole folder**), **Gamepad** (Xbox 360 controller, needs the free [ViGEmBus](https://github.com/nefarius/ViGEmBus/releases) driver, up to 4 phones as P1-P4; drag and resize every button, stick, trigger and bumper on its own and keep **named layout profiles**; a game's **rumble vibrates the phone**), **Slides** (next/prev, black screen, phone volume keys turn slides, start PowerPoint or Google Slides), **Phone as speaker** (PC sound on the phone, boost up to 400% with a soft limiter), **Clipboard** (both ways), **Macros** (each with its own icon: any emoji or letters), **PC camera photo**, **Task manager** (CPU/RAM per app, end tasks), **Windows & apps** (switch to, minimize, maximize or close any open window; Show desktop, Task view; open Start menu apps), **Volume mixer** (volume and mute per app, master volume, pick the playback device), **Terminal** (PowerShell or cmd on the PC, with saved commands), **Laser pointer** (on the Slides page: move the phone in the air to point with a big see-through circle; size, color and transparency adjustable), **Webcam** (the phone becomes a camera for Zoom, Teams, OBS and browsers; Windows 11, needs lock screen control set up once), **Notifications to PC** (this phone's notifications pop up on the PC), **Several PCs** (pair more than one and switch from the connection dot, each with its own reachability dot), **Show on PC** (phone screen, camera or a photo in a window on the PC), **PC status** |
 
 Two home screen widgets in the JNToolz style: **PC sound** (phone as speaker on/off) and
 **PC actions** (1 to 8 buttons, each any action or macro). Long-press PC actions (Reconfigure) to

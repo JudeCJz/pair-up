@@ -29,13 +29,12 @@ const ID_SEND_FILE: usize = 11;
 const ID_OPEN_RECEIVED: usize = 12;
 const ID_QR: usize = 13;
 const ID_FILES_ALLOWED: usize = 14;
-const ID_CAMERA: usize = 15;
 const ID_LOCKSCREEN: usize = 16;
 const ID_LOCKSCREEN_REMOVE: usize = 17;
 const ID_RELAY: usize = 18;
-
-/// Same wording is quoted by the phone app; keep them in sync.
-const POWER_LABEL: &str = "Allow power controls (sleep, sign out, restart, shut down)";
+const ID_NOTIFY: usize = 19;
+const ID_AUTO_UPDATE: usize = 20;
+const ID_UPDATE_NOW: usize = 21;
 
 pub const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Where Task Manager's Startup tab records "Disabled" for Run entries.
@@ -55,6 +54,8 @@ struct Ui {
     shown_error: bool,
     /// The last notification was "file received": clicking it opens the folder.
     balloon_opens_folder: bool,
+    /// The last notification came from the phone: clicking it does nothing.
+    balloon_from_phone: bool,
 }
 
 thread_local! {
@@ -78,6 +79,13 @@ fn copy_w(dst: &mut [u16], s: &str) {
 pub fn post(hwnd: usize, what: u32) {
     unsafe {
         PostMessageW(hwnd as HWND, WM_NOTIFY_BASE + what, 0, 0);
+    }
+}
+
+/// Closes PC Remote from any thread (an update is about to replace it).
+pub fn quit() {
+    unsafe {
+        PostMessageW(crate::ui_hwnd() as HWND, WM_CLOSE, 0, 0);
     }
 }
 
@@ -193,7 +201,7 @@ pub fn running_from_service_copy() -> bool {
 
 /// The exe "Start with Windows" should run: this one, except when this is the Program Files copy
 /// (it is deleted with lock screen control), then the user's own copy.
-fn autostart_exe() -> Option<std::path::PathBuf> {
+pub fn autostart_exe() -> Option<std::path::PathBuf> {
     let me = std::env::current_exe().ok()?;
     if !running_from_service_copy() {
         return Some(me);
@@ -655,7 +663,7 @@ fn tray_update(hwnd: HWND, add: bool) {
     let first_error = UI.with(|cell| {
         let mut guard = cell.borrow_mut();
         let ui = guard.as_mut()?;
-        let (icon, tip, balloons, error) = {
+        let (icon, tip, balloons, notes, error) = {
             let mut sh = ui.shared.lock().unwrap();
             let (icon, tip) = if sh.error.is_some() {
                 (ui.icon_error, "PC Remote: not working (click for details)".to_string())
@@ -664,7 +672,7 @@ fn tray_update(hwnd: HWND, add: bool) {
             } else {
                 (ui.icon_connected, format!("PC Remote: connected to {}", sh.connected.join(", ")))
             };
-            (icon, tip, std::mem::take(&mut sh.balloons), sh.error.clone())
+            (icon, tip, std::mem::take(&mut sh.balloons), std::mem::take(&mut sh.phone_notes), sh.error.clone())
         };
         let mut n = nid(hwnd);
         n.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
@@ -674,8 +682,10 @@ fn tray_update(hwnd: HWND, add: bool) {
         unsafe {
             Shell_NotifyIconW(if add { NIM_ADD } else { NIM_MODIFY }, &n);
         }
-        for (title, text) in balloons {
-            ui.balloon_opens_folder = title.starts_with("Received");
+        let all = balloons.into_iter().map(|b| (b, false)).chain(notes.into_iter().map(|b| (b, true)));
+        for ((title, text), phone) in all {
+            ui.balloon_opens_folder = !phone && title.starts_with("Received");
+            ui.balloon_from_phone = phone;
             let mut b = nid(hwnd);
             b.uFlags = NIF_INFO;
             b.dwInfoFlags = NIIF_INFO;
@@ -744,7 +754,7 @@ fn show_pairing(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND) {
-    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, _camera, relay_enabled, relay_id, relay_url) = {
+    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, notify, auto_update, relay_enabled, relay_id, relay_url) = {
         let sh = shared();
         let sh = sh.lock().unwrap();
         (
@@ -755,7 +765,8 @@ fn show_menu(hwnd: HWND) {
             !sh.cfg.devices.is_empty(),
             sh.error.is_some(),
             sh.cfg.files_allowed,
-            sh.cfg.camera_allowed,
+            sh.cfg.notify_allowed,
+            sh.cfg.auto_update,
             sh.cfg.relay_enabled,
             sh.cfg.relay_id.clone(),
             sh.cfg.relay_url.clone(),
@@ -795,7 +806,8 @@ fn show_menu(hwnd: HWND) {
         // Settings submenu: permissions, pairing management, and one-time setup.
         add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
         add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, "Allow power controls");
-        add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow file browsing");
+        add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow files, commands and terminal");
+        add(sub, MF_STRING | if notify { MF_CHECKED } else { 0 }, ID_NOTIFY, "Show phone notifications");
         let relay_label = if relay_enabled && !relay_url.is_empty() {
             format!("Allow internet control ({relay_id})")
         } else {
@@ -819,6 +831,9 @@ fn show_menu(hwnd: HWND) {
             add(sub, MF_STRING, ID_GAMEPAD, "Install gamepad driver…");
         }
         add(sub, MF_STRING, ID_FIREWALL, "Fix firewall…");
+        add(sub, MF_SEPARATOR, 0, "");
+        add(sub, MF_STRING | if auto_update { MF_CHECKED } else { 0 }, ID_AUTO_UPDATE, "Update automatically");
+        add(sub, MF_STRING, ID_UPDATE_NOW, concat!("Check for updates (this is ", env!("CARGO_PKG_VERSION"), ")"));
         AppendMenuW(m, MF_POPUP, sub as usize, w("Settings").as_ptr());
 
         add(m, MF_SEPARATOR, 0, "");
@@ -857,6 +872,17 @@ fn on_command(hwnd: HWND, cmd: usize) {
             s.cfg.files_allowed = !s.cfg.files_allowed;
             s.cfg.save();
         }
+        ID_NOTIFY => {
+            let mut s = sh.lock().unwrap();
+            s.cfg.notify_allowed = !s.cfg.notify_allowed;
+            s.cfg.save();
+        }
+        ID_AUTO_UPDATE => {
+            let mut s = sh.lock().unwrap();
+            s.cfg.auto_update = !s.cfg.auto_update;
+            s.cfg.save();
+        }
+        ID_UPDATE_NOW => crate::update::check_now(sh.clone()),
         ID_RELAY => {
             let (next, url, rid) = {
                 let mut s = sh.lock().unwrap();
@@ -974,6 +1000,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 WM_LBUTTONUP => show_pairing(hwnd),
                 // NIN_BALLOONUSERCLICK: clicking one of our notifications.
                 0x0405 => {
+                    if UI.with(|u| u.borrow().as_ref().is_some_and(|u| u.balloon_from_phone)) {
+                        return 0;
+                    }
                     let folder = UI.with(|u| u.borrow().as_ref().map(|u| u.balloon_opens_folder).unwrap_or(false));
                     if folder { open_received() } else { show_pairing(hwnd) }
                 }
@@ -1034,6 +1063,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
                 taskbar_created: RegisterWindowMessageW(w("TaskbarCreated").as_ptr()),
                 shown_error: false,
                 balloon_opens_folder: false,
+                balloon_from_phone: false,
             })
         });
         let hwnd = CreateWindowExW(
@@ -1068,6 +1098,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
             .expect("spawn network thread");
         let streams = shared.clone();
         let _ = std::thread::Builder::new().name("streams".into()).spawn(move || crate::stream::run(streams));
+        crate::update::start(shared.clone());
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {

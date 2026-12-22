@@ -141,6 +141,7 @@ fun AppRoot() {
 
   Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     QrPairingDialog()
+    UpdateDialog()
     val current = pc
     if (current == null || choosing) {
       ConnectScreen(
@@ -156,6 +157,31 @@ fun AppRoot() {
       FollowPcAddress(current, state)
       MainScreen(current, tab, onChangePc = { choosing = true })
     }
+  }
+}
+
+/** Offers a new app version (checked at most twice a day; Settings > Help & About to check now). */
+@Composable
+private fun UpdateDialog() {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val state by com.pcremote.app.data.Updater.state.collectAsState()
+  LaunchedEffect(Unit) { com.pcremote.app.data.Updater.autoCheck() }
+  when (val s = state) {
+    is com.pcremote.app.data.Updater.State.Available -> AlertDialog(
+      onDismissRequest = { com.pcremote.app.data.Updater.dismiss() },
+      title = { Text("Update to ${s.release.version}?") },
+      text = { Text("A new version of PC Remote is ready. Android asks once more before installing it.") },
+      confirmButton = { Button(onClick = { scope.launch { com.pcremote.app.data.Updater.install(context, s.release) } }) { Text("Update") } },
+      dismissButton = { androidx.compose.material3.TextButton(onClick = { com.pcremote.app.data.Updater.dismiss(skip = s.release) }) { Text("Skip this version") } },
+    )
+    is com.pcremote.app.data.Updater.State.Downloading -> AlertDialog(
+      onDismissRequest = {},
+      title = { Text("Downloading ${s.release.version}") },
+      text = { Text("${s.percent}%") },
+      confirmButton = {},
+    )
+    else -> {}
   }
 }
 
@@ -397,7 +423,6 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
             Tab.MORE -> if (com.pcremote.app.ui.screens.MoreNav.macros) {
               com.pcremote.app.ui.screens.MacrosScreen(onBack = { com.pcremote.app.ui.screens.MoreNav.macros = false })
             } else MoreScreen(onGamepad = { showGamepad = true })
-            Tab.SCREEN -> {}
           }
         }
         if (useSubHeader && subAction != null) {

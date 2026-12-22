@@ -1,0 +1,20 @@
+[package]
+name = "pcremote-cam"
+version = "1.0.0"
+edition = "2021"
+description = "PC Remote phone webcam: camera source loaded by the Windows camera service"
+
+[lib]
+name = "PCRemoteCam"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+windows-core = "0.101.0"
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_Media_KernelStreaming", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

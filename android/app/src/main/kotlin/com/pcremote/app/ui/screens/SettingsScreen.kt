@@ -84,6 +84,7 @@ import com.pcremote.app.ui.neuPressed
 import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.settings
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 @Composable
 fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
@@ -381,6 +382,30 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
           Text("Version", style = MaterialTheme.typography.bodyMedium, color = Jn.Muted, modifier = Modifier.weight(1f))
           Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.labelLarge, color = Jn.White)
         }
+        RowDivider()
+        val autoUpdate by app.prefs.autoUpdate.collectAsState()
+        CompactSwitch("Look for updates by itself", autoUpdate) { app.prefs.setAutoUpdate(it) }
+        RowDivider()
+        val update by com.pcremote.app.data.Updater.state.collectAsState()
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .clickable { scope.launch { com.pcremote.app.data.Updater.check() } }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Text("Check for updates", style = MaterialTheme.typography.bodyMedium, color = Jn.White, modifier = Modifier.weight(1f))
+          Text(
+            when (val u = update) {
+              com.pcremote.app.data.Updater.State.Checking -> "Checking…"
+              is com.pcremote.app.data.Updater.State.Message -> u.text
+              else -> ""
+            },
+            style = MaterialTheme.typography.labelMedium,
+            color = Jn.Muted,
+          )
+        }
       }
 
       Spacer(Modifier.height(12.dp))
@@ -490,6 +515,10 @@ private val helpTopics = listOf(
   "Files & More" to listOf(
     "Files tab: browse PC folders, switch List / 2-column Grid, long-press to Download or Open in Explorer",
     "Gamepad: Xbox controller (drag controls or corner handles in Edit mode)",
+    "Terminal: PowerShell or Command Prompt on the PC; save commands as buttons",
+    "Slides & laser: hold the pad and move the phone in the air to point",
+    "Webcam: the phone becomes a camera for Zoom, Teams, OBS and browsers on the PC",
+    "Notifications to PC: this phone's notifications pop up on the PC",
     "Macros: custom step sequences with Lucide icons, runnable in-app or from widgets",
   ),
 )

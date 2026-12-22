@@ -97,7 +97,7 @@ object RelayClient {
               }
               0x02 -> if (msg.size >= 5) {
                 val chanId = ByteBuffer.wrap(msg, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                streams.remove(chanId)?.closeLocal()
+                streams.remove(chanId)?.closeLocal(byPc = true)
               }
             }
           }
@@ -161,13 +161,16 @@ class RelayStreamChannel(
   private var curBuf: ByteArray = ByteArray(0)
   private var curPos: Int = 0
   @Volatile private var closed = false
+  @Volatile private var endedByPc = false
   @Volatile private var timeoutMs = 0
 
   fun push(frame: ByteArray) {
     if (!closed && frame.isNotEmpty()) queue.offer(frame)
   }
 
-  fun closeLocal() {
+  /** [byPc]: the PC finished the stream (like the end of a TCP stream); else the link broke. */
+  fun closeLocal(byPc: Boolean = false) {
+    endedByPc = byPc
     closed = true
     queue.offer(ByteArray(0))
   }
@@ -191,7 +194,10 @@ class RelayStreamChannel(
     } else {
       queue.take()
     }
-    if (item.isEmpty() && closed) throw IOException("relay stream closed")
+    if (item.isEmpty() && closed) {
+      queue.offer(item) // every later read ends the same way
+      throw if (endedByPc) java.io.EOFException("closed by the PC") else IOException("relay stream closed")
+    }
     return item
   }
 

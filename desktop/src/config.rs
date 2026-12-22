@@ -27,6 +27,10 @@ pub struct Config {
     pub relay_id: String,
     /// Relay base URL (wss://...).
     pub relay_url: String,
+    /// Phone notifications may be shown on this PC.
+    pub notify_allowed: bool,
+    /// Install new versions from GitHub by itself while no phone is connected.
+    pub auto_update: bool,
     pub devices: Vec<Device>,
     /// True only the very first time the app runs (used for the welcome message).
     pub first_run: bool,
@@ -89,6 +93,8 @@ impl Config {
             relay_enabled: false,
             relay_id: String::new(),
             relay_url: String::new(),
+            notify_allowed: true,
+            auto_update: true,
             devices: Vec::new(),
             first_run: false,
         }
@@ -104,6 +110,8 @@ impl Config {
                 "power" => cfg.power_allowed = v.trim() == "1",
                 "files" => cfg.files_allowed = v.trim() == "1",
                 "camera" => cfg.camera_allowed = v.trim() == "1",
+                "notify" => cfg.notify_allowed = v.trim() == "1",
+                "autoupdate" => cfg.auto_update = v.trim() == "1",
                 "relay" => cfg.relay_enabled = v.trim() == "1",
                 "relay_id" => cfg.relay_id = v.trim().to_string(),
                 "relay_url" => cfg.relay_url = normalize_relay_url(v),
@@ -171,7 +179,7 @@ impl Config {
 
     pub fn save(&self) {
         let mut out = format!(
-            "pin={}\npower={}\nfiles={}\ncamera={}\nrelay={}\nrelay_id={}\nrelay_url={}\n",
+            "pin={}\npower={}\nfiles={}\ncamera={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\n",
             self.pin,
             self.power_allowed as u8,
             self.files_allowed as u8,
@@ -179,6 +187,8 @@ impl Config {
             self.relay_enabled as u8,
             self.relay_id,
             self.relay_url,
+            self.notify_allowed as u8,
+            self.auto_update as u8,
         );
         for d in &self.devices {
             let name: String = d.name.chars().filter(|c| !c.is_control() && *c != '|').collect();

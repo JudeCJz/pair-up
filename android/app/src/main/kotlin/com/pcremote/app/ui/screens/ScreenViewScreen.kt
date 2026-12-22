@@ -205,12 +205,24 @@ private class ScreenPlayer(
 
   private class Packet(val type: Int, val buf: ByteArray)
 
-  private fun drainOutputs(c: MediaCodec, info: MediaCodec.BufferInfo, firstWaitUs: Long) {
+  /**
+   * Shows the newest finished picture and drops older ones that finished with it (showing them
+   * all would only queue them up in front of the display). Returns how many came out.
+   */
+  private fun drainOutputs(c: MediaCodec, info: MediaCodec.BufferInfo, firstWaitUs: Long): Int {
+    var n = 0
+    var newest = -1
     var out = c.dequeueOutputBuffer(info, firstWaitUs)
     while (out >= 0 || out == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-      if (out >= 0) c.releaseOutputBuffer(out, true)
+      if (out >= 0) {
+        n++
+        if (newest >= 0) c.releaseOutputBuffer(newest, false)
+        newest = out
+      }
       out = c.dequeueOutputBuffer(info, 0)
     }
+    if (newest >= 0) c.releaseOutputBuffer(newest, true)
+    return n
   }
 
   private fun loop(sess: Session) {
@@ -225,7 +237,7 @@ private class ScreenPlayer(
         s = Streams.open(context, Proto.STREAM_SCREEN)
         sess.socket = s
         if (!sess.alive) break // cancelled while connecting (cancel() may have missed this socket)
-        s.send(byteArrayOf(if (sess.half) 1 else 0, 60, sess.displayIndex.coerceIn(0, 255).toByte()))
+        s.send(byteArrayOf(if (sess.half) 1 else 0, 60, sess.displayIndex.coerceIn(0, 255).toByte(), 1))
 
         // Decouple socket recv() from MediaCodec input/output draining via a small bounded queue.
         // CURSOR messages are dispatched immediately on the reader thread; FRAME messages coalesce
@@ -259,6 +271,9 @@ private class ScreenPlayer(
                   }
                 }
                 2 -> { // FRAME
+                  // "Arrived": the PC measures the link with these and never lets video pile up
+                  // on a slow one (older PCs ignore them).
+                  s.send(ARRIVED)
                   if (len < 5) continue
                   if (sess.alive) onCursor(le16(buf, 1), le16(buf, 3))
                   val isKey = buf[0].toInt() and 1 != 0
@@ -295,7 +310,24 @@ private class ScreenPlayer(
         var pts = 0L
         var needKey = true // after a (re)built decoder or a dropped frame: skip to the next keyframe
         val info = MediaCodec.BufferInfo()
+        // Frames given to the decoder whose picture hasn't come out yet, and when to stop waiting
+        // for them (some decoders hold one back).
+        var decoding = 0
+        var decodeUntil = 0L
         while (sess.alive) {
+          // Show each picture the moment it is decoded, not when the next frame arrives: that
+          // cost a whole frame of delay, and hid the last change on a still desktop.
+          val dec = codec
+          if (dec != null && decoding > 0) {
+            try {
+              while (sess.alive && decoding > 0 && SystemClock.uptimeMillis() < decodeUntil && lock.withLock { queue.isEmpty() && !readerDone }) {
+                decoding -= drainOutputs(dec, info, 3_000)
+              }
+            } catch (_: IllegalStateException) {
+              // Handled below, when the next frame meets the broken decoder.
+            }
+            if (SystemClock.uptimeMillis() >= decodeUntil) decoding = 0
+          }
           var pkt: Packet? = null
           var dropped = false
           var err: Exception? = null
@@ -362,8 +394,10 @@ private class ScreenPlayer(
                   pts = max(pts + 1L, System.nanoTime() / 1000L)
                   c.queueInputBuffer(idx, 0, len - 5, pts, if (key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                   if (key) needKey = false
+                  decoding++
+                  decodeUntil = SystemClock.uptimeMillis() + 120
                 }
-                drainOutputs(c, info, 0)
+                decoding = max(0, decoding - drainOutputs(c, info, 0))
               } catch (e: IllegalStateException) {
                 // Decoder broke (e.g. surface changed): rebuild it and ask for a fresh keyframe.
                 runCatching { c.release() }
@@ -441,6 +475,7 @@ private class MouseTrack {
   var remY = 0f
 }
 
+private val ARRIVED = byteArrayOf(2)
 private const val LONG_PRESS_MS = 450L
 private const val DOUBLE_TAP_MS = 300L
 private const val CHAIN_MS = 250L

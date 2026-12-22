@@ -10,6 +10,7 @@ mod draw;
 mod files;
 mod gamepad;
 mod input;
+mod laser;
 mod lockclient;
 mod lockinput;
 mod media;
@@ -23,9 +24,12 @@ mod server;
 mod stats;
 mod stream;
 mod tasks;
+mod term;
 mod touch;
 mod tray;
 mod unlock;
+mod update;
+mod webcam;
 mod winlist;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,6 +45,8 @@ pub struct Shared {
     pub error: Option<String>,
     /// (title, text) notifications waiting to be shown by the tray.
     pub balloons: Vec<(String, String)>,
+    /// Notifications from the phone, (title, text), shown like `balloons`.
+    pub phone_notes: Vec<(String, String)>,
     /// Set by "Forget all phones"; the server drops live sessions on its next tick.
     pub revoke_all: bool,
     /// Files waiting for the phone to pick up ("Send a file to the phone…").
@@ -70,6 +76,27 @@ pub fn notify_ui(what: u32) {
     }
 }
 
+/// Gives memory back to Windows a moment after something big ended (screen view, webcam,
+/// pictures): frees the heap's cached blocks and lets unused pages go.
+pub fn trim_memory_soon() {
+    static WAITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if WAITING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("trim".into()).spawn(|| {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        WAITING.store(false, Ordering::Release);
+        unsafe {
+            use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapCompact};
+            HeapCompact(GetProcessHeap(), 0);
+            windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet(windows_sys::Win32::System::Threading::GetCurrentProcess());
+        }
+    });
+    if spawned.is_err() {
+        WAITING.store(false, Ordering::Release);
+    }
+}
+
 fn main() {
     // Lock screen control modes (see unlock.rs). These never touch the tray, the config or
     // the network, and must be checked before anything else.
@@ -80,6 +107,11 @@ fn main() {
             unlock::ARG_SIGNIN => std::process::exit(unlock::run_signin() as i32),
             unlock::ARG_INSTALL => std::process::exit(unlock::install() as i32),
             unlock::ARG_REMOVE => std::process::exit(unlock::remove() as i32),
+            update::ARG_TEST => return,
+            update::ARG_APPLY => {
+                let target = std::env::args_os().nth(2).unwrap_or_default();
+                std::process::exit(update::apply(std::path::Path::new(&target)) as i32)
+            }
             _ => {}
         }
     }
@@ -87,7 +119,8 @@ fn main() {
     // normal-rights start (Start menu, Run key, installer) asks the service for the elevated
     // Program Files copy and leaves. Only when that copy is this same version.
     let from_service = std::env::args().any(|a| a == unlock::ARG_FROM_SERVICE);
-    if !from_service
+    if proto::test_port().is_none()
+        && !from_service
         && !tray::is_admin()
         && !tray::already_running()
         && unlock::service_installed()
@@ -96,7 +129,7 @@ fn main() {
     {
         return;
     }
-    if !tray::single_instance() {
+    if proto::test_port().is_none() && !tray::single_instance() {
         return;
     }
     let cfg = config::Config::load();
@@ -107,13 +140,16 @@ fn main() {
         gamepad_ok: false,
         error: None,
         balloons: Vec::new(),
+        phone_notes: Vec::new(),
         revoke_all: false,
         outbox: Vec::new(),
         last_received: None,
         qr: None,
         qr_paired: false,
     }));
-    if first_run {
+    if proto::test_port().is_some() {
+        // Leaves this PC's startup settings alone.
+    } else if first_run {
         tray::set_autostart(true);
         shared.lock().unwrap().balloons.push((
             "PC Remote is running".into(),

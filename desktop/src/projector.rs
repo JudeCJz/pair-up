@@ -143,6 +143,7 @@ pub fn serve(mut s: Secure) -> std::io::Result<()> {
     if com {
         unsafe { CoUninitialize() };
     }
+    crate::trim_memory_soon();
     r
 }
 
@@ -154,6 +155,10 @@ fn serve_inner(mut s: Secure) -> std::io::Result<()> {
         Ok(f) => f,
         Err(_) => return s.send(&[0]), // can't show pictures: tell the phone to stop
     };
+
+    if mode == 4 {
+        return crate::webcam::serve(s, &factory);
+    }
 
     // Writer: the only place that sends on this stream after the hello.
     let (tx, rx) = channel::<Out>();

@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     appLock.onStart() // v1.4 A
+    com.pcremote.app.notify.NotificationRelay.ensureBound(this)
     App.instance.prefs.pc.value?.let { App.instance.conn.start(it) }
   }
 
