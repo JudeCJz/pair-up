@@ -111,7 +111,7 @@ object RelayClient {
             // Back off if the connection failed or closed (e.g. 1001 "PC offline") without
             // receiving PC traffic, preventing a tight reconnect storm.
             if (targetKey == key && (!gotPcData || client?.lastCloseCode == 1001)) {
-              backoffMs = if (backoffMs == 0L) 2000L else (backoffMs * 2).coerceAtMost(20_000L)
+              backoffMs = if (backoffMs == 0L) 1000L else (backoffMs * 2).coerceAtMost(6_000L)
               nextRetryAt = SystemClock.elapsedRealtime() + backoffMs
             }
           }

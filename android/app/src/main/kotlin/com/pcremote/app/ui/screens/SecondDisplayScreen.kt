@@ -198,9 +198,9 @@ fun SecondDisplayScreen(
       previewLoading = true
       val bmp = runCatching {
         withContext(Dispatchers.IO) {
-          val bytes = Streams.screenshot(context)
-          val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-          BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+          // A full screenshot here used to take the whole line on slow internet, right when
+          // the live picture was about to start.
+          Streams.preview(context)?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
         }
       }.getOrNull()
       if (bmp != null) preview = bmp

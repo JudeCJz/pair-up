@@ -252,6 +252,9 @@ private class ScreenPlayer(
         val queue = ArrayDeque<Packet>(8)
         var readerDone = false
         var readerErr: Exception? = null
+        // No picture size after 12 s: this attempt is stuck, try a new one.
+        s.setReadTimeout(12_000)
+        var talks = false
         var overflowed = false
 
         readerThread = Thread({
@@ -260,6 +263,13 @@ private class ScreenPlayer(
               val f = s.recv()
               if (f.isEmpty()) continue
               val type = f[0].toInt()
+              if (type == 4 && !talks) {
+                // This PC says something every second, so silence means the link is gone. Without
+                // this the picture would just stay frozen.
+                talks = true
+                s.setReadTimeout(7_000)
+              }
+              if (type == 1 && !talks) s.setReadTimeout(0)
               if (type == 3) { // CURSOR
                 if (f.size >= 5 && sess.alive) onCursor(le16(f, 1), le16(f, 3))
                 continue
@@ -425,7 +435,7 @@ private class ScreenPlayer(
         status(if (failures > 3) "Can't reach the PC" else "Reconnecting…")
         // Short first retry: right after a quality switch the PC may still be letting go of
         // the old stream.
-        runCatching { Thread.sleep(if (failures == 1) 250L else min(1000L * failures, 4000L)) }
+        runCatching { Thread.sleep(if (failures == 1) 250L else min(700L * failures, 2500L)) }
       } finally {
         runCatching { s?.close() }
         runCatching { readerThread?.join(500) }
@@ -509,7 +519,8 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   var targetCursor by remember { mutableStateOf(Offset(-1f, -1f)) }
   var displayCursor by remember { mutableStateOf(Offset(-1f, -1f)) }
   var status by remember { mutableStateOf<String?>("Connecting…") }
-  var half by rememberSaveable { mutableStateOf(true) }
+  // false = automatic: as sharp as the connection allows. true = never above 540p (saves data).
+  var half by rememberSaveable { mutableStateOf(false) }
   var typing by rememberSaveable { mutableStateOf(false) }
   // The full PC keyboard under the picture, and the search panel (apps + open windows) over it.
   var keysOn by rememberSaveable { mutableStateOf(false) }
@@ -591,7 +602,10 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   val player = remember {
     ScreenPlayer(
       context,
-      onConfig = { w, h -> video = IntSize(w, h) },
+      onConfig = { w, h ->
+        if (video != null && video?.height != h) toast = "${h}p"
+        video = IntSize(w, h)
+      },
       onCursor = { x, y ->
         // While the finger is driving the pointer, the PC's reported position is stale (it is
         // still catching up), so applying it would yank the phone cursor backwards (rubber band).
@@ -886,7 +900,7 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
             } else {
               // MOVE in PC pixels: video pixels (doubled in Smooth quality) per phone pixel.
               val v = video ?: return
-              val k = v.width * (if (half) 2f else 1f) / pw
+              val k = (displays.firstOrNull { it.index == display }?.width ?: maxOf(v.width, 1920)) / pw
               mouse.remX += d.x * k
               mouse.remY += d.y * k
               val ix = mouse.remX.toInt()
@@ -1172,9 +1186,9 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
       })
       add(DockItem(
         if (half) Icons.Filled.Sd else Icons.Filled.Hd,
-        if (half) "Smooth quality (tap for Sharp)" else "Sharp quality (tap for Smooth)",
+        if (half) "Saving data, up to 540p (tap for automatic)" else "Automatic quality, now ${video?.height ?: 0}p (tap to save data)",
       ) {
-        switchLabel = if (half) "Sharp…" else "Smooth…"
+        switchLabel = if (half) "Automatic quality…" else "Saving data…"
         half = !half
         dockOpen = false
       })

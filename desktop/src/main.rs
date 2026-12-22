@@ -16,6 +16,7 @@ mod lockclient;
 mod lockinput;
 mod media;
 mod mixer;
+mod pace;
 mod projector;
 mod proto;
 mod qr;

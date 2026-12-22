@@ -341,6 +341,12 @@ object Streams {
     override fun close() = s.close()
   }
 
+  /** A small picture of the PC's screen (about 30 KB). Null when the PC can't make one. */
+  fun preview(context: Context): ByteArray? = open(context, Proto.STREAM_PREVIEW).use { s ->
+    s.setReadTimeout(10_000)
+    s.recv().takeIf { it.isNotEmpty() }
+  }
+
   /** Full-resolution PNG of the PC's main screen. */
   fun screenshot(context: Context): ByteArray = synchronized(screenshotLock) {
     // One at a time (the Display tab's preview and the button would block each other on the PC),

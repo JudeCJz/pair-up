@@ -367,7 +367,7 @@ def start_apps(t):
 
 
 def spot(t, show, x):
-    t.raw(t.packet(0x15, struct.pack("<BHHHIB", show, x, 30000, 60, 0x50FF3030, 0))[1])
+    t.raw(t.packet(0x15, struct.pack("<BHHHIB", show, 65000, 65000, 10, 0x01000000, 1))[1])
 
 
 def laser(t):
@@ -486,23 +486,12 @@ def read_part(t):
 
 
 def screen(t):
-    """Something moves on the desktop (the laser circle) and the phone answers every frame."""
-    stop = threading.Event()
-
-    def move():
-        i = 0
-        while not stop.is_set():
-            i += 1
-            spot(t, 1, (i * 700) % 65535)
-            time.sleep(0.02)
-
+    """Made-up moving pictures (nothing is drawn on the screen); the phone answers every frame."""
     with t.stream(1) as s:
         s.send(bytes([1, 60, 0, 1]))
         first = s.recv()
         assert first[0] == 1
-        th = threading.Thread(target=move)
-        th.start()
-        try:
+        if True:
             n = size = 0
             key = False
             end = time.time() + 5
@@ -523,9 +512,6 @@ def screen(t):
                 except (TimeoutError, queue.Empty):
                     pass
             assert held < 45, f"{held} frames piled up"
-        finally:
-            stop.set()
-            th.join()
     return f"{struct.unpack('<HH', first[1:5])}, {n / 5:.0f} fps, {size * 8 / 5e6:.1f} Mbit/s; stalled link: {held} frames, then waits"
 
 
@@ -598,7 +584,7 @@ with open(os.path.join(cfg, "config.txt"), "w") as f:
 BIG = os.path.join(TMP, "big.bin")
 with open(BIG, "wb") as f:
     f.write(os.urandom(SIZE))
-proc = subprocess.Popen([EXE], env={**os.environ, "APPDATA": TMP, "PCREMOTE_TEST_PORT": str(PORT)})
+proc = subprocess.Popen([EXE], env={**os.environ, "APPDATA": TMP, "PCREMOTE_TEST_PORT": str(PORT), "PCREMOTE_TEST_PATTERN": "1"})
 try:
     time.sleep(3)
     print(f"memory at start: {memory()} MB")

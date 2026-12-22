@@ -32,6 +32,15 @@ testing themselves, the agent builds and publishes.
   on 1.4.1. The Android side compiles and lints clean but has never been run on a phone by an agent.
   The user tests on the phone.
 
+## Changes in 1.7.0 (2026-12-22)
+
+- **Screen view adapts to the link** (`desktop/src/pace.rs`): size (270p to full), frame rate and bitrate follow what gets
+  through; short queue, so input stays quick. Full pictures only on request. PC says ALIVE every second, the phone
+  reconnects after 7 s of silence. Dock: automatic quality or saving data (up to 540p).
+- Display tab preview is a 30 KB JPEG (kind 31) instead of a full screenshot. Relay reconnects sooner on both sides.
+- `desktop/tests/badnet.py`: screen view on simulated bad links. `PCREMOTE_TEST_PATTERN` = made-up pictures, tests never
+  draw on the user's screen.
+
 ## Changes in 1.6.0 (2026-12-22)
 
 - **Terminal sessions live on the PC** (`term.rs`): several at once, kept when the phone leaves, output replayed on

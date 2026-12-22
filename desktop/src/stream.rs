@@ -106,6 +106,19 @@ impl Secure {
         }
     }
 
+    /// Through the internet relay.
+    pub fn is_relay(&self) -> bool {
+        matches!(self.s, StreamIo::Relay(_))
+    }
+
+    /// Lets little pile up in the send buffer. Not for the relay: over its long way a small one
+    /// also limits file transfers (measured: 0.3 instead of 1.2 MB/s).
+    pub fn small_send_buffer(&self) {
+        if let StreamIo::Tcp(t) = &self.s {
+            set_send_buffer(t, 256 * 1024);
+        }
+    }
+
     /// Bytes waiting in the relay's queue (0 on the local network, where TCP itself holds back).
     pub fn backlog(&self) -> usize {
         match &self.s {
@@ -121,6 +134,13 @@ impl Secure {
             StreamIo::Relay(s) => s.shutdown(),
         }
     }
+}
+
+/// Windows otherwise grows this to megabytes: on a slow line that is seconds of delay.
+pub fn set_send_buffer(t: &TcpStream, bytes: i32) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{setsockopt, SOL_SOCKET, SO_SNDBUF};
+    unsafe { setsockopt(t.as_raw_socket() as _, SOL_SOCKET, SO_SNDBUF, &bytes as *const i32 as *const _, 4) };
 }
 
 /// Sends a PNG as `size u64` then chunks of up to 256 KB (screenshot and camera photo).
@@ -262,6 +282,7 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
         proto::STREAM_TASKS => crate::tasks::serve(sec, &shared),
         proto::STREAM_WINDOWS => crate::winlist::serve(sec),
         proto::STREAM_MIXER => crate::mixer::serve(sec),
+        proto::STREAM_PREVIEW => sec.send(&crate::screen::preview_jpeg().unwrap_or_default()),
         proto::STREAM_APPS => crate::apps::serve(sec, files_allowed),
         proto::STREAM_TERM => crate::term::serve(sec, files_allowed),
         proto::STREAM_PROJECT => crate::projector::serve(sec),

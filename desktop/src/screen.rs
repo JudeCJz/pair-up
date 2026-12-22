@@ -6,12 +6,11 @@
 //!   1 CONFIG  w u16, h u16           (encoded size)
 //!   2 FRAME   flags u8 (1 = keyframe), cursor x u16, cursor y u16 (0..65535, 0xFFFF = hidden), H.264 Annex-B
 //!   3 CURSOR  x u16, y u16           (pointer moved, screen unchanged)
+//!   4 ALIVE                          (1.7: nothing new for a second; the phone reconnects without)
 //! Phone → PC frames: [1] = send a keyframe, [2] = one FRAME arrived.
-//! First phone frame: quality u8 (0 = full resolution, 1 = half), fps u8, monitor u8, acks u8.
-//!
-//! Flow control (acks = 1): a slow link would queue seconds of video in socket buffers. The PC
-//! compares how long answers take with the best this link has done; when they fall behind it
-//! skips frames (the capture slot keeps only the newest) and lowers the bitrate until it recovers.
+//! First phone frame: quality u8 (0 = up to full resolution, 1 = up to 540p), fps u8, monitor u8,
+//! acks u8 (1 = the phone sends [2]). A new CONFIG can come at any time: the picture's size
+//! follows the link (see pace.rs); the frame after it is a keyframe.
 //!
 //! Quality switch (Sharp / Smooth): the phone closes this stream and opens a new one. Windows
 //! allows only ONE desktop duplication per monitor per process, so the old session must let go
@@ -23,7 +22,7 @@
 use crate::stream::Secure;
 #[cfg(test)]
 use std::io::Write;
-use std::collections::VecDeque;
+use crate::pace::Pace;
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -67,6 +66,14 @@ impl Drop for ViewRectGuard {
 const MSG_CONFIG: u8 = 1;
 const MSG_FRAME: u8 = 2;
 const MSG_CURSOR: u8 = 3;
+const MSG_ALIVE: u8 = 4;
+
+/// Picture size for a height, in the screen's shape. Never larger than the screen.
+fn fit(src_w: u32, src_h: u32, height: u32) -> (u32, u32) {
+    let h = height.min(src_h);
+    let w = (src_w as u64 * h as u64 / src_h.max(1) as u64) as u32;
+    (w.max(2) & !1, h.max(2) & !1)
+}
 
 pub fn serve(mut s: Secure) -> std::io::Result<()> {
     let req = s.recv()?;
@@ -95,101 +102,16 @@ fn send_msg(s: &mut Secure, ty: u8, payload: &[&[u8]]) -> std::io::Result<()> {
     s.send(&buf)
 }
 
-/// What is on its way to the phone, measured from its [2] answers.
-struct Flow {
-    on: bool,
-    sent: VecDeque<Instant>,
-    /// Best answer time of this link; creeps up slowly so a changed route is noticed.
-    best: Option<Duration>,
-}
-
-impl Flow {
-    /// Extra delay we accept before holding frames back.
-    const SLACK: Duration = Duration::from_millis(35);
-    const MAX_IN_FLIGHT: usize = 30;
-
-    fn new(on: bool) -> Flow {
-        Flow { on, sent: VecDeque::new(), best: None }
-    }
-
-    fn sent(&mut self, now: Instant) {
-        if self.on {
-            self.sent.push_back(now);
-        }
-    }
-
-    fn answered(&mut self, now: Instant) {
-        if let Some(t) = self.sent.pop_front() {
-            let took = now.saturating_duration_since(t);
-            self.best = Some(match self.best {
-                Some(b) if took > b => b + (took - b) / 400,
-                _ => took,
-            });
-        }
-    }
-
-    fn may_send(&mut self, now: Instant) -> bool {
-        if !self.on || self.sent.len() < 2 {
-            return true;
-        }
-        let oldest = now.saturating_duration_since(self.sent[0]);
-        if oldest > Duration::from_secs(4) {
-            self.sent.clear(); // answers got lost: never freeze the picture for good
-            return true;
-        }
-        let limit = self.best.unwrap_or(Duration::from_millis(150)) + Self::SLACK;
-        self.sent.len() < Self::MAX_IN_FLIGHT && oldest <= limit
-    }
-}
-
-/// Bitrate that follows the link: down fast when frames had to wait, back up slowly.
-struct Rate {
-    cur: u32,
-    max: u32,
-    since: Instant,
-    held: u32,
-    calm: u32,
-}
-
-impl Rate {
-    const MIN: u32 = 700_000;
-
-    fn new(max: u32) -> Rate {
-        Rate { cur: max, max, since: Instant::now(), held: 0, calm: 0 }
-    }
-
-    /// Call once per frame sent; Some(new bitrate) when it should change.
-    fn frame(&mut self, was_held: bool, now: Instant) -> Option<u32> {
-        self.held += was_held as u32;
-        if now.saturating_duration_since(self.since) < Duration::from_secs(1) {
-            return None;
-        }
-        self.since = now;
-        let held = std::mem::take(&mut self.held);
-        let next = if held >= 4 {
-            self.calm = 0;
-            (self.cur / 4 * 3).max(Self::MIN)
-        } else if held == 0 {
-            self.calm += 1;
-            if self.calm < 4 {
-                return None;
-            }
-            self.calm = 2;
-            (self.cur / 8 * 9).min(self.max)
-        } else {
-            self.calm = 0;
-            return None;
-        };
-        (next != self.cur).then(|| {
-            self.cur = next;
-            next
-        })
-    }
+/// One captured picture (NV12).
+struct Picture {
+    w: u32,
+    h: u32,
+    px: Vec<u8>,
 }
 
 struct SlotState {
-    flow: Flow,
-    frame: Option<Vec<u8>>,
+    pace: Pace,
+    frame: Option<Picture>,
     recycle: Option<Vec<u8>>,
     cursor: (u16, u16),
     cursor_dirty: bool,
@@ -207,7 +129,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
     let closed = Arc::new(AtomicBool::new(false));
     let shared = Arc::new(SharedSlot {
         state: Mutex::new(SlotState {
-            flow: Flow::new(acks),
+            pace: Pace::new(acks, half, s.is_relay(), Instant::now()),
             frame: None,
             recycle: None,
             cursor: (u16::MAX, u16::MAX),
@@ -216,6 +138,8 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
         }),
         cv: Condvar::new(),
     });
+    // Video queued in the socket is delay nobody can take back.
+    s.small_send_buffer();
     // Wakes the reader (blocked in recv on its clone) however this function ends.
     let _wake = Shutdown(s.try_clone()?);
     {
@@ -232,7 +156,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                     flag.store(true, Ordering::Relaxed);
                     shared_r.cv.notify_one();
                 } else if f.first() == Some(&2) {
-                    shared_r.state.lock().unwrap().flow.answered(Instant::now());
+                    shared_r.state.lock().unwrap().pace.answered(Instant::now());
                     shared_r.cv.notify_one();
                 }
             }
@@ -241,7 +165,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
         });
     }
 
-    let mut cap = Capture::new_waiting(half, display_idx, Duration::from_secs(2), &closed).map_err(err)?;
+    let mut cap = Capture::new_waiting(display_idx, Duration::from_secs(2), &closed).map_err(err)?;
     if closed.load(Ordering::Relaxed) {
         return Ok(());
     }
@@ -251,28 +175,21 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
         *g = Some(r);
     }
     let _view = ViewRectGuard(r);
-    let (w, h) = (cap.out_w, cap.out_h);
-    // ~0.12 bits per pixel per frame: crisp text without flooding the Wi-Fi.
-    let bitrate = ((w * h * fps) as f64 * 0.12).clamp(1.5e6, 12e6) as u32;
-    let mut enc = Encoder::new(w, h, fps, bitrate).map_err(err)?;
-    let mut rate = Rate::new(bitrate);
-    send_msg(s, MSG_CONFIG, &[&(w as u16).to_le_bytes(), &(h as u16).to_le_bytes()])?;
-
-    let frame_time = Duration::from_nanos(1_000_000_000 / fps as u64);
-    let nv12_len = (w * h * 3 / 2) as usize;
-    {
-        let mut st = shared.state.lock().unwrap();
-        st.recycle = Some(vec![0u8; nv12_len]);
-    }
+    let (src_w, src_h) = (cap.src_w, cap.src_h);
+    // What the capture thread should deliver: size and frame rate, changed as the link changes.
+    let first = shared.state.lock().unwrap().pace.level();
+    let want = Arc::new(Mutex::new((fit(src_w, src_h, first.height), first.fps.min(fps))));
 
     // Decouple DXGI capture + BGRA->NV12 from MFT encoding + network send via a 1-slot
     // latest-frame-wins channel so encoder/network backpressure never stalls capture or cursor.
     let cap_closed = closed.clone();
     let cap_shared = shared.clone();
+    let cap_want = want.clone();
     let cap_handle = std::thread::spawn(move || -> std::io::Result<()> {
         let mut next_deadline = Instant::now();
-        let mut prod_buf = vec![0u8; nv12_len];
+        let mut px: Vec<u8> = Vec::new();
         let mut last_cursor = (u16::MAX, u16::MAX);
+        let mut last_size = (0, 0);
         let res: std::io::Result<()> = (|| {
             loop {
                 if cap_closed.load(Ordering::Relaxed) {
@@ -282,6 +199,8 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                 if let Some(rest) = next_deadline.checked_duration_since(now) {
                     std::thread::sleep(rest);
                 }
+                let (size, fps) = *cap_want.lock().unwrap();
+                let frame_time = Duration::from_nanos(1_000_000_000 / fps as u64);
                 let after_sleep = Instant::now();
                 if after_sleep > next_deadline + frame_time * 2 {
                     next_deadline = after_sleep + frame_time;
@@ -291,16 +210,16 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                 if cap_closed.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                let got = cap.next(&mut prod_buf, 100).map_err(err)?;
+                // A new size needs a picture even when the desktop is still.
+                let got = cap.next(size, &mut px, if size == last_size { 100 } else { 0 }, size != last_size).map_err(err)?;
                 let cursor = cap.cursor();
                 if got {
+                    last_size = size;
                     let mut st = cap_shared.state.lock().unwrap();
                     st.cursor = cursor;
                     st.cursor_dirty = false;
-                    let prev = st.frame.replace(prod_buf);
-                    prod_buf = prev
-                        .or_else(|| st.recycle.take())
-                        .unwrap_or_else(|| vec![0u8; nv12_len]);
+                    let prev = st.frame.replace(Picture { w: size.0, h: size.1, px: std::mem::take(&mut px) });
+                    px = prev.map(|p| p.px).or_else(|| st.recycle.take()).unwrap_or_default();
                     cap_shared.cv.notify_one();
                     last_cursor = cursor;
                 } else if cursor != last_cursor {
@@ -320,75 +239,91 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
         res
     });
 
-    let mut have_image = false;
-    let mut last_nv12: Option<Vec<u8>> = None;
-    let mut ts: i64 = 0;
+    let mut enc: Option<Encoder> = None;
+    let mut last: Option<Picture> = None;
     let mut last_sent_cursor = (u16::MAX, u16::MAX);
+    let mut last_msg = Instant::now();
+    // Seconds between pictures really sent, smoothed: the encoder shares its bitrate out over the
+    // frame rate it was promised, so fewer pictures may each be bigger.
+    let mut gap = 1.0 / first.fps as f32;
+    let mut last_picture = Instant::now();
     let send_res: std::io::Result<()> = (|| {
         loop {
-            let mut held = false;
-            let (new_frame, cursor, cursor_dirty) = {
+            let (new_frame, key_pending, cursor, cursor_dirty, level, rate) = {
                 let mut st = shared.state.lock().unwrap();
                 loop {
                     if closed.load(Ordering::Relaxed) {
                         return Ok(()); // the phone is gone: free the duplication for its next stream
                     }
-                    let key_pending = want_key.load(Ordering::Relaxed) && have_image;
-                    let video = st.frame.is_some() || key_pending;
-                    let room = st.flow.may_send(Instant::now());
+                    let now = Instant::now();
+                    if st.pace.dead(now) {
+                        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "the phone stopped answering"));
+                    }
+                    let key = want_key.load(Ordering::Relaxed) && last.is_some();
+                    let video = st.frame.is_some() || key;
+                    let room = st.pace.may_send(now);
+                    if st.pace.tick(video && !room, now) {
+                        let l = st.pace.level();
+                        *want.lock().unwrap() = (fit(src_w, src_h, l.height), l.fps.min(fps));
+                    }
                     if (video && room) || st.cursor_dirty {
                         break;
                     }
-                    if video && !st.done {
-                        // The link is behind: keep only the newest picture until it catches up.
-                        held = true;
-                        st = shared.cv.wait_timeout(st, Duration::from_millis(50)).unwrap().0;
-                        continue;
-                    }
-                    if st.done {
+                    if st.done && st.frame.is_none() {
                         return Ok(());
                     }
-                    st = shared.cv.wait(st).unwrap();
+                    if now.duration_since(last_msg) > Duration::from_secs(1) && !video {
+                        break; // still desktop: say that we are here
+                    }
+                    let wait = if video { 10 } else { 250 };
+                    st = shared.cv.wait_timeout(st, Duration::from_millis(wait)).unwrap().0;
                 }
-                let f = if st.flow.may_send(Instant::now()) { st.frame.take() } else { None };
-                let c = st.cursor;
-                let cd = st.cursor_dirty;
+                let room = st.pace.may_send(Instant::now());
+                let f = if room { st.frame.take() } else { None };
+                let key = room && last.is_some() && want_key.load(Ordering::Relaxed);
+                let out = (f, key, st.cursor, st.cursor_dirty, st.pace.level(), st.pace.rate());
                 st.cursor_dirty = false;
-                (f, c, cd)
+                out
             };
-
-            // Only the pointer moved: a wanted keyframe stays wanted.
-            let video = new_frame.is_some() || !cursor_dirty;
-            let key = video && want_key.swap(false, Ordering::Relaxed);
-            if let Some(buf) = new_frame {
-                have_image = true;
-                if let Some(b) = rate.frame(held, Instant::now()) {
-                    enc.set_bitrate(b);
+            let fresh = new_frame.is_some();
+            if let Some(f) = new_frame {
+                if let Some(old) = last.replace(f) {
+                    let mut st = shared.state.lock().unwrap();
+                    if st.recycle.is_none() {
+                        st.recycle = Some(old.px);
+                    }
                 }
-                ts += 10_000_000 / fps as i64;
-                for (data, is_key) in enc.encode(&buf, ts, key).map_err(err)? {
-                    shared.state.lock().unwrap().flow.sent(Instant::now());
+            }
+            if let Some(pic) = last.as_ref().filter(|_| fresh || key_pending) {
+                let now = Instant::now();
+                gap += (now.duration_since(last_picture).as_secs_f32().min(0.5) - gap) * 0.1;
+                last_picture = now;
+                let want_fps = level.fps.min(fps);
+                let mut key = want_key.swap(false, Ordering::Relaxed);
+                if enc.as_ref().is_none_or(|e| (e.w, e.h, e.fps) != (pic.w, pic.h, want_fps)) {
+                    let same_size = enc.as_ref().is_some_and(|e| (e.w, e.h) == (pic.w, pic.h));
+                    enc = None; // some GPUs allow only a few encoders at once
+                    enc = Some(Encoder::new(pic.w, pic.h, want_fps, rate).map_err(err)?);
+                    key = true;
+                    if !same_size {
+                        send_msg(s, MSG_CONFIG, &[&(pic.w as u16).to_le_bytes(), &(pic.h as u16).to_le_bytes()])?;
+                    }
+                }
+                let e = enc.as_mut().unwrap();
+                e.set_bitrate((rate as f32 * (gap * want_fps as f32).clamp(1.0, 2.5)) as u32);
+                for (data, is_key) in e.encode(&pic.px, key).map_err(err)? {
+                    shared.state.lock().unwrap().pace.sent(data.len(), Instant::now());
                     send_msg(s, MSG_FRAME, &[&[is_key as u8], &cursor.0.to_le_bytes(), &cursor.1.to_le_bytes(), &data])?;
                 }
                 last_sent_cursor = cursor;
-                if let Some(old) = last_nv12.replace(buf) {
-                    let mut st = shared.state.lock().unwrap();
-                    if st.recycle.is_none() {
-                        st.recycle = Some(old);
-                    }
-                }
-            } else if key && have_image {
-                if let Some(buf) = last_nv12.as_ref() {
-                    ts += 10_000_000 / fps as i64;
-                    for (data, is_key) in enc.encode(buf, ts, true).map_err(err)? {
-                        shared.state.lock().unwrap().flow.sent(Instant::now());
-                        send_msg(s, MSG_FRAME, &[&[is_key as u8], &cursor.0.to_le_bytes(), &cursor.1.to_le_bytes(), &data])?;
-                    }
-                    last_sent_cursor = cursor;
-                }
+                last_msg = Instant::now();
             } else if cursor_dirty && cursor != last_sent_cursor {
                 send_msg(s, MSG_CURSOR, &[&cursor.0.to_le_bytes(), &cursor.1.to_le_bytes()])?;
                 last_sent_cursor = cursor;
+                last_msg = Instant::now();
+            } else if last_msg.elapsed() > Duration::from_secs(1) {
+                send_msg(s, MSG_ALIVE, &[])?;
+                last_msg = Instant::now();
             }
         }
     })();
@@ -415,18 +350,22 @@ struct Capture {
     ctx: ID3D11DeviceContext,
     output: IDXGIOutput1,
     dup: Option<IDXGIOutputDuplication>,
-    /// Full-size GPU copy with a mip chain, used for the half-resolution mode.
-    mip: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
-    staging: ID3D11Texture2D,
+    /// GPU copy of the desktop with half and quarter size versions, made only when needed.
+    mips: (ID3D11Texture2D, ID3D11ShaderResourceView),
+    /// The copy holds a picture.
+    filled: bool,
+    /// CPU-readable copies, one per mip level.
+    staging: [Option<ID3D11Texture2D>; 3],
+    scaled: Vec<u8>,
     src_w: u32,
     src_h: u32,
-    out_w: u32,
-    out_h: u32,
-    half: bool,
     cursor: (u16, u16),
     cursor_visible: bool,
     /// Desktop coordinates of the captured monitor.
     rect: RECT,
+    /// Debug builds: made-up moving pictures instead of the desktop (tests/badnet.py), so a
+    /// test never has to draw on the user's screen.
+    pattern: Option<u32>,
 }
 
 /// Errors DuplicateOutput gives while another duplication of the monitor is still alive (seen:
@@ -540,10 +479,10 @@ fn select_output(display_idx: u8) -> WinResult<(IDXGIAdapter1, IDXGIOutput1, REC
 impl Capture {
     /// Like `new`, but if the duplication is still held by a session that is ending (only one per
     /// monitor per process), keeps trying for up to `wait` (or until `cancel` is raised).
-    fn new_waiting(half: bool, display_idx: u8, wait: Duration, cancel: &AtomicBool) -> WinResult<Capture> {
+    fn new_waiting(display_idx: u8, wait: Duration, cancel: &AtomicBool) -> WinResult<Capture> {
         let start = Instant::now();
         loop {
-            match Capture::new(half, display_idx) {
+            match Capture::new(display_idx) {
                 Ok(c) => return Ok(c),
                 Err(e) if start.elapsed() < wait && !cancel.load(Ordering::Relaxed) && dup_busy(&e) => {
                     std::thread::sleep(Duration::from_millis(40));
@@ -553,7 +492,7 @@ impl Capture {
         }
     }
 
-    fn new(half: bool, display_idx: u8) -> WinResult<Capture> {
+    fn new(display_idx: u8) -> WinResult<Capture> {
         unsafe {
             let (adapter, output, rect) = select_output(display_idx)?;
             let mut device = None;
@@ -574,60 +513,39 @@ impl Capture {
             let dup = output.DuplicateOutput(&device)?;
             let d = dup.GetDesc();
             let (src_w, src_h) = (d.ModeDesc.Width, d.ModeDesc.Height);
-            // Very large screens (4K) are always halved: the phone can't show more detail.
-            let half = half || src_w > 2560;
-            let (out_w, out_h) = if half { (src_w / 2 & !1, src_h / 2 & !1) } else { (src_w & !1, src_h & !1) };
-            let mip = if half {
-                let desc = D3D11_TEXTURE2D_DESC {
-                    Width: src_w,
-                    Height: src_h,
-                    MipLevels: 2,
-                    ArraySize: 1,
-                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                    Usage: D3D11_USAGE_DEFAULT,
-                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
-                    CPUAccessFlags: 0,
-                    MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
-                };
-                let mut tex = None;
-                device.CreateTexture2D(&desc, None, Some(&mut tex))?;
-                let tex = tex.unwrap();
-                let mut srv = None;
-                device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
-                Some((tex, srv.unwrap()))
-            } else {
-                None
-            };
-            let sdesc = D3D11_TEXTURE2D_DESC {
-                Width: if half { src_w / 2 } else { src_w },
-                Height: if half { src_h / 2 } else { src_h },
-                MipLevels: 1,
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: src_w,
+                Height: src_h,
+                MipLevels: 3,
                 ArraySize: 1,
                 Format: DXGI_FORMAT_B8G8R8A8_UNORM,
                 SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                Usage: D3D11_USAGE_STAGING,
-                BindFlags: 0,
-                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-                MiscFlags: 0,
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: D3D11_RESOURCE_MISC_GENERATE_MIPS.0 as u32,
             };
-            let mut staging = None;
-            device.CreateTexture2D(&sdesc, None, Some(&mut staging))?;
+            let mut tex = None;
+            device.CreateTexture2D(&desc, None, Some(&mut tex))?;
+            let tex = tex.unwrap();
+            let mut srv = None;
+            device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
+            let pattern = (cfg!(debug_assertions) && std::env::var_os("PCREMOTE_TEST_PATTERN").is_some()).then_some(0);
             Ok(Capture {
                 device,
                 ctx,
                 output,
                 dup: Some(dup),
-                mip,
-                staging: staging.unwrap(),
+                mips: (tex, srv.unwrap()),
+                filled: false,
+                staging: [None, None, None],
+                scaled: Vec::new(),
                 src_w,
                 src_h,
-                out_w,
-                out_h,
-                half,
                 cursor: (u16::MAX, u16::MAX),
                 cursor_visible: false,
                 rect,
+                pattern,
             })
         }
     }
@@ -636,8 +554,25 @@ impl Capture {
         if self.cursor_visible { self.cursor } else { (u16::MAX, u16::MAX) }
     }
 
-    /// Waits up to `timeout_ms` for a new desktop image; writes it into `nv12` and returns true.
-    fn next(&mut self, nv12: &mut [u8], timeout_ms: u32) -> WinResult<bool> {
+    /// Waits up to `timeout_ms` for a new desktop image and writes it, `size` large, into `nv12`.
+    /// With `again` the last image is written when there is no new one.
+    fn next(&mut self, size: (u32, u32), nv12: &mut Vec<u8>, timeout_ms: u32, again: bool) -> WinResult<bool> {
+        if let Some(n) = self.pattern {
+            self.pattern = Some(n + 1);
+            test_pattern(size, n, &mut self.scaled);
+            nv12.resize((size.0 * size.1 * 3 / 2) as usize, 0);
+            bgra_to_nv12(&self.scaled, size.0 as usize * 4, size.0 as usize, size.1 as usize, nv12);
+            return Ok(true);
+        }
+        if self.fetch(timeout_ms)? || (again && self.filled) {
+            self.read(size, nv12)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Copies a new desktop image to our texture. False when there was none.
+    fn fetch(&mut self, timeout_ms: u32) -> WinResult<bool> {
         unsafe {
             if self.dup.is_none() {
                 // Lost after a desktop switch (UAC prompt, lock screen, resolution change). Retry.
@@ -671,27 +606,103 @@ impl Capture {
             let changed = info.AccumulatedFrames > 0 && res.is_some();
             if changed {
                 let tex: ID3D11Texture2D = res.unwrap().cast()?;
-                if let Some((mip, srv)) = &self.mip {
-                    self.ctx.CopySubresourceRegion(mip, 0, 0, 0, 0, &tex, 0, None);
-                    self.ctx.GenerateMips(srv);
-                    self.ctx.CopySubresourceRegion(&self.staging, 0, 0, 0, 0, mip, 1, None);
-                } else {
-                    self.ctx.CopyResource(&self.staging, &tex);
+                let mut d = D3D11_TEXTURE2D_DESC::default();
+                tex.GetDesc(&mut d);
+                if (d.Width, d.Height) != (self.src_w, self.src_h) {
+                    let _ = dup.ReleaseFrame();
+                    // The screen's resolution changed: start over (the phone reconnects at once).
+                    return Err(DXGI_ERROR_MODE_CHANGE_IN_PROGRESS.into());
                 }
+                self.ctx.CopySubresourceRegion(&self.mips.0, 0, 0, 0, 0, &tex, 0, None);
+                self.filled = true;
             }
             let _ = dup.ReleaseFrame();
-            if !changed {
-                return Ok(false);
-            }
-            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-            self.ctx.Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-            let pitch = m.RowPitch as usize;
-            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * self.out_h as usize);
-            bgra_to_nv12(src, pitch, self.out_w as usize, self.out_h as usize, nv12);
-            self.ctx.Unmap(&self.staging, 0);
-            let _ = self.half;
-            Ok(true)
+            Ok(changed)
         }
+    }
+
+    /// Our texture, `w` x `h`, as NV12: the GPU halves it, the rest is scaled here.
+    fn read(&mut self, (w, h): (u32, u32), nv12: &mut Vec<u8>) -> WinResult<()> {
+        let level = (0..3u32).rev().find(|m| self.src_w >> m >= w && self.src_h >> m >= h).unwrap_or(0);
+        let (mw, mh) = (self.src_w >> level, self.src_h >> level);
+        nv12.resize((w * h * 3 / 2) as usize, 0);
+        unsafe {
+            if self.staging[level as usize].is_none() {
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: mw,
+                    Height: mh,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Usage: D3D11_USAGE_STAGING,
+                    BindFlags: 0,
+                    CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                    MiscFlags: 0,
+                };
+                self.staging = [None, None, None]; // one at a time is enough
+                self.device.CreateTexture2D(&desc, None, Some(&mut self.staging[level as usize]))?;
+            }
+            let staging = self.staging[level as usize].as_ref().unwrap();
+            if level > 0 {
+                self.ctx.GenerateMips(&self.mips.1);
+            }
+            self.ctx.CopySubresourceRegion(staging, 0, 0, 0, 0, &self.mips.0, level, None);
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let pitch = m.RowPitch as usize;
+            let src = std::slice::from_raw_parts(m.pData as *const u8, pitch * mh as usize);
+            if (mw & !1, mh & !1) == (w, h) {
+                bgra_to_nv12(src, pitch, w as usize, h as usize, nv12);
+            } else {
+                scale_bgra(src, pitch, mw as usize, mh as usize, w as usize, h as usize, &mut self.scaled);
+                bgra_to_nv12(&self.scaled, w as usize * 4, w as usize, h as usize, nv12);
+            }
+            self.ctx.Unmap(staging, 0);
+        }
+        Ok(())
+    }
+}
+
+/// Bilinear scaling (used for factors between 1 and 2, where it stays clean).
+pub fn scale_bgra(src: &[u8], pitch: usize, sw: usize, sh: usize, w: usize, h: usize, out: &mut Vec<u8>) {
+    out.resize(w * h * 4, 0);
+    let step = |s: usize, d: usize, i: usize| {
+        let p = ((i * 2 + 1) * s * 128 / d).saturating_sub(128).min((s - 1) * 256);
+        (p >> 8, (p & 255) as u32)
+    };
+    let cols: Vec<(usize, usize, u32)> = (0..w).map(|x| step(sw, w, x)).map(|(a, f)| (a * 4, (a + 1).min(sw - 1) * 4, f)).collect();
+    for (y, row) in out.chunks_exact_mut(w * 4).enumerate() {
+        let (a, fy) = step(sh, h, y);
+        let r0 = &src[a * pitch..][..sw * 4];
+        let r1 = &src[(a + 1).min(sh - 1) * pitch..][..sw * 4];
+        for (px, &(x0, x1, fx)) in row.chunks_exact_mut(4).zip(&cols) {
+            for k in 0..3 {
+                let top = r0[x0 + k] as u32 * (256 - fx) + r0[x1 + k] as u32 * fx;
+                let bottom = r1[x0 + k] as u32 * (256 - fx) + r1[x1 + k] as u32 * fx;
+                px[k] = ((top * (256 - fy) + bottom * fy) >> 16) as u8;
+            }
+        }
+    }
+}
+
+/// Something like a scrolling page with a moving picture on it.
+fn test_pattern((w, h): (u32, u32), n: u32, out: &mut Vec<u8>) {
+    out.resize((w * h * 4) as usize, 0);
+    for (i, px) in out.chunks_exact_mut(4).enumerate() {
+        // In 1920x1080 space, so every size shows the same thing.
+        let (x, y) = (i as u32 % w * 1920 / w, i as u32 / w * 1080 / h);
+        let line = y + n * 3;
+        let text = x > 100 && x < 1000 && line % 24 < 12 && (x / 7 * 7919 ^ line / 24 * 104729) % 5 < 3;
+        let (bx, by) = ((n * 9) % 1500, 300 + (n * 5) % 400);
+        let v = if x > bx && x < bx + 400 && y > by && y < by + 300 {
+            [(x - bx) as u8, (y - by) as u8, (n * 4) as u8]
+        } else if text {
+            [20, 20, 20]
+        } else {
+            [240, 240, 240]
+        };
+        px[..3].copy_from_slice(&v);
     }
 }
 
@@ -732,7 +743,7 @@ pub fn screenshot_png() -> Result<Vec<u8>, String> {
 type Shot = (u32, u32, Vec<u8>);
 
 fn shot_duplication() -> Option<Shot> {
-    let mut cap = Capture::new_waiting(false, 0, Duration::from_millis(500), &AtomicBool::new(false)).ok()?;
+    let mut cap = Capture::new_waiting(0, Duration::from_millis(500), &AtomicBool::new(false)).ok()?;
     // A fresh duplication hands over the current desktop with its first frame.
     (0..5).find_map(|_| cap.grab_rgb(200).ok().flatten())
 }
@@ -780,6 +791,59 @@ fn shot_gdi() -> Option<Shot> {
     }
 }
 
+/// The screen, 480 wide, as JPEG: some 25 KB instead of a megabyte (stream kind 31).
+pub fn preview_jpeg() -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    let (sw, sh, rgb) = shot_gdi().filter(|s| s.2.iter().any(|&b| b != 0)).or_else(shot_duplication)?;
+    let (w, h) = (480usize, (480 * sh / sw.max(1)).max(2) as usize & !1);
+    // Averages whole blocks: small text stays recognisable.
+    let mut px = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        let (y0, y1) = (y * sh as usize / h, ((y + 1) * sh as usize / h).max(y * sh as usize / h + 1));
+        for x in 0..w {
+            let (x0, x1) = (x * sw as usize / w, ((x + 1) * sw as usize / w).max(x * sw as usize / w + 1));
+            let (mut sum, n) = ([0u32; 3], ((y1 - y0) * (x1 - x0)) as u32);
+            for r in y0..y1 {
+                for p in rgb[(r * sw as usize + x0) * 3..(r * sw as usize + x1) * 3].chunks_exact(3) {
+                    for k in 0..3 {
+                        sum[k] += p[k] as u32;
+                    }
+                }
+            }
+            px.extend_from_slice(&[(sum[2] / n) as u8, (sum[1] / n) as u8, (sum[0] / n) as u8]);
+        }
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let out = CreateStreamOnHGlobal(windows::Win32::Foundation::HGLOBAL::default(), true).ok()?;
+        let enc = f.CreateEncoder(&GUID_ContainerFormatJpeg, std::ptr::null()).ok()?;
+        enc.Initialize(&out, WICBitmapEncoderNoCache).ok()?;
+        let mut frame = None;
+        enc.CreateNewFrame(&mut frame, std::ptr::null_mut()).ok()?;
+        let frame = frame?;
+        frame.Initialize(None).ok()?;
+        frame.SetSize(w as u32, h as u32).ok()?;
+        let mut fmt = GUID_WICPixelFormat24bppBGR;
+        frame.SetPixelFormat(&mut fmt).ok()?;
+        frame.WritePixels(h as u32, w as u32 * 3, &px).ok()?;
+        frame.Commit().ok()?;
+        enc.Commit().ok()?;
+        let mut st = windows::Win32::System::Com::STATSTG::default();
+        out.Stat(&mut st, windows::Win32::System::Com::STATFLAG_NONAME).ok()?;
+        let g = GetHGlobalFromStream(&out).ok()?;
+        let p = windows::Win32::System::Memory::GlobalLock(g) as *const u8;
+        if p.is_null() {
+            return None;
+        }
+        let v = std::slice::from_raw_parts(p, st.cbSize as usize).to_vec();
+        let _ = windows::Win32::System::Memory::GlobalUnlock(g);
+        Some(v)
+    }
+}
+
 fn encode_png(w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
     let mut out = Vec::new();
     let mut enc = png::Encoder::new(&mut out, w, h);
@@ -812,9 +876,9 @@ impl Capture {
             if ok {
                 let tex: ID3D11Texture2D = res.unwrap().cast()?;
                 let mut desc = D3D11_TEXTURE2D_DESC::default();
-                self.staging.GetDesc(&mut desc);
-                // The screen view's buffer is half size on very large screens; this one never is.
-                (desc.Width, desc.Height) = (self.src_w, self.src_h);
+                self.mips.0.GetDesc(&mut desc);
+                (desc.MipLevels, desc.Usage) = (1, D3D11_USAGE_STAGING);
+                (desc.BindFlags, desc.CPUAccessFlags, desc.MiscFlags) = (0, D3D11_CPU_ACCESS_READ.0 as u32, 0);
                 self.device.CreateTexture2D(&desc, None, Some(&mut full))?;
                 self.ctx.CopyResource(full.as_ref().unwrap(), &tex);
             }
@@ -885,6 +949,11 @@ struct Encoder {
     provides_samples: bool,
     out_size: u32,
     duration: i64,
+    w: u32,
+    h: u32,
+    fps: u32,
+    bitrate: u32,
+    ts: i64,
     /// Async (hardware) encoders tell us when they want input.
     need_input: u32,
     /// Frames in a row that did not come back before the wait ended.
@@ -932,7 +1001,10 @@ impl Encoder {
             if let Some(c) = &codec {
                 let _ = c.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
                 let _ = c.SetValue(&CODECAPI_AVEncCommonRateControlMode, &VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32));
-                let _ = c.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(fps * 4));
+                // Full pictures only when asked for: nothing is lost on the way (TCP).
+                let _ = c.SetValue(&CODECAPI_AVEncMPVGOPSize, &VARIANT::from(fps * 300));
+                // At most a third of a second of data in one go, so a full picture doesn't clog the link.
+                let _ = c.SetValue(&CODECAPI_AVEncCommonBufferSize, &VARIANT::from(bitrate / 8 / 3));
                 let _ = c.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
             }
             let out = mt_video(&MFVideoFormat_H264, w, h, fps)?;
@@ -951,6 +1023,11 @@ impl Encoder {
                 provides_samples: info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0,
                 out_size: info.cbSize.max(w * h),
                 duration: 10_000_000 / fps as i64,
+                w,
+                h,
+                fps,
+                bitrate,
+                ts: 0,
                 need_input: 0,
                 late: 0,
             })
@@ -958,7 +1035,11 @@ impl Encoder {
     }
 
     /// Changes the bitrate while running (encoders that can't simply keep the old one).
-    fn set_bitrate(&self, bitrate: u32) {
+    fn set_bitrate(&mut self, bitrate: u32) {
+        if bitrate.abs_diff(self.bitrate) < self.bitrate / 16 {
+            return;
+        }
+        self.bitrate = bitrate;
         if let Some(c) = &self.codec {
             unsafe {
                 let _ = c.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(bitrate));
@@ -966,7 +1047,7 @@ impl Encoder {
         }
     }
 
-    fn encode(&mut self, nv12: &[u8], ts: i64, key: bool) -> WinResult<Vec<(Vec<u8>, bool)>> {
+    fn encode(&mut self, nv12: &[u8], key: bool) -> WinResult<Vec<(Vec<u8>, bool)>> {
         unsafe {
             if key {
                 if let Some(c) = &self.codec {
@@ -981,7 +1062,8 @@ impl Encoder {
             buf.SetCurrentLength(nv12.len() as u32)?;
             let sample = MFCreateSample()?;
             sample.AddBuffer(&buf)?;
-            sample.SetSampleTime(ts)?;
+            self.ts += self.duration;
+            sample.SetSampleTime(self.ts)?;
             sample.SetSampleDuration(self.duration)?;
 
             let mut out = Vec::new();
@@ -1106,26 +1188,24 @@ fn enum_encoders(flags: MFT_ENUM_FLAG) -> WinResult<Vec<IMFActivate>> {
 
 /// Self-test used by `cargo test`: encodes a few frames of the real screen to a file.
 #[cfg(test)]
-pub fn record_test(path: &str, frames: usize, half: bool) -> std::io::Result<(u32, u32, usize)> {
+pub fn record_test(path: &str, frames: usize, height: u32) -> std::io::Result<(u32, u32, usize)> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
     }
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
-    let mut cap = Capture::new(half, 0).map_err(err)?;
-    let (w, h) = (cap.out_w, cap.out_h);
+    let mut cap = Capture::new_waiting(0, Duration::from_secs(2), &AtomicBool::new(false)).map_err(err)?;
+    let (w, h) = fit(cap.src_w, cap.src_h, height);
     let mut enc = Encoder::new(w, h, 30, 6_000_000).map_err(err)?;
-    let mut nv12 = vec![0u8; (w * h * 3 / 2) as usize];
+    let mut nv12 = Vec::new();
     let mut file = std::fs::File::create(path)?;
-    let mut keys = 0;
-    let mut got_any = false;
+    let (mut keys, mut any) = (0, false);
     for i in 0..frames {
-        let got = cap.next(&mut nv12, 100).map_err(err)?;
-        got_any |= got;
-        if !got_any {
+        any |= cap.next((w, h), &mut nv12, 100, true).map_err(err)?;
+        if !any {
             continue;
         }
-        for (data, key) in enc.encode(&nv12, (i as i64 + 1) * 333_333, i == 0).map_err(err)? {
+        for (data, key) in enc.encode(&nv12, i == 0).map_err(err)? {
             keys += key as usize;
             file.write_all(&data)?;
         }
@@ -1135,45 +1215,6 @@ pub fn record_test(path: &str, frames: usize, half: bool) -> std::io::Result<(u3
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn slow_link_holds_frames_back() {
-        use std::time::{Duration, Instant};
-        let ms = Duration::from_millis;
-        let t = Instant::now();
-        let mut f = super::Flow::new(true);
-        // A steady 64 ms link at 60 fps is never held back.
-        for i in 0..100u64 {
-            let now = t + ms(i * 16);
-            if i >= 4 {
-                f.answered(now);
-            }
-            assert!(f.may_send(now), "frame {i}");
-            f.sent(now);
-        }
-        // Answers stop coming: no more than the slack is queued up.
-        assert!(!f.may_send(t + ms(1690)));
-        // Phones without answers (older app) are never held back.
-        let mut old = super::Flow::new(false);
-        for _ in 0..200 {
-            old.sent(t);
-        }
-        assert!(old.may_send(t + ms(1000)));
-
-        let mut r = super::Rate::new(8_000_000);
-        let t = Instant::now();
-        let mut last = 8_000_000;
-        for s in 1..=20 {
-            for k in 0..5 {
-                last = r.frame(true, t + ms(s * 1100 + k)).unwrap_or(last);
-            }
-        }
-        assert_eq!(last, super::Rate::MIN, "goes down");
-        for s in 21..=200 {
-            last = r.frame(false, t + ms(s * 1100)).unwrap_or(last);
-        }
-        assert_eq!(last, 8_000_000, "and back up");
-    }
-
     /// The encoder hands back every frame right away (no frame waits for the next one).
     #[test]
     fn encoder_has_no_frame_delay() {
@@ -1189,14 +1230,14 @@ mod tests {
         for i in 0..60i64 {
             buf[(i as usize * 9970) % (w * h) as usize..][..5000].fill(i as u8 * 4);
             let t = std::time::Instant::now();
-            n += enc.encode(&buf, (i + 1) * 166_666, i == 0).unwrap().len();
+            n += enc.encode(&buf, i == 0).unwrap().len();
             if i > 5 {
                 worst = worst.max(t.elapsed());
             }
         }
         println!("{n} of 60 frames back at once, async={}, worst {worst:?}", enc.events.is_some());
         enc.set_bitrate(1_000_000);
-        assert!(enc.encode(&buf, 62 * 166_666, true).is_ok());
+        assert!(enc.encode(&buf, true).is_ok());
         assert!(n >= 57);
     }
 
@@ -1209,10 +1250,12 @@ mod tests {
         let t = std::time::Instant::now();
         // Temp folder, not a hard-coded path: the test must run on any machine.
         let dir = std::env::temp_dir();
-        let (w, h, keys) = super::record_test(&dir.join("pcremote_screen_full.h264").to_string_lossy(), 30, false).unwrap();
-        println!("full: {w}x{h} keyframes={keys} in {:?}", t.elapsed());
-        let (w, h, keys) = super::record_test(&dir.join("pcremote_screen_half.h264").to_string_lossy(), 30, true).unwrap();
-        println!("half: {w}x{h} keyframes={keys}");
+        for height in [1080, 720, 540, 360, 270] {
+            let (w, h, keys) = super::record_test(&dir.join(format!("pcremote_screen_{height}.h264")).to_string_lossy(), 12, height).unwrap();
+            println!("{w}x{h} keyframes={keys} after {:?}", t.elapsed());
+            assert!(keys >= 1);
+        }
+        let keys = 1;
         assert!(keys >= 1);
     }
     /// A new screen session must get the monitor as soon as the previous one lets go of it
@@ -1222,27 +1265,45 @@ mod tests {
         let _one = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
         use std::sync::atomic::AtomicBool;
         use std::time::{Duration, Instant};
-        let first = super::Capture::new(false, 0).unwrap();
+        let first = super::Capture::new(0).unwrap();
         // While the first is alive a plain second duplication fails (one per monitor per process).
-        assert!(super::Capture::new(true, 0).is_err());
+        assert!(super::Capture::new(0).is_err());
         let holder = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
             drop(first);
         });
         let t = Instant::now();
-        let second = super::Capture::new_waiting(true, 0, Duration::from_secs(2), &AtomicBool::new(false));
+        let second = super::Capture::new_waiting(0, Duration::from_secs(2), &AtomicBool::new(false));
         holder.join().unwrap();
         println!("second session after {:?}", t.elapsed());
         assert!(second.is_ok());
         assert!(t.elapsed() < Duration::from_millis(1500));
         drop(second);
         // Cancelled (phone already gone): gives up at once.
-        let busy = super::Capture::new(false, 0).unwrap();
+        let busy = super::Capture::new(0).unwrap();
         let t = Instant::now();
-        assert!(super::Capture::new_waiting(false, 0, Duration::from_secs(2), &AtomicBool::new(true)).is_err());
+        assert!(super::Capture::new_waiting(0, Duration::from_secs(2), &AtomicBool::new(true)).is_err());
         assert!(t.elapsed() < Duration::from_millis(500));
         drop(busy);
     }
+    #[test]
+    fn preview_is_small() {
+        let j = super::preview_jpeg().unwrap();
+        println!("preview {} KB", j.len() / 1024);
+        assert!(j.starts_with(&[0xFF, 0xD8]) && j.len() < 90_000);
+    }
+
+    #[test]
+    fn scaling_keeps_flat_colors_and_edges() {
+        let (sw, sh) = (30, 20);
+        let src: Vec<u8> = (0..sw * sh).flat_map(|i| if i % sw < 15 { [10u8, 20, 30, 0] } else { [200, 210, 220, 0] }).collect();
+        let mut out = Vec::new();
+        super::scale_bgra(&src, sw * 4, sw, sh, 20, 14, &mut out);
+        assert_eq!(out.len(), 20 * 14 * 4);
+        assert_eq!(&out[..3], &[10, 20, 30]);
+        assert_eq!(&out[out.len() - 4..out.len() - 1], &[200, 210, 220]);
+    }
+
     /// How often each way misses, and that the two together never do.
     #[test]
     #[ignore]
@@ -1262,7 +1323,7 @@ mod tests {
     fn screenshot_during_screen_view() {
         let _one = SCREEN.lock().unwrap_or_else(|e| e.into_inner());
         // (Alone it may miss: a still desktop sometimes hands over no first picture.)
-        let live = super::Capture::new_waiting(false, 0, std::time::Duration::from_secs(2), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+        let live = super::Capture::new_waiting(0, std::time::Duration::from_secs(2), &std::sync::atomic::AtomicBool::new(false)).unwrap();
         assert!(super::shot_duplication().is_none(), "blocked by the live view");
         let t = std::time::Instant::now();
         let png = super::screenshot_png().unwrap();

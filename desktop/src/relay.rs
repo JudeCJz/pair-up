@@ -18,8 +18,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use tungstenite::Message;
 
-const PING_INTERVAL: Duration = Duration::from_secs(20);
-const DEAD_TIMEOUT: Duration = Duration::from_secs(45);
+/// Short, so a dead connection (Wi-Fi changed, router restarted) is noticed and replaced quickly:
+/// until then the phone can't reach this PC.
+const PING_INTERVAL: Duration = Duration::from_secs(8);
+const DEAD_TIMEOUT: Duration = Duration::from_secs(20);
 
 type StreamMap = Arc<Mutex<HashMap<(u16, u32), Sender<Vec<u8>>>>>;
 
@@ -383,7 +385,7 @@ fn run_loop(
                             Ok(()) => stuck = None,
                             Err(tungstenite::Error::Io(ref e)) if e.kind() == io::ErrorKind::WouldBlock => {
                                 did_work = false;
-                                if since.elapsed() >= Duration::from_secs(20) {
+                                if since.elapsed() >= Duration::from_secs(15) {
                                     break 'ws;
                                 }
                             }

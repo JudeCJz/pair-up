@@ -97,6 +97,8 @@ object Proto {
   const val STREAM_TERM = 29
   /** Start menu apps with icons. */
   const val STREAM_APPS = 30
+  /** Small JPEG of the PC's screen. */
+  const val STREAM_PREVIEW = 31
   const val STREAM_PROJECT = 12
   /** v1.4.2: draw over the PC screen (see PROTOCOL.md, stream kind 13). */
   const val STREAM_DRAW = 13
@@ -406,7 +408,8 @@ class Connection(private val context: Context) {
     }
     if (lastPong != 0L) rate(null, silentFor)
     val relayStarting = _state.value is LinkState.Connecting && lastPong == 0L && RelayClient.isConnecting && silentFor < 10_000
-    if (silentFor > 3500 && _state.value !is LinkState.Unauthorized && !relayStarting) {
+    // Mobile networks pause for seconds without being gone.
+    if (silentFor > (if (viaInternet) 7000 else 3500) && _state.value !is LinkState.Unauthorized && !relayStarting) {
       _state.value = LinkState.Lost
     }
   }

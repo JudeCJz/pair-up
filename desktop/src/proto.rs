@@ -130,6 +130,8 @@ pub const STREAM_MIXER: u8 = 28;
 pub const STREAM_TERM: u8 = 29;
 /// Start menu apps with icons. See apps.rs.
 pub const STREAM_APPS: u8 = 30;
+/// Small JPEG of the screen for the phone's Display tab.
+pub const STREAM_PREVIEW: u8 = 31;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;
