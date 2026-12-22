@@ -444,6 +444,7 @@ private class MouseTrack {
 private const val LONG_PRESS_MS = 450L
 private const val DOUBLE_TAP_MS = 300L
 private const val CHAIN_MS = 250L
+private const val LOCAL_HOLD_MS = 600L // ignore the PC's stale cursor reports this long after a local move
 
 /** Current fingers in Touch mode, re-sent as a heartbeat while they rest. */
 private class TouchFeed {
@@ -548,7 +549,13 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
     ScreenPlayer(
       context,
       onConfig = { w, h -> video = IntSize(w, h) },
-      onCursor = { x, y -> targetCursor = if (x == 0xFFFF) Offset(-1f, -1f) else Offset(x / 65535f, y / 65535f) },
+      onCursor = { x, y ->
+        // While the finger is driving the pointer, the PC's reported position is stale (it is
+        // still catching up), so applying it would yank the phone cursor backwards (rubber band).
+        if (SystemClock.uptimeMillis() - mouse.at >= LOCAL_HOLD_MS) {
+          targetCursor = if (x == 0xFFFF) Offset(-1f, -1f) else Offset(x / 65535f, y / 65535f)
+        }
+      },
       onStatus = { status = it },
     )
   }
@@ -826,6 +833,7 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
               mouse.x = (mouse.x + d.x / pw * 65535f).coerceIn(0f, 65535f)
               mouse.y = (mouse.y + d.y / ph * 65535f).coerceIn(0f, 65535f)
               targetCursor = Offset(mouse.x / 65535f, mouse.y / 65535f)
+              displayCursor = targetCursor // snap: the finger's position is the truth, no smoothing lag
               conn.moveTo(mouse.x.roundToInt(), mouse.y.roundToInt())
               mouse.at = now
             } else {
