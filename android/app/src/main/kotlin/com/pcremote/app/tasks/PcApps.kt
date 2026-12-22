@@ -22,14 +22,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -48,19 +41,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pcremote.app.net.Proto
 import com.pcremote.app.net.Streams
+import com.pcremote.app.data.Fuzzy
 import com.pcremote.app.ui.Jn
+import com.pcremote.app.ui.SearchBar
+import com.pcremote.app.ui.WithSearchBar
 import com.pcremote.app.ui.app
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -165,24 +158,10 @@ class PcApps(context: Context, private val scope: CoroutineScope) : Closeable {
     /** About 36 KB each. */
     private val cache = LruCache<String, Entry>(160)
 
-    /** Names starting with the words first, then words inside, then letters anywhere. */
-    fun search(all: List<StartApp>, query: String): List<StartApp> {
-      val q = query.trim().lowercase()
-      if (q.isEmpty()) return all
-      fun rank(name: String): Int {
-        val n = name.lowercase()
-        return when {
-          n == q -> 0
-          n.startsWith(q) -> 1
-          n.split(' ', '-', '.', '(').any { it.startsWith(q) } -> 2
-          q.length <= 4 && n.split(' ', '-').mapNotNull { it.firstOrNull() }.joinToString("").startsWith(q) -> 3 // "vsc"
-          n.contains(q) -> 4
-          q.split(' ').all { it in n } -> 5
-          else -> 9
-        }
-      }
-      return all.map { it to rank(it.name) }.filter { it.second < 9 }.sortedBy { it.second }.map { it.first }
-    }
+    /** Best matches first; also finds names with a typing mistake. */
+    fun search(all: List<StartApp>, query: String): List<StartApp> =
+      if (query.isBlank()) all
+      else all.mapNotNull { a -> Fuzzy.score(query, a.name)?.let { a to it } }.sortedBy { it.second }.map { it.first }
   }
 }
 
@@ -251,38 +230,24 @@ fun AppsPanel(modifier: Modifier = Modifier, showWindows: Boolean = true, onClos
   val shownApps = remember(apps, q) { PcApps.search(apps.orEmpty(), q) }
   val shownWins = remember(wins, q) { wins.filter { q.isEmpty() || it.title.contains(q, true) || it.app.contains(q, true) } }
 
-  Column(modifier) {
-    Row(
-      Modifier.fillMaxWidth().padding(8.dp).clip(RoundedCornerShape(12.dp)).background(Jn.Card).padding(start = 12.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Icon(Icons.Filled.Search, null, tint = Jn.Muted, modifier = Modifier.size(20.dp))
-      BasicTextField(
-        value = query, onValueChange = { query = it.take(60) }, singleLine = true,
-        textStyle = TextStyle(color = Jn.White, fontSize = 15.sp), cursorBrush = SolidColor(Jn.Red),
-        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Go),
-        // Like Windows search: Enter opens the first hit.
-        keyboardActions = KeyboardActions(onGo = {
-          val w = shownWins.firstOrNull()
-          val a = shownApps.firstOrNull()
-          when {
-            q.isEmpty() -> keyboard?.hide()
-            a != null -> run(a.name) { source.open(a) }
-            w != null -> run(w.title) { source.act(w.id, WinAction.FOCUS) }
-          }
-        }),
-        modifier = Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 13.dp),
-        decorationBox = { inner ->
-          if (query.isEmpty()) Text(if (showWindows) "Search apps and windows" else "Search apps", color = Jn.Muted, fontSize = 15.sp)
-          inner()
-        },
-      )
-      if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear search", tint = Jn.Muted) }
-      if (onClose != null) TextButton(onClick = onClose) { Text("Close", color = Jn.Red) }
-    }
+  WithSearchBar(modifier, bar = {
+    SearchBar(
+      query, { query = it }, if (showWindows) "Search apps and windows" else "Search apps", Modifier.padding(8.dp),
+      // Like Windows search: Enter opens the first hit.
+      onGo = {
+        val w = shownWins.firstOrNull()
+        val a = shownApps.firstOrNull()
+        when {
+          q.isEmpty() -> keyboard?.hide()
+          a != null -> run(a.name) { source.open(a) }
+          w != null -> run(w.title) { source.act(w.id, WinAction.FOCUS) }
+        }
+      },
+    ) { if (onClose != null) TextButton(onClick = onClose) { Text("Close", color = Jn.Red) } }
+  }) { place ->
     val list = apps
     LazyVerticalGrid(
-      GridCells.Adaptive(84.dp), Modifier.fillMaxWidth().weight(1f),
+      GridCells.Adaptive(84.dp), place,
       contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 16.dp),
       verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

@@ -136,6 +136,34 @@ impl Secure {
     }
 }
 
+/// Live sound: which frames the phone hasn't answered (`[2]`) yet. The relay would take any amount
+/// and hand it on at the phone's speed, seconds late; the PC's own queue shows nothing of that.
+#[derive(Clone, Default)]
+pub struct Unanswered(Arc<Mutex<std::collections::VecDeque<std::time::Instant>>>);
+
+impl Unanswered {
+    /// Starts taking the answers. The thread ends with the stream.
+    pub fn listen(s: &Secure) -> std::io::Result<Unanswered> {
+        let u = Unanswered::default();
+        let (mut rx, q) = (s.try_clone()?, u.0.clone());
+        std::thread::Builder::new().name("sound-acks".into()).spawn(move || {
+            while rx.recv().is_ok() {
+                q.lock().unwrap().pop_front();
+            }
+        })?;
+        Ok(u)
+    }
+
+    pub fn sent(&self) {
+        self.0.lock().unwrap().push_back(std::time::Instant::now());
+    }
+
+    /// The oldest one is on its way for more than a second: leave sound out until it catches up.
+    pub fn late(&self) -> bool {
+        self.0.lock().unwrap().front().is_some_and(|t| t.elapsed() > Duration::from_secs(1))
+    }
+}
+
 /// Windows otherwise grows this to megabytes: on a slow line that is seconds of delay.
 pub fn set_send_buffer(t: &TcpStream, bytes: i32) {
     use std::os::windows::io::AsRawSocket;
@@ -204,6 +232,11 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
         proto::STREAM_AUDIO => crate::audio::serve(sec),
         proto::STREAM_UPLOAD => crate::files::receive(sec, &shared, &name, files_allowed),
         proto::STREAM_DOWNLOAD => crate::files::send_pending(sec, &shared),
+        proto::STREAM_GET_FROM => crate::transfer::get(sec, &shared, files_allowed),
+        proto::STREAM_PUT => crate::transfer::put(sec, &shared, &name, files_allowed),
+        proto::STREAM_OUTBOX => crate::transfer::outbox(sec, &shared),
+        proto::STREAM_MIC => crate::voice::mic(sec, &shared, &name),
+        proto::STREAM_SPEAK => crate::voice::speak(sec, &shared, &name),
         proto::STREAM_LIST if files_allowed => {
             let path = String::from_utf8_lossy(&sec.recv()?).to_string();
             let listing = crate::files::list(&path);

@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,12 +40,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.VolumeDown
-import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Folder
@@ -55,22 +52,17 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Screenshot
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -96,17 +88,24 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.pcremote.app.SpeakerService
 import com.pcremote.app.SpeakerState
-import com.pcremote.app.data.TransferState
 import com.pcremote.app.data.Transfers
 import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.ClickSound
 import com.pcremote.app.ui.ClickTone
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.NeuCard
+import com.pcremote.app.tasks.ExtraScreen
+import com.pcremote.app.tasks.ExtraScreens
 import com.pcremote.app.ui.Note
+import com.pcremote.app.ui.ReorderableColumn
+import com.pcremote.app.ui.ReorderableGrid
+import com.pcremote.app.ui.SearchBar
+import com.pcremote.app.ui.WithSearchBar
+import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.Ui
 import kotlinx.coroutines.Dispatchers
 import androidx.lifecycle.repeatOnLifecycle
@@ -204,8 +203,36 @@ fun MoreScreen(onGamepad: () -> Unit) {
       while (true) { com.pcremote.app.ui.app.conn.requestStats(); kotlinx.coroutines.delay(3000) }
     }
   }
+  fun open(key: String) {
+    when (key) {
+      "screenshot" -> scope.launch { Transfers.screenshot(context) }
+      "pc_camera" -> takePcPhoto()
+      "gamepad" -> onGamepad()
+      "slides" -> showSlides = true
+      "phone_storage" -> showStorage = true
+      "macros" -> MoreNav.macros = true
+      "tasks" -> ExtraScreens.show(ExtraScreen.TASKS)
+      "windows" -> ExtraScreens.show(ExtraScreen.WINDOWS)
+      "mixer" -> ExtraScreens.show(ExtraScreen.MIXER)
+      "terminal" -> ExtraScreens.show(ExtraScreen.TERMINAL)
+      "webcam" -> ExtraScreens.show(ExtraScreen.PROJECTOR)
+      "notifications" -> ExtraScreens.show(ExtraScreen.NOTIFICATIONS)
+      "voice" -> ExtraScreens.show(ExtraScreen.VOICE)
+    }
+  }
+  val order by com.pcremote.app.ui.app.prefs.moreOrder.collectAsState()
+  // Square tiles first, then the cards that open up: like that everything lines up, whatever the order.
+  val tiles = order.filter { it !in WIDE }
+  val cards = order.filter { it in WIDE }
+  fun moved(list: List<String>, from: Int, to: Int) = list.toMutableList().apply { add(to, removeAt(from)) }
+  val scroll = rememberScrollState()
+  LaunchedEffect(MoreNav.pending) {
+    val key = MoreNav.pending ?: return@LaunchedEffect
+    MoreNav.pending = null
+    if (key in WIDE) scroll.animateScrollTo(scroll.maxValue) else open(key)
+  }
   Column(
-    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Ui.ScreenPadding),
+    Modifier.fillMaxSize().verticalScroll(scroll).padding(Ui.ScreenPadding),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
     stats?.let { s ->
@@ -216,44 +243,24 @@ fun MoreScreen(onGamepad: () -> Unit) {
       ).joinToString("   ")
       Text(line, fontFamily = com.pcremote.app.ui.dotFamily(), style = MaterialTheme.typography.titleMedium)
     }
-    val moreOrder by com.pcremote.app.ui.app.prefs.moreOrder.collectAsState()
-    moreOrder.forEach { key ->
-      when (key) {
-        "screenshot" -> OpenCard(Icons.Filled.Screenshot, "Take screenshot", "") {
-          scope.launch { Transfers.screenshot(context) }
-        }
-        "pc_camera" -> OpenCard(
-          Icons.Filled.PhotoCamera,
-          if (pcCameraBusy) "Capturing PC camera…" else "PC camera",
-          "",
-        ) { takePcPhoto() }
-        "gamepad" -> OpenCard(Icons.Filled.SportsEsports, "Gamepad", "", onGamepad)
-        "slides" -> OpenCard(Icons.Filled.Slideshow, "Slides & laser", "") { showSlides = true }
-        "media" -> MediaCard()
-        "phone_storage" -> OpenCard(Icons.Filled.Folder, "Phone storage", "") { showStorage = true }
-        "speaker" -> SpeakerCard()
-        "clipboard" -> ClipboardCard(onOpenHistory = { clipboardHistory = it })
-        "macros" -> V14aMoreEntries()
-        "tasks" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.TasksIcon, "Task manager", "") {
-          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TASKS)
-        }
-        "windows" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.WindowsIcon, "Windows & apps", "") {
-          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.WINDOWS)
-        }
-        "mixer" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.MixerIcon, "Volume mixer", "") {
-          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.MIXER)
-        }
-        "terminal" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.TerminalIcon, "Terminal", "") {
-          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.TERMINAL)
-        }
-        "webcam" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.ProjectorIcon, "Webcam", "") {
-          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.PROJECTOR)
-        }
-        "notifications" -> OpenCard(com.pcremote.app.tasks.ExtraScreens.NotificationsIcon, "Notifications to PC", "") {
-          com.pcremote.app.tasks.ExtraScreens.show(com.pcremote.app.tasks.ExtraScreen.NOTIFICATIONS)
+    ReorderableGrid(tiles, onMove = { a, b -> com.pcremote.app.ui.app.prefs.setMoreOrder(moved(tiles, a, b) + cards) }) { key, dragging ->
+      Tile(moreIcon(key), if (key == "pc_camera" && pcCameraBusy) "Taking…" else TILE_NAMES[key] ?: key, dragging) { open(key) }
+    }
+    ReorderableColumn(
+      cards,
+      onMove = { a, b -> com.pcremote.app.ui.app.prefs.setMoreOrder(tiles + moved(cards, a, b)) },
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+      handle = 56.dp,
+    ) { _, key, _ ->
+      androidx.compose.runtime.key(key) {
+        when (key) {
+          "media" -> MediaCard()
+          "speaker" -> SpeakerCard()
+          "clipboard" -> ClipboardCard(onOpenHistory = { clipboardHistory = it })
         }
       }
     }
+    Note("Hold a tile or card and drag it to rearrange.")
   }
   pcPhotoPreview?.let { img ->
     androidx.compose.material3.AlertDialog(
@@ -282,37 +289,55 @@ fun MoreScreen(onGamepad: () -> Unit) {
   }
 }
 
-@Composable
-private fun OpenCard(icon: ImageVector, title: String, subtitle: String = "", onClick: () -> Unit) {
-  NeuCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-    Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-      Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-      Spacer(Modifier.size(16.dp))
-      Column(Modifier.weight(1f)) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        if (subtitle.isNotEmpty()) {
-          Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-      }
-      Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
-    }
-  }
+/** The cards that open up in place; everything else is a tile. */
+private val WIDE = setOf("media", "speaker", "clipboard")
+
+/** Names short enough for a tile (the long ones are in Prefs.MORE_ITEM_LABELS). */
+private val TILE_NAMES = mapOf(
+  "screenshot" to "Screenshot", "pc_camera" to "PC camera", "gamepad" to "Gamepad", "slides" to "Slides",
+  "phone_storage" to "Phone files", "macros" to "Macros", "tasks" to "Tasks", "windows" to "Windows",
+  "mixer" to "Mixer", "terminal" to "Terminal", "webcam" to "Webcam", "notifications" to "Notify PC", "voice" to "Mic & voice",
+)
+
+/** A tool's icon, on the More page and in the search. */
+internal fun moreIcon(key: String): ImageVector = when (key) {
+  "screenshot" -> Icons.Filled.Screenshot
+  "pc_camera" -> Icons.Filled.PhotoCamera
+  "gamepad" -> Icons.Filled.SportsEsports
+  "slides" -> Icons.Filled.Slideshow
+  "media" -> Icons.Outlined.MusicNote
+  "phone_storage" -> Icons.Filled.Folder
+  "speaker" -> Icons.Filled.Speaker
+  "clipboard" -> Icons.Filled.ContentPaste
+  "macros" -> Icons.AutoMirrored.Filled.PlaylistPlay
+  "tasks" -> ExtraScreens.TasksIcon
+  "windows" -> ExtraScreens.WindowsIcon
+  "mixer" -> ExtraScreens.MixerIcon
+  "terminal" -> ExtraScreens.TerminalIcon
+  "webcam" -> ExtraScreens.ProjectorIcon
+  "notifications" -> ExtraScreens.NotificationsIcon
+  else -> ExtraScreens.VoiceIcon
 }
 
 @Composable
-private fun FeatureCard(icon: ImageVector, title: String, subtitle: String, trailing: (@Composable () -> Unit)? = null, body: @Composable () -> Unit) {
-  NeuCard(modifier = Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-        Spacer(Modifier.size(16.dp))
-        Column(Modifier.weight(1f)) {
-          Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        }
-        trailing?.invoke()
-      }
-      body()
-    }
+private fun Tile(icon: ImageVector, name: String, dragging: Boolean, onClick: () -> Unit) {
+  Column(
+    Modifier
+      .fillMaxSize()
+      .neuRaised(Ui.KeyRadius, elevation = if (dragging) 8.dp else 4.dp, color = if (dragging) Jn.Raised else Jn.Card)
+      .clip(RoundedCornerShape(Ui.KeyRadius))
+      .clickable(onClick = onClick)
+      .padding(horizontal = 4.dp),
+    horizontalAlignment = Alignment.CenterHorizontally,
+    verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+  ) {
+    Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+    androidx.compose.foundation.text.BasicText(
+      name,
+      style = androidx.compose.ui.text.TextStyle(color = Jn.White, fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+      maxLines = 1,
+      autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp, stepSize = 0.5.sp),
+    )
   }
 }
 
@@ -502,28 +527,6 @@ private fun SpeakerCard() {
 private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  var pcCameraBusy by remember { mutableStateOf(false) }
-  var pcPhotoPreview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
-  fun takePcPhoto() {
-    if (pcCameraBusy) return
-    ClickSound.play(ClickTone.ACTION)
-    pcCameraBusy = true
-    scope.launch {
-      val res = Transfers.pcPhoto(context)
-      pcCameraBusy = false
-      val bytes = res.png
-      if (bytes != null) {
-        val bmp = withContext(Dispatchers.IO) {
-          // About 2.1 MP (8 MB) at most: plenty for a preview, a 4K picture would be 33 MB.
-          com.pcremote.app.ui.screens.files.ViewerIo.decodeImage(bytes, 2_100_000L)?.asImageBitmap()
-        }
-        if (bmp != null) pcPhotoPreview = bmp
-        else Toast.makeText(context, res.message, Toast.LENGTH_SHORT).show()
-      } else {
-        Toast.makeText(context, res.message, Toast.LENGTH_LONG).show()
-      }
-    }
-  }
   var busy by remember { mutableStateOf(false) }
   var expanded by remember { mutableStateOf(false) }
   var result by remember { mutableStateOf<String?>(null) }
@@ -633,11 +636,7 @@ private fun ClipboardHistoryScreen(
   androidx.compose.runtime.DisposableEffect(Unit) {
     MoreNav.subTitle = "Clipboard"
     MoreNav.subBack = onBack
-    MoreNav.subAction = {
-      IconButton(onClick = onRefresh) {
-        Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Jn.Red)
-      }
-    }
+    MoreNav.subAction = null // Refresh sits in the search bar
     onDispose {
       MoreNav.subTitle = null
       MoreNav.subBack = null
@@ -645,33 +644,25 @@ private fun ClipboardHistoryScreen(
     }
   }
 
-  Column(Modifier.fillMaxSize().background(Jn.Black)) {
-    if (items.isNotEmpty()) {
-      OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        singleLine = true,
-        placeholder = { Text("Search clipboard…") },
-        leadingIcon = { Icon(Icons.Filled.Search, null, tint = Jn.Muted) },
-        trailingIcon = {
-          if (query.isNotEmpty()) {
-            IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear", tint = Jn.Muted) }
-          }
-        },
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding, vertical = 6.dp),
-      )
-    }
+  WithSearchBar(
+    Modifier.fillMaxSize().background(Jn.Black).imePadding(),
+    bar = {
+      SearchBar(query, { query = it }, "Search clipboard", Modifier.padding(horizontal = Ui.ScreenPadding, vertical = 6.dp)) {
+        IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh", tint = Jn.Red) }
+      }
+    },
+  ) { place ->
     if (items.isEmpty()) {
-      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+      Box(place, contentAlignment = Alignment.Center) {
         Note("PC clipboard history is empty.")
       }
     } else if (filtered.isEmpty()) {
-      Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+      Box(place, contentAlignment = Alignment.Center) {
         Note("No matching clipboard entries.")
       }
     } else {
       LazyColumn(
-        modifier = Modifier.weight(1f).fillMaxWidth(),
+        modifier = place,
         contentPadding = PaddingValues(Ui.ScreenPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {

@@ -132,6 +132,13 @@ pub const STREAM_TERM: u8 = 29;
 pub const STREAM_APPS: u8 = 30;
 /// Small JPEG of the screen for the phone's Display tab.
 pub const STREAM_PREVIEW: u8 = 31;
+/// v1.8: downloads and uploads that go on where they stopped, and the "send to phone" queue. See transfer.rs.
+pub const STREAM_GET_FROM: u8 = 32;
+pub const STREAM_PUT: u8 = 33;
+pub const STREAM_OUTBOX: u8 = 34;
+/// v1.8: this PC's microphone to the phone, the phone's voice to this PC's speakers. See voice.rs.
+pub const STREAM_MIC: u8 = 35;
+pub const STREAM_SPEAK: u8 = 36;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

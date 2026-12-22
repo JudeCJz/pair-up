@@ -99,6 +99,13 @@ object Proto {
   const val STREAM_APPS = 30
   /** Small JPEG of the PC's screen. */
   const val STREAM_PREVIEW = 31
+  /** v1.8: transfers that go on where they stopped, and the PC's queue for the phone ([FileStreams]). */
+  const val STREAM_GET_FROM = 32
+  const val STREAM_PUT = 33
+  const val STREAM_OUTBOX = 34
+  /** v1.8: the PC's microphone, and the phone's voice on its speakers ([com.pcremote.app.VoiceService]). */
+  const val STREAM_MIC = 35
+  const val STREAM_SPEAK = 36
   const val STREAM_PROJECT = 12
   /** v1.4.2: draw over the PC screen (see PROTOCOL.md, stream kind 13). */
   const val STREAM_DRAW = 13
@@ -280,6 +287,7 @@ class Connection(private val context: Context) {
   @Volatile private var lastPong = 0L
   @Volatile private var lastUdpPong = 0L
   @Volatile private var startedAt = 0L
+  private var relaySince = 0L
   @Volatile var viaInternet = false
     private set
   // v1.4 A: seqs come from the process-wide [Seq] (shared with OneShot), still clock-seeded so
@@ -314,6 +322,7 @@ class Connection(private val context: Context) {
         lastPong = 0
         lastUdpPong = 0
         startedAt = SystemClock.elapsedRealtime()
+        relaySince = 0L
         avgRtt = 0f
         jitter = 0f
         _strength.value = 0f
@@ -403,8 +412,14 @@ class Connection(private val context: Context) {
     val silentFor = if (lastPong == 0L) now - startedAt else now - lastPong
     val udpSilent = if (lastUdpPong == 0L) now - startedAt else now - lastUdpPong
     if (!Discovery.onLocalNetwork(context) || udpSilent > 1000) {
+      // We have been asking through the relay for a while and nothing at all came back: that
+      // connection is dead (the phone changed networks), a new one works.
+      if (relaySince == 0L) relaySince = now
+      if (now - relaySince > 8_000) RelayClient.dropIfSilent(8_000)
       ensureRelay()
       if (RelayClient.isConnected) RelayClient.sendUdp(pingPkt)
+    } else {
+      relaySince = 0L
     }
     if (lastPong != 0L) rate(null, silentFor)
     val relayStarting = _state.value is LinkState.Connecting && lastPong == 0L && RelayClient.isConnecting && silentFor < 10_000
@@ -666,12 +681,18 @@ class Connection(private val context: Context) {
 
 internal fun keepRelayAlive(): Boolean =
   com.pcremote.app.SpeakerService.isOn ||
+    com.pcremote.app.VoiceService.isOn ||
+    com.pcremote.app.data.Transfers.isBusy ||
     // Webcam / casting run on in the background.
     com.pcremote.app.projector.Projector.running ||
     com.pcremote.app.data.Transfers.state.value.let {
       it is com.pcremote.app.data.TransferState.Sending || it is com.pcremote.app.data.TransferState.Receiving
-    } ||
-    com.pcremote.app.data.Transfers.folder.value?.active == true
+    }
+
+/** Background work ended: with the app closed nobody else needs the relay connection. */
+internal fun releaseRelayIfUnused() {
+  if (com.pcremote.app.App.instance.conn.state.value is LinkState.Idle && !keepRelayAlive()) RelayClient.disconnect()
+}
 
 /**
  * Sends one sealed packet without a running [Connection] and waits for its answer:

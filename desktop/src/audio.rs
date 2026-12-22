@@ -2,7 +2,8 @@
 //! 16-bit stereo PCM. About 1.5 Mbit/s at 48 kHz, which is nothing on Wi-Fi, and needs no codec.
 //!
 //! Stream: one sealed frame per message: [type u8][payload]
-//!   1 FORMAT  rate u32, channels u8 (always 2)   (sent again if the output device changes)
+//!   1 FORMAT  rate u32, channels u8 (always 2), answers u8 (1 = the phone answers every PCM
+//!             frame with [2], v1.8)   (sent again if the output device changes)
 //!   2 PCM     interleaved s16le
 
 use crate::stream::Secure;
@@ -14,8 +15,10 @@ pub fn serve(mut s: Secure) -> std::io::Result<()> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
+    // Phones before 1.8 never answer; they are recognized by that.
+    let answers = crate::stream::Unanswered::listen(&s)?;
     loop {
-        match capture(&mut s) {
+        match capture(&mut s, &answers) {
             // Device changed (headphones plugged in, default output switched): start again.
             Err(Fail::Device) => std::thread::sleep(Duration::from_millis(300)),
             Err(Fail::Socket(e)) => return Err(e),
@@ -42,7 +45,7 @@ fn send(s: &mut Secure, ty: u8, payload: &[u8]) -> Result<(), Fail> {
     s.send(&buf).map_err(Fail::Socket)
 }
 
-fn capture(s: &mut Secure) -> Result<(), Fail> {
+fn capture(s: &mut Secure, answers: &crate::stream::Unanswered) -> Result<(), Fail> {
     unsafe {
         let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let dev = en.GetDefaultAudioEndpoint(eRender, eConsole)?;
@@ -65,7 +68,7 @@ fn capture(s: &mut Secure) -> Result<(), Fail> {
         client.Start()?;
 
         let mut header = rate.to_le_bytes().to_vec();
-        header.push(2);
+        header.extend_from_slice(&[2, 1]);
         send(s, 1, &header)?;
 
         let bytes_per_sample = (bits / 8) as usize;
@@ -106,7 +109,8 @@ fn capture(s: &mut Secure) -> Result<(), Fail> {
             }
             // Behind by a quarter second (slow internet link): skip sound instead of playing it
             // later and later.
-            if !out.is_empty() && s.backlog() < 48 * 1024 {
+            if !out.is_empty() && s.backlog() < 48 * 1024 && !answers.late() {
+                answers.sent();
                 send(s, 2, &out)?;
             }
         }

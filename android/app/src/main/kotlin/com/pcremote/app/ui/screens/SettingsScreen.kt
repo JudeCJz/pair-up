@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.rounded.DragHandle
@@ -49,7 +50,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,16 +90,18 @@ import com.pcremote.app.ui.neuPressed
 import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.settings
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
+fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit, section: String? = null) {
   BackTo(onBack)
   val s = settings()
   fun set(f: (Settings) -> Settings) = app.prefs.update(f)
   var confirmForget by remember { mutableStateOf(false) }
   var showHelp by rememberSaveable { mutableStateOf(false) }
 
+  CompositionLocalProvider(LocalSection provides section) {
   Scaffold(
     containerColor = Jn.Black,
     topBar = {
@@ -101,6 +109,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         colors = TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
         title = { Text("Settings", fontWeight = FontWeight.SemiBold, color = Jn.White) },
         navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) } },
+        actions = { IconButton(onClick = { AppNav.searching = true }) { Icon(Icons.Filled.Search, "Search everything", tint = Jn.White) } },
       )
     },
   ) { padding ->
@@ -112,7 +121,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         .padding(horizontal = Ui.ScreenPadding, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-      Category("Touchpad & Controls") {
+      Category(S_TOUCH) {
         CompactSlider("Pointer speed", s.pointerSpeed, 0.4f..3f) { v -> set { it.copy(pointerSpeed = v) } }
         RowDivider()
         CompactSlider("Scroll speed", s.scrollSpeed, 0.3f..3f) { v -> set { it.copy(scrollSpeed = v) } }
@@ -128,7 +137,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         CompactSwitch("Game rumble vibrates the phone (Gamepad)", s.gameRumble) { v -> set { it.copy(gameRumble = v) } }
       }
 
-      Category("App & Theme") {
+      Category(S_APP) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text("Color theme", style = MaterialTheme.typography.bodyMedium, color = Jn.White)
           FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -157,64 +166,16 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         CompactSwitch("Keep screen on while connected", s.keepScreenOn) { v -> set { it.copy(keepScreenOn = v) } }
       }
 
-      Category("Security & Unlock") {
+      Category(S_SECURITY) {
         // v1.4 A settings
         V14aSettings()
         // /v1.4 A settings
       }
 
-      val moreOrder by app.prefs.moreOrder.collectAsState()
-      var editMoreOrder by remember { mutableStateOf(false) }
-      Category("More page") {
-        Row(
-          Modifier
-            .fillMaxWidth()
-            .clickable { editMoreOrder = !editMoreOrder }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-          verticalAlignment = Alignment.CenterVertically,
-        ) {
-          Text("Arrange More tools", style = MaterialTheme.typography.bodyMedium, color = Jn.White, modifier = Modifier.weight(1f))
-          Icon(if (editMoreOrder) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Jn.Muted)
-        }
-        if (editMoreOrder) {
-          RowDivider()
-          ReorderableColumn(
-            items = moreOrder,
-            onMove = { from, to ->
-              val next = moreOrder.toMutableList()
-              next.add(to, next.removeAt(from))
-              app.prefs.setMoreOrder(next)
-            },
-          ) { idx, key, isDragging ->
-            Column(Modifier.fillMaxWidth().background(if (isDragging) Jn.Card else Color.Transparent)) {
-              Row(
-                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-              ) {
-                Text(
-                  com.pcremote.app.data.Prefs.MORE_ITEM_LABELS[key] ?: key,
-                  style = MaterialTheme.typography.bodyMedium,
-                  color = Jn.White,
-                  modifier = Modifier.weight(1f),
-                )
-                Icon(Icons.Rounded.DragHandle, "Drag to reorder", tint = if (isDragging) Jn.White else Jn.Muted)
-              }
-              if (idx < moreOrder.lastIndex) RowDivider()
-            }
-          }
-          RowDivider()
-          Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = { app.prefs.setMoreOrder(com.pcremote.app.data.Prefs.MORE_ITEMS_DEFAULT) }) {
-              Text("Reset order", color = Jn.Red)
-            }
-          }
-        }
-      }
-
       val powerOrder by app.prefs.powerOrder.collectAsState()
       val powerHidden by app.prefs.powerHidden.collectAsState()
       var editPowerBar by remember { mutableStateOf(false) }
-      Category("Power bar") {
+      Category(S_POWER) {
         Row(
           Modifier
             .fillMaxWidth()
@@ -275,7 +236,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         }
       }
 
-      Category("Paired PC") {
+      Category(S_PC) {
         Row(
           Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
           verticalAlignment = Alignment.CenterVertically,
@@ -312,7 +273,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         }
       }
 
-      Category("Internet relay") {
+      Category(S_RELAY) {
         Column(
           Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
           verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -363,7 +324,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
         }
       }
 
-      Category("Help & About") {
+      Category(S_HELP) {
         Row(
           Modifier
             .fillMaxWidth()
@@ -411,6 +372,7 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
       Spacer(Modifier.height(12.dp))
     }
   }
+  }
 
   if (showHelp) {
     HelpDialog(onDismiss = { showHelp = false })
@@ -437,13 +399,28 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit) {
   }
 }
 
+// Section titles; the search leads to them.
+internal const val S_TOUCH = "Touchpad & Controls"
+internal const val S_APP = "App & Theme"
+internal const val S_SECURITY = "Security & Unlock"
+internal const val S_POWER = "Power bar"
+internal const val S_PC = "Paired PC"
+internal const val S_RELAY = "Internet relay"
+internal const val S_HELP = "Help & About"
+
+/** The section to scroll to, or null. */
+private val LocalSection = compositionLocalOf<String?> { null }
+
 @Composable
 private fun Category(title: String, content: @Composable ColumnScope.() -> Unit) {
-  Column {
+  val wanted = LocalSection.current == title
+  val here = remember { BringIntoViewRequester() }
+  if (wanted) LaunchedEffect(Unit) { delay(250); here.bringIntoView() }
+  Column(Modifier.bringIntoViewRequester(here)) {
     Text(
       title.uppercase(),
       style = MaterialTheme.typography.labelSmall,
-      color = Jn.Muted,
+      color = if (wanted) Jn.Red else Jn.Muted,
       letterSpacing = 1.5.sp,
       modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
     )
@@ -513,8 +490,12 @@ private val helpTopics = listOf(
     "Floating dot: drag to any edge, tap to open vertical or horizontal controls",
   ),
   "Files & More" to listOf(
+    "Magnifier at the top: search everything, from tools and settings to the PC's apps",
     "Files tab: browse PC folders, switch List / 2-column Grid, long-press to Download or Open in Explorer",
-    "Gamepad: Xbox controller (drag controls or corner handles in Edit mode)",
+    "More tab: hold a tile or card and drag it to rearrange",
+    "Transfers go on when you close the app; cancel them on their card or in the notification",
+    "Gamepad: Xbox controller, up to 4 phones at once",
+    "Mic & voice: hear the room at the PC, or talk through its speakers",
     "Terminal: PowerShell or Command Prompt on the PC; save commands as buttons",
     "Slides & laser: hold the pad and move the phone in the air to point",
     "Webcam: the phone becomes a camera for Zoom, Teams, OBS and browsers on the PC",

@@ -50,13 +50,19 @@ class App : Application() {
   }
 
   private fun forgetRemovedData() = runCatching {
-    val done = "removedDataCleared141"
     val sp = getSharedPreferences("pcremote", MODE_PRIVATE)
-    if (sp.getBoolean(done, false)) return@runCatching
-    for (name in listOf("stats_widget", "now_widget")) getSharedPreferences(name, MODE_PRIVATE).edit().clear().apply()
-    // "My layouts" was removed too: its saved pads are no longer used.
-    java.io.File(filesDir, "layouts.json").delete()
-    sp.edit().putBoolean(done, true).apply()
+    val done = "removedDataCleared141"
+    if (!sp.getBoolean(done, false)) {
+      for (name in listOf("stats_widget", "now_widget")) getSharedPreferences(name, MODE_PRIVATE).edit().clear().apply()
+      // "My layouts" was removed too: its saved pads are no longer used.
+      java.io.File(filesDir, "layouts.json").delete()
+      sp.edit().putBoolean(done, true).apply()
+    }
+    val doneLayouts = "gamepadLayoutsCleared180"
+    if (!sp.getBoolean(doneLayouts, false)) {
+      for (name in listOf("gamepad_profiles", "gamepad_layout")) getSharedPreferences(name, MODE_PRIVATE).edit().clear().apply()
+      sp.edit().putBoolean(doneLayouts, true).apply()
+    }
   }
 
   companion object {

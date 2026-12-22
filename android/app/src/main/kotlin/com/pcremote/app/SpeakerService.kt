@@ -98,7 +98,7 @@ class SpeakerService : Service() {
   }
 
   private fun play() {
-    val s = Streams.open(this, Proto.STREAM_AUDIO)
+    val s = Streams.openAnywhere(this, Proto.STREAM_AUDIO)
     socket = s
     s.use {
       var track: AudioTrack? = null
@@ -106,6 +106,7 @@ class SpeakerService : Service() {
       var lastPct = -1
       var rate = 48000
       var written = 0L
+      var answer = false // the PC (1.8 and newer) wants to know what arrived, to never fall behind
       // v1.4.1: software gain + limiter on the PCM itself, re-read every frame so the slider acts live.
       var boost: Booster? = null
       try {
@@ -115,6 +116,7 @@ class SpeakerService : Service() {
           when (f[0].toInt()) {
             1 -> { // FORMAT: rate u32, channels u8
               if (f.size < 5) continue
+              answer = f.size >= 7 && f[6].toInt() == 1
               rate = (f[1].toInt() and 0xFF) or ((f[2].toInt() and 0xFF) shl 8) or
                 ((f[3].toInt() and 0xFF) shl 16) or ((f[4].toInt() and 0xFF) shl 24)
               runCatching { enhancer?.release() }
@@ -129,6 +131,7 @@ class SpeakerService : Service() {
               _state.value = SpeakerState.Playing(rate)
             }
             2 -> track?.let { t ->
+              if (answer) s.send(ARRIVED)
               // Keep delay low: if more than ~200 ms is queued (Wi-Fi hiccup), skip this chunk.
               val queuedFrames = written - (t.playbackHeadPosition.toLong() and 0xFFFFFFFFL)
               if (queuedFrames < rate / 5) {
@@ -256,11 +259,13 @@ class SpeakerService : Service() {
     runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
     if (_state.value !is SpeakerState.Error) _state.value = SpeakerState.Off
     owner = null // v1.4 A
+    com.pcremote.app.net.releaseRelayIfUnused()
     super.onDestroy()
   }
 
   companion object {
     private const val CHANNEL = "speaker"
+    private val ARRIVED = byteArrayOf(2)
     private const val ACTION_STOP = "stop"
     private val _state = MutableStateFlow<SpeakerState>(SpeakerState.Off)
     val state: StateFlow<SpeakerState> = _state.asStateFlow()

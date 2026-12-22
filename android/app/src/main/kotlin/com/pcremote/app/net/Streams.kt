@@ -135,6 +135,17 @@ object Streams {
     }
   }
 
+  /** [open] for work that goes on with the app closed: brings the relay connection up when it is needed. */
+  fun openAnywhere(context: Context, kind: Int): SecureSocket = try {
+    open(context, kind)
+  } catch (e: NotPaired) {
+    throw e
+  } catch (e: IOException) {
+    val pc = App.instance.prefs.pc.value ?: throw NotPaired()
+    if (pc.relayId.isEmpty() || pc.relayUrl.isEmpty() || !RelayClient.await(pc.relayUrl, pc.relayId, 8_000)) throw e
+    open(context, kind)
+  }
+
   fun OutputStream.u16le(v: Int) = write(byteArrayOf(v.toByte(), (v shr 8).toByte()))
 
   fun le(b: ByteArray, off: Int = 0): ByteBuffer = ByteBuffer.wrap(b, off, b.size - off).order(ByteOrder.LITTLE_ENDIAN)
@@ -233,7 +244,7 @@ object Streams {
   }
 
   /**
-   * Downloads one PC file (kind 8), handing each chunk to [write]; [progress] gets 0..1.
+   * Downloads one PC file (kind 32, or 8 from an older PC), handing each chunk to [write]; [progress] gets 0..1.
    * [onSize] sees the size first and may throw to refuse it (too big). [write] may throw to stop
    * early; the stream is closed either way. [readTimeoutMs] 0 = no timeout (old behaviour).
    */
@@ -245,6 +256,27 @@ object Streams {
     readTimeoutMs: Int = 0,
     progress: (Float) -> Unit,
   ) {
+    val answered = open(context, Proto.STREAM_GET_FROM).use { s ->
+      s.setReadTimeout(if (readTimeoutMs > 0) readTimeoutMs else 30_000)
+      val p = path.toByteArray(Charsets.UTF_8)
+      s.send(ByteArray(24) + p)
+      val head = try { s.recv() } catch (_: java.io.EOFException) { return@use false } // PC before 1.8
+      if (head.size == 1 && head[0] == 0xFF.toByte()) throw BrowsingOff()
+      if (head.size < 25 || head[0].toInt() != 0) throw CantOpen()
+      val size = le(head, 1).long
+      onSize(size)
+      var got = 0L
+      while (got < size) {
+        val chunk = s.recv()
+        if (chunk.isEmpty()) throw IOException("connection lost")
+        write(chunk)
+        s.send(byteArrayOf(2))
+        got += chunk.size
+        progress(got.toFloat() / size)
+      }
+      true
+    }
+    if (answered) return
     open(context, Proto.STREAM_GET).use { s ->
       if (readTimeoutMs > 0) s.setReadTimeout(readTimeoutMs)
       s.send(path.toByteArray(Charsets.UTF_8))

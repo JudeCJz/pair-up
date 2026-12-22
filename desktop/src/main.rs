@@ -28,9 +28,11 @@ mod stream;
 mod tasks;
 mod term;
 mod touch;
+mod transfer;
 mod tray;
 mod unlock;
 mod update;
+mod voice;
 mod webcam;
 mod winlist;
 

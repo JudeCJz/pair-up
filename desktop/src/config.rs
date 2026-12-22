@@ -21,6 +21,8 @@ pub struct Config {
     pub files_allowed: bool,
     /// Phones may take a photo with this PC's camera (v1.4).
     pub camera_allowed: bool,
+    /// Phones may listen through the microphone and talk through the speakers (v1.8).
+    pub mic_allowed: bool,
     /// Allow control over the internet via the WebSocket relay.
     pub relay_enabled: bool,
     /// Unique 16-char room ID for this PC on the relay.
@@ -90,6 +92,7 @@ impl Config {
             power_allowed: true,
             files_allowed: true,
             camera_allowed: true,
+            mic_allowed: true,
             relay_enabled: false,
             relay_id: String::new(),
             relay_url: String::new(),
@@ -110,6 +113,7 @@ impl Config {
                 "power" => cfg.power_allowed = v.trim() == "1",
                 "files" => cfg.files_allowed = v.trim() == "1",
                 "camera" => cfg.camera_allowed = v.trim() == "1",
+                "mic" => cfg.mic_allowed = v.trim() == "1",
                 "notify" => cfg.notify_allowed = v.trim() == "1",
                 "autoupdate" => cfg.auto_update = v.trim() == "1",
                 "relay" => cfg.relay_enabled = v.trim() == "1",
@@ -155,7 +159,7 @@ impl Config {
     /// in it can pair: `pin` stays empty. Power actions only if every one of those users
     /// allows them; files and camera are always off.
     pub fn load_signin(profiles_dir: &std::path::Path) -> Config {
-        let mut cfg = Config { files_allowed: false, camera_allowed: false, ..Config::empty() };
+        let mut cfg = Config { files_allowed: false, camera_allowed: false, mic_allowed: false, ..Config::empty() };
         let mut found = false;
         if let Ok(rd) = std::fs::read_dir(profiles_dir) {
             for e in rd.flatten() {
@@ -179,11 +183,12 @@ impl Config {
 
     pub fn save(&self) {
         let mut out = format!(
-            "pin={}\npower={}\nfiles={}\ncamera={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\n",
+            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\n",
             self.pin,
             self.power_allowed as u8,
             self.files_allowed as u8,
             self.camera_allowed as u8,
+            self.mic_allowed as u8,
             self.relay_enabled as u8,
             self.relay_id,
             self.relay_url,
@@ -239,7 +244,7 @@ mod tests {
         assert!(c.pin.is_empty(), "the sign-in receiver must have no pairing PIN");
         assert_eq!(c.devices.len(), 2);
         assert!(!c.power_allowed, "bob turned power controls off");
-        assert!(!c.files_allowed && !c.camera_allowed);
+        assert!(!c.files_allowed && !c.camera_allowed && !c.mic_allowed);
         let none = Config::load_signin(&root.join("missing"));
         assert!(none.devices.is_empty() && !none.power_allowed);
         let _ = std::fs::remove_dir_all(&root);

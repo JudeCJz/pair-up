@@ -32,6 +32,19 @@ testing themselves, the agent builds and publishes.
   on 1.4.1. The Android side compiles and lints clean but has never been run on a phone by an agent.
   The user tests on the phone.
 
+## Changes in 1.8.0 (2026-12-22)
+
+- **Transfers** (`transfer.rs`, `net/FileStreams.kt`, `data/Transfers.kt`, `TransferService.kt`): queue in the background, go
+  on where they stopped after a lost connection, speed / size / time left on the card and in the notification, Cancel. Kinds 32-34;
+  older PCs fall back to 3, 4, 8. Flow control keeps input quick during downloads (B11: the relay buffered whole files).
+- **Mic & voice** (`voice.rs`, `VoiceService.kt`, `VoiceScreen.kt`): hear the PC's microphone, talk through its speakers.
+  Kinds 35, 36. Tray: notification, icon text, Settings > "Allow microphone and speaking" (`mic=` in config.txt).
+- **Search everything** (`SearchScreen.kt`, `AppNav`, `data/Fuzzy.kt`): magnifier in the top bar. New tools need words in
+  `features()`, new settings a line in `settingsHits()`.
+- **More page**: square tiles, hold and drag (`ui/Reorder.kt`). Search bars at the bottom in portrait (`ui/SearchBar.kt`).
+- **File pages** share `files/FileCells.kt` and one list / grid setting. Click sound on press, without its 61 ms of silence.
+- **Removed:** gamepad layout editor and profiles. Dot is grey without a connection. Screen view keyboard is full width.
+
 ## Changes in 1.7.0 (2026-12-22)
 
 - **Screen view adapts to the link** (`desktop/src/pace.rs`): size (270p to full), frame rate and bitrate follow what gets

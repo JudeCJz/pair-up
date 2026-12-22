@@ -125,7 +125,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.pcremote.app.data.GamepadProfiles
 import com.pcremote.app.net.DrawClient
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.imePadding
@@ -550,7 +549,6 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   val gamepadOpacity by app.prefs.gamepadOverlayOpacity.collectAsState()
   val pad = remember { Pad() }
   val s = settings()
-  val profiles by GamepadProfiles.state.collectAsState()
   val lifecycle = LocalLifecycleOwner.current.lifecycle
 
   pad.tiltOn = s.tiltSteering
@@ -1045,7 +1043,6 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
     }
     if (gamepadOn) {
       val density = LocalDensity.current
-      val profile = profiles.current
       BoxWithConstraints(
         Modifier.fillMaxSize()
           .windowInsetsPadding(WindowInsets.displayCutout)
@@ -1057,7 +1054,7 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
         val minPx = with(density) { MinPiece.toPx() }
         val aspect = w / h
         Piece.entries.forEach { p ->
-          val sp = clampSpot(p, profile.spots[p.id] ?: defaultSpot(p, aspect), w, h, minPx)
+          val sp = clampSpot(p, defaultSpot(p, aspect), w, h, minPx)
           val ph = sp.size * h
           val pw = ph * p.aspect
           val hDp = with(density) { ph.toDp() }
@@ -1249,9 +1246,21 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
       haptic = { haptic() },
     )
   }
-  if (keysOn) ScreenKeyboard(
-    Modifier.fillMaxWidth().fillMaxHeight(0.5f).windowInsetsPadding(WindowInsets.displayCutout),
-  )
+  // The keyboard takes the whole width. The camera hole sits in the middle of one side, so the keys
+  // start below it instead of leaving a gap along that side.
+  if (keysOn) BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val full = constraints.maxHeight
+    val holes = if (Build.VERSION.SDK_INT >= 28) view.rootWindowInsets?.displayCutout?.boundingRects.orEmpty() else emptyList()
+    // A hole in a lower corner is the exception: there is no going below it.
+    val (low, high) = holes.partition { it.centerY() > full * 3 / 5 }
+    val under = high.maxOfOrNull { it.bottom } ?: 0
+    val height = (full / 2).coerceAtMost(full - under).coerceAtLeast(full * 2 / 5)
+    val left = low.filter { it.centerX() < constraints.maxWidth / 2 }.maxOfOrNull { it.right } ?: 0
+    val right = low.filter { it.centerX() >= constraints.maxWidth / 2 }.maxOfOrNull { constraints.maxWidth - it.left } ?: 0
+    with(LocalDensity.current) {
+      ScreenKeyboard(Modifier.fillMaxWidth().height(height.toDp()).padding(start = left.toDp(), end = right.toDp()))
+    }
+  }
   }
 }
 

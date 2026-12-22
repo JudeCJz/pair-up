@@ -382,7 +382,11 @@ fn run_loop(
                     }
                     if let Some(since) = stuck {
                         match ws.flush() {
-                            Ok(()) => stuck = None,
+                            // Look at the queue again at once: its wake-up may have come while stuck.
+                            Ok(()) => {
+                                stuck = None;
+                                did_work = true;
+                            }
                             Err(tungstenite::Error::Io(ref e)) if e.kind() == io::ErrorKind::WouldBlock => {
                                 did_work = false;
                                 if since.elapsed() >= Duration::from_secs(15) {

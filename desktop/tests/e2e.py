@@ -406,13 +406,123 @@ def download(t):
         t0, got = time.perf_counter(), bytearray()
         while len(got) < SIZE:
             got += s.recv(30)
-            if len(pings) < 8 and len(got) > SIZE * (len(pings) + 1) // 10:
+            # Kind 8 has no flow control (phones before 1.8): over the internet the relay takes the
+            # whole file at once and the answers wait behind it. "download, resumed" checks the new way.
+            if t.name == "LAN" and len(pings) < 8 and len(got) > SIZE * (len(pings) + 1) // 10:
                 peak = max(peak, memory())
                 pings.append(t.ask(0x05, b"\1\0\0\0", 0x06, 20)[1])
         dt = time.perf_counter() - t0
     assert got == data, "damaged"
     assert peak - before < 40, f"memory grew {before} -> {peak} MB"
-    return f"{SIZE / dt / 1e6:.1f} MB/s, input answers in {statistics.median(pings):.0f} ms meanwhile, memory {before} -> {peak} MB"
+    note = f", input answers in {statistics.median(pings):.0f} ms meanwhile, memory {before} -> {peak} MB" if pings else ""
+    return f"{SIZE / dt / 1e6:.1f} MB/s{note}"
+
+
+def get_from(t):
+    """A download that breaks off in the middle and goes on where it stopped."""
+    data = open(BIG, "rb").read()
+    got, meta, pings, rates = bytearray(), (0, 0), [], []
+    for part in (SIZE // 2, SIZE):
+        with t.stream(32) as s:
+            s.send(struct.pack("<QQQ", len(got), *meta) + BIG.encode())
+            h = s.recv(20)
+            assert h[0] == 0
+            size, modified, start = struct.unpack("<QQQ", h[1:])
+            assert size == SIZE and start == len(got), (size, start, len(got))
+            meta = (size, modified)
+            t0, n0 = time.perf_counter(), len(got)
+            while len(got) < part:
+                got += s.recv(30)
+                s.send(b"\2")
+                if len(pings) < 12 and len(got) > SIZE * (len(pings) + 1) // 13:
+                    pings.append(t.ask(0x05, b"\1\0\0\0", 0x06, 20)[1])
+            rates.append((len(got) - n0) / (time.perf_counter() - t0) / 1e6)
+    assert got == data, "damaged"
+    assert max(pings) < 10000, f"input waited {max(pings):.0f} ms"
+    with t.stream(32) as s:  # another version of the file: from the start
+        s.send(struct.pack("<QQQ", 1000, SIZE, 12345) + BIG.encode())
+        assert struct.unpack("<QQQ", s.recv(20)[1:])[2] == 0
+    return f"resumed, {' + '.join(f'{r:.1f}' for r in rates)} MB/s, input answers in {statistics.median(pings):.0f} ms, worst {max(pings):.0f}"
+
+
+def put(t):
+    """An upload that breaks off, goes on, and is asked for again after it was saved; one cancelled."""
+    d, name, uid = os.urandom(3 << 20), f"e2e put {t.name}.bin", secrets.randbits(63)
+    folder = os.path.join(TMP, f"put{t.name}")
+    os.makedirs(folder)
+    text = lambda x: struct.pack("<H", len(x.encode())) + x.encode()
+    ask = lambda i: struct.pack("<QQ", i, len(d)) + text(name) + text(folder)
+    with t.stream(33) as s:
+        s.send(ask(uid))
+        assert s.recv(20) == b"\0" + bytes(8)
+        for i in range(8):
+            s.send(d[i << 17:(i + 1) << 17])
+        for _ in range(5):
+            assert s.recv(30) == b"\2"
+    with t.stream(33) as s:
+        s.send(ask(uid))
+        have = struct.unpack("<Q", s.recv(20)[1:])[0]
+        assert 5 << 17 <= have <= 8 << 17, have
+        n = 0
+        for i in range(have, len(d), 1 << 17):
+            s.send(d[i:i + (1 << 17)])
+            n += 1
+        for _ in range(n):
+            assert s.recv(60) == b"\2"
+        assert s.recv(20) == b"\3"
+    assert open(os.path.join(folder, name), "rb").read() == d, "damaged"
+    with t.stream(33) as s:
+        s.send(ask(uid))
+        assert s.recv(20) == b"\0" + struct.pack("<Q", len(d)) and s.recv(20) == b"\3"
+    with t.stream(33) as s:
+        s.send(ask(uid + 1))
+        s.recv(20)
+        s.send(d[:1000])
+        assert s.recv(20) == b"\2"
+        s.send(b"")
+        assert s.ended()
+    assert os.listdir(folder) == [name], os.listdir(folder)
+    return f"went on after {have >> 10} KB, identical, saved once, cancelled one gone"
+
+
+def microphone(t):
+    """The PC opens its microphone but sends a made-up tone in tests."""
+    with t.stream(35) as s:
+        h = s.recv(20)
+        if h[0] == 1:
+            return "refused with a reason: " + h[1:].decode()
+        assert h[0] == 0 and struct.unpack("<I", h[1:]) == (16000,)
+        n, end, loud = 0, time.time() + 3, 0
+        while time.time() < end:
+            f = s.recv()
+            assert f[0] == 2
+            s.send(b"\2")
+            n += len(f) - 1
+            loud = max([loud] + [abs(v) for v in struct.unpack(f"<{(len(f) - 1) // 2}h", f[1:])])
+        assert 60_000 < n < 130_000 and 7000 < loud < 9000, (n, loud)
+        held = 0  # the phone stops answering: no more than about a second may pile up on the way
+        end = time.time() + 4
+        while time.time() < end:
+            try:
+                held += len(s.recv(0.5)) - 1
+            except (TimeoutError, queue.Empty):
+                break
+        assert held < 80_000, held
+    return f"{n * 8 / 3000:.0f} kbit/s; stalled link: {held / 32000:.1f} s of sound, then waits"
+
+
+def speak(t):
+    """The PC opens its speakers but plays silence in tests."""
+    with t.stream(36) as s:
+        h = s.recv(20)
+        if h[0] == 1:
+            return "refused with a reason: " + h[1:].decode()
+        assert h == b"\0"
+        for _ in range(75):
+            s.send(b"\2" + bytes(640))
+            time.sleep(0.02)
+        assert not s.ended(0.3)
+    return "1.5 s of silence taken"
 
 
 def upload(t):
@@ -563,6 +673,11 @@ def suite(t):
     check(t, "browse start page", answer(7, b"", lambda r: r[0] == 0 and len(r) > 40, ends=True))
     check(t, "download", download)
     check(t, "upload", upload)
+    check(t, "download, resumed", get_from)
+    check(t, "upload, resumed", put)
+    check(t, "files for the phone", answer(34, b"\0", lambda r: r == b"\0\0\0"))
+    check(t, "microphone", microphone)
+    check(t, "speaking", speak)
     check(t, "play / view file", read_part)
     check(t, "thumbnails", thumbs)
     check(t, "rename, delete", rename_delete)

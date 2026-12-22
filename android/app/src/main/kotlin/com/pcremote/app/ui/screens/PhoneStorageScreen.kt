@@ -103,7 +103,12 @@ import com.pcremote.app.ui.Note
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.neuPressed
 import com.pcremote.app.ui.neuRaised
-import com.pcremote.app.ui.rememberHaptic
+import com.pcremote.app.ui.screens.files.FileCell
+import com.pcremote.app.ui.screens.files.FileCellView
+import com.pcremote.app.ui.screens.files.FileCollection
+import com.pcremote.app.ui.screens.files.FileKinds
+import com.pcremote.app.ui.screens.files.GridToggle
+import com.pcremote.app.ui.screens.files.fileMeta
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -117,7 +122,6 @@ import kotlinx.coroutines.withContext
 fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val haptic = rememberHaptic()
   var activeRoot by rememberSaveable { mutableStateOf(initialRoot) }
   LaunchedEffect(initialRoot) { if (initialRoot != null) activeRoot = initialRoot }
   var reloadKey by remember { mutableIntStateOf(0) }
@@ -132,8 +136,6 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
   var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
   var confirmDeleteSelected by remember { mutableStateOf(false) }
   val selecting = selected.isNotEmpty()
-  val browserPrefs = remember { context.getSharedPreferences("file_browser", Context.MODE_PRIVATE) }
-  var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", false)) }
 
   val imageEntries = remember(entries) { entries.filter { it.mime.startsWith("image/") } }
 
@@ -184,7 +186,7 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
       .onFailure { Toast.makeText(context, "No app to open ${e.name}", Toast.LENGTH_SHORT).show() }
   }
 
-  androidx.compose.runtime.DisposableEffect(activeRoot, gridView, selecting) {
+  androidx.compose.runtime.DisposableEffect(activeRoot, selecting) {
     if (selecting) {
       MoreNav.subTitle = "${selected.size} selected"
       MoreNav.subBack = { selected = emptySet() }
@@ -198,10 +200,7 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
           val uris = entries.filter { it.uri.toString() in selected }.map { it.uri }
           if (uris.isNotEmpty()) {
             selected = emptySet()
-            scope.launch {
-              val ok = Transfers.send(context, uris)
-              Toast.makeText(context, if (ok) "Sent to PC" else "Couldn't send to PC", Toast.LENGTH_SHORT).show()
-            }
+            Transfers.send(context, uris)
           }
         }) {
           Icon(Icons.Filled.UploadFile, "Send to PC", tint = Jn.White)
@@ -249,16 +248,7 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
         IconButton(onClick = { reloadKey++ }) {
           Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White)
         }
-        IconButton(onClick = {
-          gridView = !gridView
-          browserPrefs.edit().putBoolean("grid_view", gridView).apply()
-        }) {
-          Icon(
-            if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-            if (gridView) "List view" else "Grid view",
-            tint = Jn.White,
-          )
-        }
+        GridToggle()
       }
     }
     onDispose {
@@ -288,10 +278,7 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
       },
       onSendToPc = {
         menuTarget = null
-        scope.launch {
-          val ok = Transfers.send(context, listOf(target.uri))
-          Toast.makeText(context, if (ok) "Sent to PC" else "Couldn't send to PC", Toast.LENGTH_SHORT).show()
-        }
+        Transfers.send(context, listOf(target.uri))
       },
       onSelect = { menuTarget = null; toggle(target) },
       onRename = {
@@ -307,89 +294,27 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
     Box(Modifier.weight(1f).fillMaxWidth()) {
       when {
         loading -> CircularProgressIndicator(Modifier.size(28.dp).align(Alignment.Center), color = Jn.Red, strokeWidth = 2.5.dp)
-        activeRoot == null -> if (gridView) {
-          LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(Ui.ScreenPadding),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            items(PhoneRoot.entries) { root ->
-              val (n, bytes) = counts[root] ?: (0 to 0L)
-              NeuCard(onClick = { activeRoot = root }, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Icon(Icons.Filled.Folder, null, tint = Jn.Red, modifier = Modifier.size(28.dp))
-                  Text(root.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                  Text("$n ${if (n == 1) "file" else "files"} · ${Formatter.formatShortFileSize(context, bytes)}", style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1)
-                }
-              }
-            }
-          }
-        } else {
-          LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(Ui.ScreenPadding),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-          ) {
-            items(PhoneRoot.entries) { root ->
-              val (n, bytes) = counts[root] ?: (0 to 0L)
-              NeuCard(onClick = { activeRoot = root }, modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                  Icon(Icons.Filled.Folder, null, tint = Jn.Red, modifier = Modifier.size(28.dp))
-                  Spacer(Modifier.width(16.dp))
-                  Column(Modifier.weight(1f)) {
-                    Text(root.subtitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White)
-                    Text(
-                      "$n ${if (n == 1) "file" else "files"} · ${Formatter.formatShortFileSize(context, bytes)}",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = Jn.Muted,
-                    )
-                  }
-                }
-              }
-            }
-          }
+        activeRoot == null -> FileCollection(PhoneRoot.entries, key = { it.name }) { root, grid ->
+          val (n, bytes) = counts[root] ?: (0 to 0L)
+          FileCellView(FileCell(root.title, Icons.Filled.Folder, "$n ${if (n == 1) "file" else "files"} · ${FileKinds.formatSize(bytes)}"), grid) { activeRoot = root }
         }
         entries.isEmpty() -> Box(Modifier.fillMaxSize().padding(Ui.ScreenPadding), contentAlignment = Alignment.Center) {
           Note("No saved files in ${activeRoot!!.subtitle}.")
         }
-        gridView -> LazyVerticalGrid(
-          columns = GridCells.Fixed(2),
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(Ui.ScreenPadding),
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          items(entries, key = { it.uri.toString() }) { entry ->
-            val isSel = entry.uri.toString() in selected
-            Box {
-              PhoneGridItem(
-                entry,
-                selected = isSel,
-                onClick = { if (selecting) toggle(entry) else openEntry(entry) },
-                onLongClick = { haptic(); toggle(entry) },
-              )
-              if (menuTarget == entry) phoneDropdown(entry)
-            }
-          }
-        }
-        else -> LazyColumn(
-          modifier = Modifier.fillMaxSize(),
-          contentPadding = PaddingValues(Ui.ScreenPadding),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          items(entries, key = { it.uri.toString() }) { entry ->
-            val isSel = entry.uri.toString() in selected
-            Box {
-              PhoneListItem(
-                entry,
-                selected = isSel,
-                onClick = { if (selecting) toggle(entry) else openEntry(entry) },
-                onLongClick = { haptic(); toggle(entry) },
-              )
-              if (menuTarget == entry) phoneDropdown(entry)
-            }
+        else -> FileCollection(entries, key = { it.uri.toString() }) { entry, grid ->
+          Box {
+            FileCellView(
+              FileCell(
+                name = entry.name,
+                icon = FileKinds.icon(entry.name, entry.sizeBytes),
+                meta = fileMeta(entry.sizeBytes, entry.dateMs),
+                thumb = if (entry.mime.startsWith("image/") || entry.mime.startsWith("video/")) { g -> phoneThumb(entry, if (g) 380 else 160) } else null,
+              ),
+              grid,
+              selected = entry.uri.toString() in selected,
+              onLongClick = { toggle(entry) },
+            ) { if (selecting) toggle(entry) else openEntry(entry) }
+            if (menuTarget == entry) phoneDropdown(entry)
           }
         }
       }
@@ -480,79 +405,13 @@ fun PhoneStorageScreen(onBack: () -> Unit, initialRoot: PhoneRoot? = null) {
   }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun PhoneListItem(entry: PhoneEntry, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun phoneThumb(entry: PhoneEntry, maxEdge: Int): ImageBitmap? {
   val context = LocalContext.current
-  val isMedia = entry.mime.startsWith("image/") || entry.mime.startsWith("video/")
-  val thumb by produceState<ImageBitmap?>(null, entry.uri, isMedia) {
-    if (isMedia) value = withContext(Dispatchers.IO) { decodePhoneThumb(context, entry, 160)?.asImageBitmap() }
+  val thumb by produceState<ImageBitmap?>(null, entry.uri, maxEdge) {
+    value = withContext(Dispatchers.IO) { decodePhoneThumb(context, entry, maxEdge)?.asImageBitmap() }
   }
-  val dateStr = remember(entry.dateMs) { SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(entry.dateMs)) }
-  val shape = RoundedCornerShape(14.dp)
-  Row(
-    Modifier
-      .fillMaxWidth()
-      .then(if (selected) Modifier.neuPressed(14.dp) else Modifier.neuRaised(14.dp, elevation = 3.dp))
-      .then(if (selected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
-      .clip(shape)
-      .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-      .padding(horizontal = 12.dp, vertical = 10.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Box(
-      Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(Jn.Pressed),
-      contentAlignment = Alignment.Center,
-    ) {
-      val img = thumb
-      if (img != null) {
-        Image(img, contentDescription = entry.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-      } else {
-        Icon(entryIcon(entry.mime), null, tint = Jn.White, modifier = Modifier.size(22.dp))
-      }
-    }
-    Spacer(Modifier.width(12.dp))
-    Column(Modifier.weight(1f)) {
-      Text(entry.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-      Text("${Formatter.formatShortFileSize(context, entry.sizeBytes)} · $dateStr", style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1)
-    }
-  }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun PhoneGridItem(entry: PhoneEntry, selected: Boolean, onClick: () -> Unit, onLongClick: () -> Unit) {
-  val context = LocalContext.current
-  val isMedia = entry.mime.startsWith("image/") || entry.mime.startsWith("video/")
-  val thumb by produceState<ImageBitmap?>(null, entry.uri, isMedia) {
-    if (isMedia) value = withContext(Dispatchers.IO) { decodePhoneThumb(context, entry, 380)?.asImageBitmap() }
-  }
-  val dateStr = remember(entry.dateMs) { SimpleDateFormat("MMM d · HH:mm", Locale.US).format(Date(entry.dateMs)) }
-  val shape = RoundedCornerShape(Ui.SurfaceRadius)
-  Column(
-    Modifier
-      .fillMaxWidth()
-      .then(if (selected) Modifier.neuPressed(Ui.SurfaceRadius) else Modifier.neuRaised(Ui.SurfaceRadius, elevation = 4.dp))
-      .then(if (selected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
-      .clip(shape)
-      .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-      .padding(8.dp),
-  ) {
-    Box(
-      Modifier.fillMaxWidth().height(110.dp).clip(RoundedCornerShape(10.dp)).background(Jn.Pressed),
-      contentAlignment = Alignment.Center,
-    ) {
-      val img = thumb
-      if (img != null) {
-        Image(img, contentDescription = entry.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-      } else {
-        Icon(entryIcon(entry.mime), null, tint = Jn.White, modifier = Modifier.size(32.dp))
-      }
-    }
-    Spacer(Modifier.height(6.dp))
-    Text(entry.name, style = MaterialTheme.typography.labelMedium, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    Text("${Formatter.formatShortFileSize(context, entry.sizeBytes)} · $dateStr", style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1)
-  }
+  return thumb
 }
 
 @Composable
@@ -677,13 +536,6 @@ private fun decodePhoneThumb(context: Context, entry: PhoneEntry, maxEdge: Int):
   } finally {
     runCatching { mmr.release() }
   }
-}
-
-private fun entryIcon(mime: String): ImageVector = when {
-  mime.startsWith("image/") -> Icons.Filled.Image
-  mime.startsWith("video/") -> Icons.Filled.VideoFile
-  mime.startsWith("audio/") -> Icons.Filled.AudioFile
-  else -> Icons.AutoMirrored.Filled.InsertDriveFile
 }
 
 private data class StorageAction(val icon: ImageVector, val label: String, val danger: Boolean = false, val onClick: () -> Unit)

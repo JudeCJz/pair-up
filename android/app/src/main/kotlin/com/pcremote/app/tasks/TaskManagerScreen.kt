@@ -23,19 +23,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -57,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,6 +64,8 @@ import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.Proto
 import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Jn
+import com.pcremote.app.ui.SearchBar
+import com.pcremote.app.ui.isPortrait
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.app
@@ -186,7 +184,7 @@ fun TaskManagerScreen(onBack: () -> Unit) {
   val maxCpu = shown.maxOfOrNull { it.cpuTenths } ?: 0
   val maxMem = shown.maxOfOrNull { it.memMb } ?: 0L
 
-  Box(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding()) {
+  Box(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding()) { // safeDrawing includes the phone keyboard
     Column(Modifier.fillMaxSize()) {
       Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
@@ -207,18 +205,7 @@ fun TaskManagerScreen(onBack: () -> Unit) {
         IconButton(onClick = ::refreshNow) { Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White) }
       }
 
-      OutlinedTextField(
-        value = query,
-        onValueChange = { query = it.take(60) },
-        placeholder = { Text("Search") },
-        leadingIcon = { Icon(Icons.Filled.Search, null) },
-        trailingIcon = {
-          if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear search") }
-        },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding),
-      )
+      if (!isPortrait()) TaskSearch(query) { query = it }
 
       Row(
         Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding, vertical = 8.dp),
@@ -295,6 +282,7 @@ fun TaskManagerScreen(onBack: () -> Unit) {
           }
         }
       }
+      if (isPortrait()) TaskSearch(query) { query = it }
     }
   }
 
@@ -318,6 +306,10 @@ fun TaskManagerScreen(onBack: () -> Unit) {
     )
   }
 }
+
+@Composable
+private fun TaskSearch(query: String, onQuery: (String) -> Unit) =
+  SearchBar(query, onQuery, "Search tasks", Modifier.padding(horizontal = Ui.ScreenPadding, vertical = 6.dp))
 
 @Composable
 private fun CenterMessage(text: String, modifier: Modifier, onRetry: () -> Unit) {

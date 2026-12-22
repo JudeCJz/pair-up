@@ -37,16 +37,18 @@ object FileKinds {
 
   fun ext(name: String): String = name.substringAfterLast('.', "").lowercase(Locale.US)
 
-  fun kindOf(e: RemoteEntry): FileKind {
-    val x = ext(e.name)
+  fun kindOf(e: RemoteEntry): FileKind = kindOf(e.name, e.size)
+
+  fun kindOf(name: String, size: Long): FileKind {
+    val x = ext(name)
     return when {
       // ".ts" is MPEG-TS video or TypeScript; small ones are almost always code.
-      x == "ts" -> if (e.size > 2L * 1024 * 1024) FileKind.VIDEO else FileKind.TEXT
+      x == "ts" -> if (size > 2L * 1024 * 1024) FileKind.VIDEO else FileKind.TEXT
       x in images -> FileKind.IMAGE
       x in videos -> FileKind.VIDEO
       x in audios -> FileKind.AUDIO
       x == "pdf" -> FileKind.PDF
-      x in texts || e.name.equals("readme", true) || e.name.equals("license", true) -> FileKind.TEXT
+      x in texts || name.equals("readme", true) || name.equals("license", true) -> FileKind.TEXT
       else -> FileKind.OTHER
     }
   }
@@ -73,14 +75,16 @@ object FileKinds {
   fun icon(e: RemoteEntry, isStart: Boolean): ImageVector = when {
     e.dir && isStart && e.name.startsWith("Drive ") -> Icons.Filled.Storage
     e.dir -> Icons.Filled.Folder
-    else -> when (kindOf(e)) {
-      FileKind.IMAGE -> Icons.Filled.Image
-      FileKind.VIDEO -> Icons.Filled.Movie
-      FileKind.AUDIO -> Icons.Filled.AudioFile
-      FileKind.TEXT -> Icons.Filled.Description
-      FileKind.PDF -> Icons.Filled.PictureAsPdf
-      FileKind.OTHER -> if (ext(e.name) in archives) Icons.Filled.FolderZip else Icons.AutoMirrored.Filled.InsertDriveFile
-    }
+    else -> icon(e.name, e.size)
+  }
+
+  fun icon(name: String, size: Long): ImageVector = when (kindOf(name, size)) {
+    FileKind.IMAGE -> Icons.Filled.Image
+    FileKind.VIDEO -> Icons.Filled.Movie
+    FileKind.AUDIO -> Icons.Filled.AudioFile
+    FileKind.TEXT -> Icons.Filled.Description
+    FileKind.PDF -> Icons.Filled.PictureAsPdf
+    FileKind.OTHER -> if (ext(name) in archives) Icons.Filled.FolderZip else Icons.AutoMirrored.Filled.InsertDriveFile
   }
 
   /** Temp folders in the app cache: viewer files (deleted on close) and "Open with" copies. */

@@ -21,6 +21,7 @@ object RelayClient {
   @Volatile private var udpHandler: ((ByteArray) -> Unit)? = null
   @Volatile private var backoffMs = 0L
   @Volatile private var nextRetryAt = 0L
+  @Volatile private var lastRx = 0L
   private val connGen = AtomicInteger(0)
   private val nextChan = AtomicInteger(1)
   private val streams = ConcurrentHashMap<Int, RelayStreamChannel>()
@@ -71,11 +72,13 @@ object RelayClient {
             client.close()
             return@Thread
           }
+          lastRx = SystemClock.elapsedRealtime()
           ws = client
           connecting = false
           runCatching { onOpen?.invoke() }
           while (true) {
             val msg = client.readBinary() ?: break
+            lastRx = SystemClock.elapsedRealtime()
             if (msg.isEmpty()) continue
             when (msg[0].toInt() and 0xFF) {
               0x00 -> if (msg.size > 1) {
@@ -121,6 +124,26 @@ object RelayClient {
     } catch (e: Throwable) {
       if (connGen.get() == gen) connecting = false
     }
+  }
+
+  /**
+   * Ends a connection that brought nothing for [ms], so the next use makes a new one. Only call it
+   * when an answer was due: an idle connection is silent too.
+   */
+  fun dropIfSilent(ms: Long) {
+    val c = ws ?: return
+    if (SystemClock.elapsedRealtime() - lastRx > ms) c.close() // the reading thread cleans up
+  }
+
+  /** Connects if needed and waits for it. Not on the main thread. */
+  fun await(relayUrl: String, relayId: String, timeoutMs: Long): Boolean {
+    val end = SystemClock.elapsedRealtime() + timeoutMs
+    while (!isConnected) {
+      if (SystemClock.elapsedRealtime() > end) return false
+      ensureConnected(relayUrl, relayId)
+      Thread.sleep(100)
+    }
+    return true
   }
 
   fun disconnect() {
@@ -190,7 +213,7 @@ class RelayStreamChannel(
 
   override fun recvFrame(): ByteArray {
     val item = if (timeoutMs > 0) {
-      queue.poll(timeoutMs.toLong(), TimeUnit.MILLISECONDS) ?: throw IOException("timeout")
+      queue.poll(timeoutMs.toLong(), TimeUnit.MILLISECONDS) ?: throw java.net.SocketTimeoutException("timeout")
     } else {
       queue.take()
     }

@@ -35,6 +35,7 @@ const ID_RELAY: usize = 18;
 const ID_NOTIFY: usize = 19;
 const ID_AUTO_UPDATE: usize = 20;
 const ID_UPDATE_NOW: usize = 21;
+const ID_MIC: usize = 22;
 
 pub const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Where Task Manager's Startup tab records "Disabled" for Run entries.
@@ -670,7 +671,11 @@ fn tray_update(hwnd: HWND, add: bool) {
             } else if sh.connected.is_empty() {
                 (ui.icon_idle, format!("PC Remote: waiting for phone\nPIN {}", sh.cfg.pin))
             } else {
-                (ui.icon_connected, format!("PC Remote: connected to {}", sh.connected.join(", ")))
+                let tip = match crate::voice::status() {
+                    Some(v) => format!("PC Remote: {v}"),
+                    None => format!("PC Remote: connected to {}", sh.connected.join(", ")),
+                };
+                (ui.icon_connected, tip)
             };
             (icon, tip, std::mem::take(&mut sh.balloons), std::mem::take(&mut sh.phone_notes), sh.error.clone())
         };
@@ -754,7 +759,7 @@ fn show_pairing(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND) {
-    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, notify, auto_update, relay_enabled, relay_id, relay_url) = {
+    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, mic, notify, auto_update, relay_enabled, relay_id, relay_url) = {
         let sh = shared();
         let sh = sh.lock().unwrap();
         (
@@ -765,6 +770,7 @@ fn show_menu(hwnd: HWND) {
             !sh.cfg.devices.is_empty(),
             sh.error.is_some(),
             sh.cfg.files_allowed,
+            sh.cfg.mic_allowed,
             sh.cfg.notify_allowed,
             sh.cfg.auto_update,
             sh.cfg.relay_enabled,
@@ -790,6 +796,9 @@ fn show_menu(hwnd: HWND) {
             format!("Connected: {}", connected.join(", "))
         };
         add(m, MF_STRING | MF_GRAYED, ID_STATUS, &status);
+        if let Some(v) = crate::voice::status() {
+            add(m, MF_STRING | MF_GRAYED, ID_STATUS, &v);
+        }
         add(m, MF_SEPARATOR, 0, "");
         if error {
             add(m, MF_STRING, ID_PAIR, "Show problem…");
@@ -807,6 +816,7 @@ fn show_menu(hwnd: HWND) {
         add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
         add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, "Allow power controls");
         add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow files, commands and terminal");
+        add(sub, MF_STRING | if mic { MF_CHECKED } else { 0 }, ID_MIC, "Allow microphone and speaking");
         add(sub, MF_STRING | if notify { MF_CHECKED } else { 0 }, ID_NOTIFY, "Show phone notifications");
         let relay_label = if relay_enabled && !relay_url.is_empty() {
             format!("Allow internet control ({relay_id})")
@@ -870,6 +880,11 @@ fn on_command(hwnd: HWND, cmd: usize) {
         ID_FILES_ALLOWED => {
             let mut s = sh.lock().unwrap();
             s.cfg.files_allowed = !s.cfg.files_allowed;
+            s.cfg.save();
+        }
+        ID_MIC => {
+            let mut s = sh.lock().unwrap();
+            s.cfg.mic_allowed = !s.cfg.mic_allowed; // a running one ends within half a second
             s.cfg.save();
         }
         ID_NOTIFY => {

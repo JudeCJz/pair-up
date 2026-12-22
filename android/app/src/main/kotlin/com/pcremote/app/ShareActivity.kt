@@ -15,6 +15,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -26,8 +27,8 @@ import com.pcremote.app.data.Transfers
 import com.pcremote.app.ui.PcRemoteTheme
 
 /**
- * "Share → PC Remote" from any app. Shows a small progress dialog and stays open until the
- * files have arrived, so Android keeps the permission to read them for the whole transfer.
+ * "Share → PC Remote" from any app. Shows a small progress dialog; the transfer goes on in the
+ * background when it is hidden ([TransferService] gets the right to read the files).
  */
 class ShareActivity : ComponentActivity() {
   @Suppress("DEPRECATION")
@@ -47,6 +48,8 @@ class ShareActivity : ComponentActivity() {
     val uris = sharedUris()
     val text = intent?.getStringExtra(Intent.EXTRA_TEXT)
     Transfers.clear()
+    // Once, not again after the screen was turned. The service carries on when this closes.
+    if (savedInstanceState == null && uris.isNotEmpty() && App.instance.prefs.pc.value != null) Transfers.send(this, uris)
     setContent {
       val s by App.instance.prefs.settings.collectAsState()
       val pc by App.instance.prefs.pc.collectAsState()
@@ -54,9 +57,7 @@ class ShareActivity : ComponentActivity() {
       PcRemoteTheme(s.theme) {
         LaunchedEffect(Unit) {
           if (pc == null) return@LaunchedEffect
-          if (uris.isNotEmpty()) {
-            Transfers.send(this@ShareActivity, uris)
-          } else if (!text.isNullOrEmpty()) {
+          if (uris.isEmpty() && !text.isNullOrEmpty()) {
             // Shared text (a link, a note) goes to the PC's clipboard.
             runCatching {
               kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -78,6 +79,8 @@ class ShareActivity : ComponentActivity() {
                     Text("${t.name} (${t.index} of ${t.count})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(8.dp))
                     LinearProgressIndicator(progress = { t.progress }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    Text(t.info.line(), style = MaterialTheme.typography.bodySmall)
                   }
                   is TransferState.Done -> Text(t.message, color = MaterialTheme.colorScheme.primary)
                   is TransferState.Failed -> Text(t.message, color = MaterialTheme.colorScheme.error)
@@ -89,6 +92,9 @@ class ShareActivity : ComponentActivity() {
           confirmButton = {
             val done = pc == null || state is TransferState.Done || state is TransferState.Failed
             Button(onClick = { finish() }) { Text(if (done) "Close" else "Hide") }
+          },
+          dismissButton = {
+            if (state is TransferState.Sending) TextButton(onClick = { Transfers.cancel() }) { Text("Cancel") }
           },
         )
       }

@@ -31,7 +31,7 @@ pub fn download_dir() -> PathBuf {
 }
 
 /// Keeps only a plain file name: no folders, no characters Windows rejects.
-fn safe_name(raw: &str) -> String {
+pub fn safe_name(raw: &str) -> String {
     let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base
         .chars()
@@ -42,7 +42,7 @@ fn safe_name(raw: &str) -> String {
 }
 
 /// photo.jpg → photo (2).jpg if it already exists.
-fn unique(dir: &Path, name: &str) -> PathBuf {
+pub fn unique(dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
     if !p.exists() {
         return p;
@@ -113,15 +113,20 @@ pub fn receive(mut s: Secure, shared: &Arc<Mutex<Shared>>, from: &str, files_all
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "Downloads\\PC Remote".to_string());
+    announce(shared, from, &path, &where_saved);
+    Ok(())
+}
+
+/// The "Received from ..." notification.
+pub fn announce(shared: &Arc<Mutex<Shared>>, from: &str, path: &Path, where_saved: &str) {
     let mut sh = shared.lock().unwrap();
-    sh.last_received = Some(path.clone());
+    sh.last_received = Some(path.to_path_buf());
     sh.balloons.push((
         format!("Received from {from}"),
-        format!("{} saved in {where_saved}. Click to open the folder.", path.file_name().unwrap().to_string_lossy()),
+        format!("{} saved in {where_saved}. Click to open the folder.", path.file_name().unwrap_or_default().to_string_lossy()),
     ));
     drop(sh);
     notify_ui(NOTIFY_REFRESH);
-    Ok(())
 }
 
 fn send_chunks(s: &mut Secure, path: &Path) -> std::io::Result<()> {

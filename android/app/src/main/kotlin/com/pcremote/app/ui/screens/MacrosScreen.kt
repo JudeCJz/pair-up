@@ -35,7 +35,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.DragHandle
 import com.pcremote.app.ui.ReorderableColumn
 import androidx.compose.material3.AlertDialog
@@ -85,7 +84,9 @@ import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Gap
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.Note
+import com.pcremote.app.ui.SearchBar
 import com.pcremote.app.ui.SectionTitle
+import com.pcremote.app.ui.isPortrait
 import com.pcremote.app.ui.Ui
 import com.pcremote.app.ui.neuPressed
 import com.pcremote.app.ui.neuRaised
@@ -104,6 +105,8 @@ object MoreNav {
   var macros by mutableStateOf(false)
   var inSubPage by mutableStateOf(false)
   var openPhonePictures by mutableStateOf(false)
+  /** A tool to start as if it was tapped on the More page (from the search). */
+  var pending by mutableStateOf<String?>(null)
   var subTitle by mutableStateOf<String?>(null)
   var subBack by mutableStateOf<(() -> Unit)?>(null)
   var subAction by mutableStateOf<(@Composable () -> Unit)?>(null)
@@ -522,19 +525,9 @@ private fun IconDialog(initial: String, onDismiss: () -> Unit, onSave: (String) 
     title = { Text("Choose macro icon") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedTextField(
-          value = query,
-          onValueChange = { query = it.take(30) },
-          placeholder = { Text("Search ${MacroIcon.entries.size} icons…") },
-          leadingIcon = { Icon(Icons.Filled.Search, null) },
-          trailingIcon = if (query.isEmpty()) null else {
-            { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear") } }
-          },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+        if (!isPortrait()) SearchBar(query, { query = it }, "Search ${MacroIcon.entries.size} icons")
         Column(
-          modifier = Modifier.height(340.dp).verticalScroll(rememberScrollState()),
+          modifier = Modifier.height(340.dp).weight(1f, fill = false).verticalScroll(rememberScrollState()),
           verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
           if (grouped.isEmpty()) {
@@ -571,6 +564,7 @@ private fun IconDialog(initial: String, onDismiss: () -> Unit, onSave: (String) 
             }
           }
         }
+        if (isPortrait()) SearchBar(query, { query = it }, "Search ${MacroIcon.entries.size} icons")
       }
     },
     confirmButton = { Button(onClick = { onSave(selected) }) { Text("Save") } },
@@ -812,17 +806,7 @@ private fun AppStepDialog(initial: MacroStep.LaunchApp?, onDismiss: () -> Unit, 
     title = { Text("Launch app") },
     text = {
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-          value = query,
-          onValueChange = { query = it.take(60) },
-          placeholder = { Text("Search installed PC apps…") },
-          leadingIcon = { Icon(Icons.Filled.Search, null) },
-          trailingIcon = if (query.isEmpty()) null else {
-            { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear") } }
-          },
-          singleLine = true,
-          modifier = Modifier.fillMaxWidth(),
-        )
+        if (!isPortrait()) SearchBar(query, { query = it }, "Search PC apps")
         Box(
           modifier = Modifier
             .fillMaxWidth()
@@ -871,6 +855,8 @@ private fun AppStepDialog(initial: MacroStep.LaunchApp?, onDismiss: () -> Unit, 
             }
           }
         }
+        // Below the list it searches, in reach of the thumb.
+        if (isPortrait()) SearchBar(query, { query = it }, "Search PC apps")
         OutlinedTextField(
           value = path,
           onValueChange = {

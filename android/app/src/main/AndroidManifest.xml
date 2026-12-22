@@ -31,6 +31,10 @@
          (Android 14+ use shortService, which needs no permission of its own). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- /v1.4 W permissions -->
+    <!-- Speaking through the PC: asked for when it is turned on for the first time. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Installing an app update the user accepted (Android asks again itself). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -127,6 +131,16 @@
             android:name=".SpeakerService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <!-- File transfers go on with the app closed, with their progress and Cancel in a notification. -->
+        <service
+            android:name=".TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <!-- The PC's microphone on the phone, the phone's voice on the PC. -->
+        <service
+            android:name=".VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback|microphone" />
         <!-- Phone notifications on the PC: off until the user allows it in Android's settings. -->
         <service
             android:name=".notify.NotificationRelay"

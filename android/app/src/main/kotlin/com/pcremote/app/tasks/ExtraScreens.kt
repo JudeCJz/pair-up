@@ -6,6 +6,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ListAlt
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Terminal
@@ -18,7 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Full-screen pages added in 1.4 (Task manager, Show on PC), opened from the More tab or a widget. */
-enum class ExtraScreen { TASKS, PROJECTOR, WINDOWS, MIXER, TERMINAL, NOTIFICATIONS }
+enum class ExtraScreen { TASKS, PROJECTOR, WINDOWS, MIXER, TERMINAL, NOTIFICATIONS, VOICE }
 
 /**
  * Which extra page is open. Process-wide (not rememberSaveable) so MainActivity can open the task
@@ -35,16 +36,20 @@ object ExtraScreens {
   val MixerIcon: ImageVector get() = Icons.Filled.Tune
   val TerminalIcon: ImageVector get() = Icons.Filled.Terminal
   val NotificationsIcon: ImageVector get() = Icons.Filled.Notifications
+  val VoiceIcon: ImageVector get() = Icons.Filled.Mic
 
   fun show(screen: ExtraScreen) { _open.value = screen }
   fun close() { _open.value = null }
 
   /** Handles MainActivity's intent: extra "open" = "tasks" (TASK_MANAGER widget action). */
   fun handleIntent(intent: Intent?) {
-    if (intent?.getStringExtra("open") == "tasks") {
-      intent.removeExtra("open") // don't reopen it on recreation
-      show(ExtraScreen.TASKS)
+    val screen = when (intent?.getStringExtra("open")) {
+      "tasks" -> ExtraScreen.TASKS
+      "voice" -> ExtraScreen.VOICE
+      else -> return
     }
+    intent.removeExtra("open") // don't reopen it on recreation
+    show(screen)
   }
 
   /** Draws the open page and returns true, or returns false when none is open. */
@@ -58,6 +63,7 @@ object ExtraScreens {
       ExtraScreen.MIXER -> MixerScreen(onBack = ::close)
       ExtraScreen.TERMINAL -> TerminalScreen(onBack = ::close)
       ExtraScreen.NOTIFICATIONS -> com.pcremote.app.notify.NotificationsScreen(onBack = ::close)
+      ExtraScreen.VOICE -> com.pcremote.app.ui.screens.VoiceScreen(onBack = ::close)
       null -> return false
     }
     return true

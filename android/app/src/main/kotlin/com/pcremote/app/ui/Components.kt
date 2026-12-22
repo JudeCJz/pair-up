@@ -16,7 +16,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,7 +97,7 @@ fun rememberHaptic(tone: ClickTone = ClickTone.KEY): () -> Unit {
   val on = settings().haptics
   return remember(h, on, tone) {
     {
-      ClickSound.play(tone)
+      ClickSound.press(tone)
       if (on) h.performHapticFeedback(HapticFeedbackType.VirtualKey)
     }
   }
@@ -318,6 +317,9 @@ private val LinkColors = listOf(
   Color(0xFFEF4444), Color(0xFFF97316), Color(0xFFF59E0B), Color(0xFFEAB308), Color(0xFFA3D91B), Color(0xFF22C55E),
 )
 
+/** Nothing connected: greyed out. */
+val NoLink = Color(0xFF6B7280)
+
 /** [strength] 0..1 (see Connection.strength) as a color from red over orange and yellow to green. */
 fun strengthColor(strength: Float): Color {
   val at = strength.coerceIn(0f, 1f) * LinkColors.lastIndex
@@ -332,12 +334,12 @@ private fun strengthWord(s: Float) = when {
   else -> "Weak"
 }
 
-/** The link's color: by strength while online, orange while connecting, red when there is none. */
+/** The link's color: by strength while online, orange while connecting, grey when there is none. */
 fun linkColor(state: LinkState, userDisconnected: Boolean, strength: Float): Color = when (state) {
   is LinkState.Online -> strengthColor(strength)
   LinkState.Connecting -> LinkColors[2]
-  LinkState.Idle -> if (userDisconnected) LinkColors[0] else LinkColors[2]
-  LinkState.Lost, LinkState.Unauthorized -> LinkColors[0]
+  LinkState.Idle -> if (userDisconnected) NoLink else LinkColors[2]
+  LinkState.Lost, LinkState.Unauthorized -> NoLink
 }
 
 /** Connection dot with a soft glow in the link colour; pulses while connecting. [size] = the solid core. */
@@ -356,7 +358,7 @@ fun StatusDot(state: LinkState, size: Dp = 10.dp) {
       label = "link-glow",
     )
     a
-  } else 0.45f
+  } else if (state is LinkState.Online) 0.45f else 0f
   // The glow draws past the core's bounds, so layouts that size around the dot don't change.
   Canvas(Modifier.size(size)) {
     val r = this.size.minDimension / 2f
@@ -403,6 +405,8 @@ fun <T> ReorderableColumn(
   onMove: (from: Int, to: Int) -> Unit,
   modifier: Modifier = Modifier,
   verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+  /** Only the top part of a row starts a drag (rows with sliders below); null = all of it. */
+  handle: Dp? = null,
   itemContent: @Composable (index: Int, item: T, isDragging: Boolean) -> Unit,
 ) {
   val haptic = LocalHapticFeedback.current
@@ -414,24 +418,24 @@ fun <T> ReorderableColumn(
 
   Column(
     modifier = modifier.pointerInput(Unit) {
-      detectDragGesturesAfterLongPress(
-        onDragStart = { offset ->
-          if (currentItems.size <= 1) return@detectDragGesturesAfterLongPress
+      detectHoldAndDrag(
+        onStart = { offset ->
+          if (currentItems.size <= 1) return@detectHoldAndDrag false
           val hit = currentItems.indices.firstOrNull { i ->
             val b = itemBounds[i] ?: return@firstOrNull false
-            offset.y in b.first..(b.first + b.second)
+            offset.y in b.first..(b.first + (handle?.toPx()?.coerceAtMost(b.second) ?: b.second))
           }
           if (hit != null) {
             draggedIndex = hit
             dragOffsetY = 0f
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
           }
+          hit != null
         },
-        onDrag = { change, dragAmount ->
-          val currentIdx = draggedIndex ?: return@detectDragGesturesAfterLongPress
-          change.consume()
+        onDrag = { dragAmount ->
+          val currentIdx = draggedIndex ?: return@detectHoldAndDrag
           dragOffsetY += dragAmount.y
-          val curBounds = itemBounds[currentIdx] ?: return@detectDragGesturesAfterLongPress
+          val curBounds = itemBounds[currentIdx] ?: return@detectHoldAndDrag
           val (curTop, curHeight) = curBounds
           val draggedCenterY = curTop + curHeight / 2f + dragOffsetY
 
@@ -443,7 +447,7 @@ fun <T> ReorderableColumn(
                 currentOnMove(currentIdx, currentIdx + 1)
                 dragOffsetY -= (nextTop + nextHeight) - (curTop + curHeight)
                 draggedIndex = currentIdx + 1
-                return@detectDragGesturesAfterLongPress
+                return@detectHoldAndDrag
               }
             }
           }
@@ -459,11 +463,7 @@ fun <T> ReorderableColumn(
             }
           }
         },
-        onDragEnd = {
-          draggedIndex = null
-          dragOffsetY = 0f
-        },
-        onDragCancel = {
+        onEnd = {
           draggedIndex = null
           dragOffsetY = 0f
         },

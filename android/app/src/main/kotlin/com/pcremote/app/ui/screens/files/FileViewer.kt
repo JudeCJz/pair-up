@@ -143,7 +143,7 @@ private fun ViewerBar(entry: RemoteEntry, onClose: () -> Unit, translucent: Bool
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.weight(1f),
       )
-      IconButton(onClick = { Transfers.downloadPcFileInBackground(context, entry) }) {
+      IconButton(onClick = { Transfers.downloadPcFile(context, entry) }) {
         Icon(Icons.Filled.Download, "Download to the phone", tint = Jn.White)
       }
     }
@@ -360,7 +360,7 @@ private fun FallbackActions(entry: RemoteEntry, message: String?) {
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
       Button(
-        onClick = { Transfers.downloadPcFileInBackground(context, entry) },
+        onClick = { Transfers.downloadPcFile(context, entry) },
         colors = ButtonDefaults.buttonColors(containerColor = Jn.Red, contentColor = Jn.White),
       ) { Text("Download") }
       OutlinedButton(

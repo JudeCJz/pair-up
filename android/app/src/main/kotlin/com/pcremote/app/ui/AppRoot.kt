@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +36,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.AlertDialog
@@ -91,7 +93,9 @@ import com.pcremote.app.start
 import com.pcremote.app.net.Discovery
 import com.pcremote.app.net.LinkState
 import com.pcremote.app.net.Proto
+import com.pcremote.app.ui.screens.AppNav
 import com.pcremote.app.ui.screens.ConnectScreen
+import com.pcremote.app.ui.screens.Go
 import com.pcremote.app.ui.screens.FileBrowserScreen
 import com.pcremote.app.ui.screens.GamepadScreen
 import com.pcremote.app.ui.screens.KeyboardScreen
@@ -215,6 +219,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
   // A saved index from before a tab was removed falls back to Touchpad instead of crashing.
   if (tab !in Tab.entries.indices) tab = Tab.TOUCHPAD.ordinal
   var showSettings by rememberSaveable { mutableStateOf(false) }
+  var settingsSection by rememberSaveable { mutableStateOf<String?>(null) }
   var showSheet by rememberSaveable { mutableStateOf(false) }
   var showPowerBar by rememberSaveable { mutableStateOf(false) }
   var showGamepad by rememberSaveable { mutableStateOf(false) }
@@ -226,11 +231,42 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 
   // Files the PC queued with "Send a file to the phone…" download as soon as the app is open.
   LaunchedEffect(caps and Proto.CAP_FILES_WAITING != 0) {
-    if (caps and Proto.CAP_FILES_WAITING != 0) {
-      val n = Transfers.receive(context)
-      if (n > 0) {
-        android.widget.Toast.makeText(context, if (n == 1) "Received a file in Downloads/PC Remote" else "Received $n files in Downloads/PC Remote", android.widget.Toast.LENGTH_LONG).show()
+    if (caps and Proto.CAP_FILES_WAITING != 0) Transfers.receive(context)
+  }
+
+  val transferState by Transfers.state.collectAsState()
+  val folderState by Transfers.folder.collectAsState()
+  // Without it Android hides the progress and its Cancel once the app is closed.
+  val askNotify = androidx.activity.compose.rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+  val transferring = folderState?.active == true || transferState is com.pcremote.app.data.TransferState.Sending || transferState.let { it is com.pcremote.app.data.TransferState.Receiving && it.info != null }
+  LaunchedEffect(transferring) {
+    if (transferring && android.os.Build.VERSION.SDK_INT >= 33 && !app.prefs.askedNotifications &&
+      androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
+    ) {
+      app.prefs.askedNotifications = true
+      askNotify.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+  }
+  folderState?.takeIf { it.phase == com.pcremote.app.data.FolderDownload.Phase.CONFIRM }?.let { com.pcremote.app.ui.screens.FolderConfirmDialog(it) }
+
+  // Search results and links from anywhere in the app.
+  LaunchedEffect(AppNav.go) {
+    val go = AppNav.go ?: return@LaunchedEffect
+    AppNav.go = null
+    showSettings = false
+    streamingScreen = false
+    showGamepad = false
+    com.pcremote.app.ui.screens.MoreNav.macros = false
+    com.pcremote.app.ui.screens.MoreNav.inSubPage = false
+    when (go) {
+      is Go.ToTab -> tab = go.tab.ordinal
+      is Go.More -> {
+        tab = Tab.MORE.ordinal
+        com.pcremote.app.ui.screens.MoreNav.pending = go.key
       }
+      is Go.Settings -> { settingsSection = go.section; showSettings = true }
+      Go.PowerBar -> showPowerBar = true
+      Go.Connection -> showSheet = true
     }
   }
 
@@ -248,12 +284,17 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
     )
   }
 
+  if (AppNav.searching) {
+    com.pcremote.app.ui.screens.SearchScreen(onBack = { AppNav.searching = false })
+    return
+  }
+
   // v1.4 B: Task manager / Show on PC pages (More tab cards, widget intent "open" = "tasks").
   if (com.pcremote.app.tasks.ExtraScreens.drawOpen()) return
   // /v1.4 B
 
   if (showSettings) {
-    SettingsScreen(pc = pc, onBack = { showSettings = false }, onChangePc = { showSettings = false; onChangePc() })
+    SettingsScreen(pc = pc, onBack = { showSettings = false; settingsSection = null }, onChangePc = { showSettings = false; onChangePc() }, section = settingsSection)
     return
   }
 
@@ -332,6 +373,9 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
         },
         title = { if (barTitle.isNotEmpty()) TabHeader(barTitle) },
         actions = {
+          IconButton(onClick = { ClickSound.play(ClickTone.ACTION); AppNav.searching = true }) {
+            Icon(Icons.Filled.Search, contentDescription = "Search everything")
+          }
           ConnectionChip(pc, state, onClick = { ClickSound.play(ClickTone.SOFT); showSheet = true })
           IconButton(onClick = { ClickSound.play(ClickTone.ACTION); showPowerBar = !showPowerBar }) {
             Icon(
@@ -395,7 +439,7 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
       }
     },
   ) { padding ->
-    Column(Modifier.padding(padding).fillMaxSize()) {
+    Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
       PowerBar(expanded = showPowerBar, onDismiss = { showPowerBar = false })
       ConnectionBanner(pc, state, onChangePc)
       Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -442,35 +486,23 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
             }
           }
         }
-        val transferState by Transfers.state.collectAsState()
-        val folderState by Transfers.folder.collectAsState()
         LaunchedEffect(transferState) {
           if (transferState is com.pcremote.app.data.TransferState.Done || transferState is com.pcremote.app.data.TransferState.Failed) {
             kotlinx.coroutines.delay(3000)
             Transfers.clear()
           }
         }
-        val sameAsFolder = folderState?.message?.let { m ->
-          (transferState as? com.pcremote.app.data.TransferState.Done)?.message == m ||
-            (transferState as? com.pcremote.app.data.TransferState.Failed)?.message == m
-        } == true
-        val showTransfer = folderState?.active != true && !sameAsFolder && (
-          transferState is com.pcremote.app.data.TransferState.Sending ||
-            transferState is com.pcremote.app.data.TransferState.Receiving ||
-            transferState is com.pcremote.app.data.TransferState.Done ||
-            transferState is com.pcremote.app.data.TransferState.Failed
-          )
-        if (showTransfer) {
+        val below = Modifier
+          .align(Alignment.BottomCenter)
+          .fillMaxWidth()
+          .padding(start = Ui.ScreenPadding, end = Ui.ScreenPadding, bottom = if (useSubHeader && subAction != null) 72.dp else Ui.ScreenPadding)
+        // The folder card has its place in the file browser; elsewhere it shows while it works.
+        val folder = folderState?.takeIf { it.active && tab != Tab.FILES.ordinal }
+        if (folder != null) Box(below) { com.pcremote.app.ui.screens.FolderCard(folder) }
+        else if (transferState != com.pcremote.app.data.TransferState.Idle && (folderState == null || tab != Tab.FILES.ordinal)) {
           com.pcremote.app.ui.screens.TransferOverlay(
             state = transferState,
-            modifier = Modifier
-              .align(Alignment.BottomCenter)
-              .fillMaxWidth()
-              .padding(
-                start = Ui.ScreenPadding,
-                end = Ui.ScreenPadding,
-                bottom = if (useSubHeader && subAction != null) 72.dp else Ui.ScreenPadding,
-              ),
+            modifier = below,
             onOpenScreenshots = {
               tab = Tab.MORE.ordinal
               com.pcremote.app.ui.screens.MoreNav.macros = false
@@ -501,14 +533,15 @@ private fun MainScreen(pc: SavedPc, tabState: MutableIntState, onChangePc: () ->
 
 @Composable
 private fun TabHeader(title: String) {
-  Text(
+  // Shrinks a long folder name before cutting it off.
+  androidx.compose.foundation.text.BasicText(
     title.uppercase(),
-    fontSize = 15.sp,
-    fontWeight = FontWeight.Bold,
-    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-    letterSpacing = 1.5.sp,
-    color = Jn.White,
+    style = androidx.compose.ui.text.TextStyle(
+      fontWeight = FontWeight.Bold, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace, color = Jn.White,
+    ),
     maxLines = 1,
+    overflow = TextOverflow.Ellipsis,
+    autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 11.sp, maxFontSize = 16.sp, stepSize = 0.5.sp),
   )
 }
 
@@ -680,7 +713,7 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
 
 /**
  * v1.4.26: every saved PC, with a dot: the one in use shows its link (green / orange / red), the
- * others green when they answered a quick scan of this network and red when not. Tap one to
+ * others green when they answered a quick scan of this network and grey when not. Tap one to
  * switch to it (no pairing needed); the X forgets it.
  */
 @Composable
@@ -718,7 +751,7 @@ private fun SavedPcsList(current: SavedPc, state: LinkState, onPicked: () -> Uni
         val color = when {
           f == null -> Jn.Muted
           p.name.lowercase() in f -> Color(0xFF22C55E)
-          else -> Color(0xFFEF4444)
+          else -> NoLink
         }
         Box(Modifier.size(10.dp).background(color, CircleShape))
       }

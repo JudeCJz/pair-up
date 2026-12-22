@@ -256,6 +256,18 @@ class Prefs(context: Context) {
     sp.edit().putFloat("gamepad_overlay_opacity", v).apply()
   }
 
+  /** Both file pages (PC files, phone storage): grid instead of list. */
+  private val _fileGrid = MutableStateFlow(
+    sp.getBoolean("fileGrid", context.getSharedPreferences("file_browser", Context.MODE_PRIVATE).getBoolean("grid_view", false)),
+  )
+  val fileGrid: StateFlow<Boolean> = _fileGrid.asStateFlow()
+  fun setFileGrid(on: Boolean) { _fileGrid.value = on; sp.edit().putBoolean("fileGrid", on).apply() }
+
+  /** How much louder the PC's microphone is played (1 = as it is). */
+  private val _micGain = MutableStateFlow(sp.getFloat("micGain", 2f).coerceIn(1f, 8f))
+  val micGain: StateFlow<Float> = _micGain.asStateFlow()
+  fun setMicGain(v: Float) { _micGain.value = v; sp.edit().putFloat("micGain", v).apply() }
+
   private val _moreOrder = MutableStateFlow(normalizeMoreOrder(sp.getString("more_order", null)))
   val moreOrder: StateFlow<List<String>> = _moreOrder.asStateFlow()
   fun setMoreOrder(order: List<String>) {
@@ -307,6 +319,9 @@ class Prefs(context: Context) {
     writeStrings("notifyApps", next.map { "${it.key}|${it.value}" })
   }
 
+  var askedNotifications: Boolean
+    get() = sp.getBoolean("askedNotifications", false)
+    set(v) = sp.edit().putBoolean("askedNotifications", v).apply()
   var updateCheckedAt: Long
     get() = sp.getLong("updateCheckedAt", 0L)
     set(v) = sp.edit().putLong("updateCheckedAt", v).apply()
@@ -367,6 +382,7 @@ class Prefs(context: Context) {
       "terminal",
       "webcam",
       "notifications",
+      "voice",
     )
 
     val MORE_ITEM_LABELS = mapOf(
@@ -385,6 +401,7 @@ class Prefs(context: Context) {
       "terminal" to "Terminal",
       "webcam" to "Webcam",
       "notifications" to "Notifications to PC",
+      "voice" to "Microphone & voice",
     )
 
     private fun normalizeMoreOrder(raw: String?): List<String> {

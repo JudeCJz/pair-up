@@ -105,7 +105,12 @@ import com.pcremote.app.ui.neuRaised
 import com.pcremote.app.ui.screens.files.FileKind
 import com.pcremote.app.ui.screens.files.FileKinds
 import com.pcremote.app.ui.screens.files.FileViewerDialog
+import com.pcremote.app.ui.screens.files.FileCell
+import com.pcremote.app.ui.screens.files.FileCellView
+import com.pcremote.app.ui.screens.files.FileCollection
+import com.pcremote.app.ui.screens.files.GridToggle
 import com.pcremote.app.ui.screens.files.ThumbLoader
+import com.pcremote.app.ui.screens.files.fileMeta
 import com.pcremote.app.ui.screens.files.rememberThumb
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -151,17 +156,11 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
     selected = if (k in selected) selected - k else selected + k
   }
   var uploadTarget by remember { mutableStateOf<String?>(null) }
-  val browserPrefs = remember { context.getSharedPreferences("file_browser", Context.MODE_PRIVATE) }
-  var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", false)) }
   val pickUpload = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
     val target = uploadTarget
     uploadTarget = null
     if (uris.isNotEmpty() && target != null) {
-      scope.launch {
-        if (Transfers.send(context, uris, destDir = target) && target == currentPath) {
-          reloadCurrent()
-        }
-      }
+      Transfers.send(context, uris, destDir = target)
     }
   }
   fun sendToFolder(dirPath: String) {
@@ -173,7 +172,12 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
     Toast.makeText(context, "Copied path", Toast.LENGTH_SHORT).show()
   }
 
-  val transferState by Transfers.state.collectAsState()
+  LaunchedEffect(Unit) {
+    Transfers.uploadedTo.collect { dir ->
+      cachedEntries.remove(dir)
+      if (dir.isNotEmpty() && dir == stack.last()) retryKey++
+    }
+  }
   val folderState by Transfers.folder.collectAsState()
 
   // One thumbnail stream for the whole browsing session; everything is released on leaving.
@@ -181,7 +185,6 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
   DisposableEffect(Unit) {
     onDispose {
       thumbs.close()
-      Transfers.browserClosed()
     }
   }
   LaunchedEffect(Unit) { withContext(Dispatchers.IO) { FileKinds.sweepCache(context) } }
@@ -271,7 +274,7 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
     }
   }
 
-  DisposableEffect(isActive, folderTitle, currentPath, isStart, gridView, selecting) {
+  DisposableEffect(isActive, folderTitle, currentPath, isStart, selecting) {
     if (isActive) {
       if (selecting) {
         MoreNav.subTitle = "${selected.size} selected"
@@ -287,7 +290,7 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
             if (targets.isNotEmpty()) {
               selected = emptySet()
               targets.forEach { entry ->
-                if (entry.dir) Transfers.downloadPcFolder(context, entry) else Transfers.downloadPcFileInBackground(context, entry)
+                if (entry.dir) Transfers.downloadPcFolder(context, entry) else Transfers.downloadPcFile(context, entry)
               }
             }
           }) {
@@ -326,16 +329,7 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
               Icon(Icons.Filled.UploadFile, contentDescription = "Send file here", tint = Jn.White)
             }
           }
-          IconButton(onClick = {
-            gridView = !gridView
-            browserPrefs.edit().putBoolean("grid_view", gridView).apply()
-          }) {
-            Icon(
-              imageVector = if (gridView) Icons.AutoMirrored.Filled.ViewList else Icons.Filled.GridView,
-              contentDescription = if (gridView) "List view" else "Grid view",
-              tint = Jn.White,
-            )
-          }
+          GridToggle()
         }
       }
     }
@@ -362,7 +356,7 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
       },
       onDownload = {
         menuFor = null
-        if (entry.dir) Transfers.downloadPcFolder(context, entry) else Transfers.downloadPcFileInBackground(context, entry)
+        if (entry.dir) Transfers.downloadPcFolder(context, entry) else Transfers.downloadPcFile(context, entry)
       },
       onOpenInExplorer = {
         menuFor = null
@@ -480,74 +474,33 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
             )
           }
           else -> {
-            val contentPad = PaddingValues(
-              start = Ui.ScreenPadding,
-              top = Ui.ScreenPadding,
-              end = Ui.ScreenPadding,
-              bottom = 160.dp,
-            )
             val savedScroll = scrollPositions[currentPath] ?: (0 to 0)
-            if (gridView) {
-              val gridState = key(currentPath) {
-                rememberLazyGridState(savedScroll.first, savedScroll.second)
-              }
-              LaunchedEffect(currentPath, gridState) {
-                snapshotFlow { gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset }
-                  .collect { scrollPositions[currentPath] = it }
-              }
-              LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Fixed(2),
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = contentPad,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                items(entries, key = { "${it.dir}:${it.path}:${it.name}" }) { entry ->
-                  val isSel = !isStart && entry.path in selected
-                  Box {
-                    EntryGridCard(
-                      entry = entry,
-                      isStart = isStart,
-                      selected = isSel,
-                      thumbs = thumbs,
-                      thumbPx = gridThumbPx,
-                      onClick = { if (selecting && !isStart) toggle(entry) else open(entry) },
-                      onLongClick = { if (!isStart) toggle(entry) else menuFor = entry },
-                    )
-                    if (menuFor == entry) entryDropdown(entry)
-                  }
-                }
-              }
-            } else {
-              val listState = key(currentPath) {
-                rememberLazyListState(savedScroll.first, savedScroll.second)
-              }
-              LaunchedEffect(currentPath, listState) {
-                snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
-                  .collect { scrollPositions[currentPath] = it }
-              }
-              LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = contentPad,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-              ) {
-                items(entries, key = { "${it.dir}:${it.path}:${it.name}" }) { entry ->
-                  val isSel = !isStart && entry.path in selected
-                  Box {
-                    EntryRow(
-                      entry = entry,
-                      isStart = isStart,
-                      selected = isSel,
-                      thumbs = thumbs,
-                      thumbPx = thumbPx,
-                      onClick = { if (selecting && !isStart) toggle(entry) else open(entry) },
-                      onLongClick = { if (!isStart) toggle(entry) else menuFor = entry },
-                    )
-                    if (menuFor == entry) entryDropdown(entry)
-                  }
-                }
+            val gridState = key(currentPath) { rememberLazyGridState(savedScroll.first, savedScroll.second) }
+            val listState = key(currentPath) { rememberLazyListState(savedScroll.first, savedScroll.second) }
+            val grid by com.pcremote.app.ui.app.prefs.fileGrid.collectAsState()
+            LaunchedEffect(currentPath, gridState, listState, grid) {
+              snapshotFlow {
+                if (grid) gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
+                else listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+              }.collect { scrollPositions[currentPath] = it }
+            }
+            FileCollection(entries, key = { "${it.dir}:${it.path}:${it.name}" }, gridState = gridState, listState = listState, bottom = 160) { entry, asGrid ->
+              val drive = isStart && entry.dir && entry.size > 0L
+              Box {
+                FileCellView(
+                  FileCell(
+                    name = entry.name,
+                    icon = FileKinds.icon(entry, isStart),
+                    meta = if (entry.dir) (if (asGrid) "Folder" else null) else fileMeta(entry.size, entry.modified * 1000L),
+                    total = if (drive) entry.size else 0L,
+                    free = if (drive) entry.modified else 0L,
+                    thumb = if (entry.dir || isStart) null else { g -> rememberThumb(thumbs, entry, if (g) gridThumbPx else thumbPx) },
+                  ),
+                  asGrid,
+                  selected = !isStart && entry.path in selected,
+                  onLongClick = { if (!isStart) toggle(entry) else menuFor = entry },
+                ) { if (selecting && !isStart) toggle(entry) else open(entry) }
+                if (menuFor == entry) entryDropdown(entry)
               }
             }
           }
@@ -691,179 +644,6 @@ fun FileBrowserScreen(onBack: () -> Unit, isActive: Boolean = true) {
     )
   }
 
-  folderState?.takeIf { it.phase == FolderDownload.Phase.CONFIRM }?.let { f ->
-    FolderConfirmDialog(f)
-  }
-}
-
-@Composable
-private fun EntryRow(
-  entry: RemoteEntry,
-  isStart: Boolean,
-  selected: Boolean = false,
-  thumbs: ThumbLoader,
-  thumbPx: Int,
-  onClick: () -> Unit,
-  onLongClick: () -> Unit,
-) {
-  val shape = RoundedCornerShape(Ui.KeyRadius)
-  val haptic = LocalHapticFeedback.current
-
-  Row(
-    modifier = Modifier
-      .fillMaxWidth()
-      .then(if (selected) Modifier.neuPressed(Ui.KeyRadius) else Modifier.neuRaised(Ui.KeyRadius, elevation = 4.dp))
-      .then(if (selected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
-      .clip(shape)
-      .combinedClickable(
-        onClick = onClick,
-        onLongClick = {
-          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          onLongClick()
-        },
-        onLongClickLabel = "Download or open",
-      )
-      .padding(horizontal = 12.dp, vertical = 8.dp),
-    verticalAlignment = Alignment.CenterVertically,
-  ) {
-    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-      val thumb = if (entry.dir || isStart) null else rememberThumb(thumbs, entry, thumbPx)
-      if (thumb != null) {
-        Image(
-          bitmap = thumb,
-          contentDescription = null,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(8.dp)),
-        )
-      } else {
-        Icon(FileKinds.icon(entry, isStart), contentDescription = null, tint = Jn.White, modifier = Modifier.size(22.dp))
-      }
-    }
-    Spacer(Modifier.width(12.dp))
-    Column(Modifier.weight(1f)) {
-      Text(
-        text = entry.name,
-        style = MaterialTheme.typography.bodyLarge,
-        color = Jn.White,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-      if (isStart && entry.dir && entry.size > 0L) {
-        Spacer(Modifier.height(4.dp))
-        DriveUsageBar(total = entry.size, free = entry.modified)
-      } else if (!entry.dir) {
-        Text(
-          text = buildFileMeta(entry.size, entry.modified),
-          style = MaterialTheme.typography.labelSmall,
-          color = Jn.Muted,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-      }
-    }
-  }
-}
-
-@Composable
-private fun EntryGridCard(
-  entry: RemoteEntry,
-  isStart: Boolean,
-  selected: Boolean = false,
-  thumbs: ThumbLoader,
-  thumbPx: Int,
-  onClick: () -> Unit,
-  onLongClick: () -> Unit,
-) {
-  val shape = RoundedCornerShape(Ui.KeyRadius)
-  val haptic = LocalHapticFeedback.current
-
-  Column(
-    modifier = Modifier
-      .fillMaxWidth()
-      .then(if (selected) Modifier.neuPressed(Ui.KeyRadius) else Modifier.neuRaised(Ui.KeyRadius, elevation = 4.dp))
-      .then(if (selected) Modifier.border(1.5.dp, Jn.Red, shape) else Modifier)
-      .clip(shape)
-      .combinedClickable(
-        onClick = onClick,
-        onLongClick = {
-          haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-          onLongClick()
-        },
-        onLongClickLabel = "Download or open",
-      )
-      .padding(10.dp),
-  ) {
-    Box(
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(104.dp)
-        .clip(RoundedCornerShape(8.dp))
-        .background(Jn.Black),
-      contentAlignment = Alignment.Center,
-    ) {
-      val thumb = if (entry.dir || isStart) null else rememberThumb(thumbs, entry, thumbPx)
-      if (thumb != null) {
-        Image(
-          bitmap = thumb,
-          contentDescription = null,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize(),
-        )
-      } else {
-        Icon(FileKinds.icon(entry, isStart), contentDescription = null, tint = Jn.White, modifier = Modifier.size(32.dp))
-      }
-    }
-    Spacer(Modifier.height(8.dp))
-    Text(
-      text = entry.name,
-      style = MaterialTheme.typography.bodyMedium,
-      color = Jn.White,
-      maxLines = 2,
-      overflow = TextOverflow.Ellipsis,
-    )
-    if (isStart && entry.dir && entry.size > 0L) {
-      Spacer(Modifier.height(4.dp))
-      DriveUsageBar(total = entry.size, free = entry.modified, compact = true)
-    } else if (!entry.dir) {
-      Spacer(Modifier.height(2.dp))
-      Text(
-        text = buildFileMeta(entry.size, entry.modified),
-        style = MaterialTheme.typography.labelSmall,
-        color = Jn.Muted,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-      )
-    }
-  }
-}
-
-@Composable
-private fun DriveUsageBar(total: Long, free: Long, compact: Boolean = false) {
-  val safeFree = free.coerceIn(0L, total)
-  val used = total - safeFree
-  val frac = (used.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f)
-  val pct = kotlin.math.round(frac * 100f).toInt()
-  val barColor = if (pct >= 90) Jn.Red else MaterialTheme.colorScheme.primary
-  Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-    LinearProgressIndicator(
-      progress = { frac },
-      modifier = Modifier
-        .fillMaxWidth()
-        .height(6.dp)
-        .clip(RoundedCornerShape(3.dp)),
-      color = barColor,
-      trackColor = Jn.Border,
-    )
-    Text(
-      text = "${FileKinds.formatSize(used)} / ${FileKinds.formatSize(total)}",
-      style = MaterialTheme.typography.labelSmall,
-      color = Jn.Muted,
-      maxLines = 1,
-      overflow = TextOverflow.Ellipsis,
-    )
-  }
 }
 
 private data class SheetAction(val icon: ImageVector, val label: String, val danger: Boolean = false, val onClick: () -> Unit)
@@ -913,7 +693,7 @@ private fun EntryMenu(
 
 /** Folder download progress / result card (bottom of the browser). */
 @Composable
-private fun FolderCard(f: FolderDownload) {
+internal fun FolderCard(f: FolderDownload) {
   val shape = RoundedCornerShape(Ui.KeyRadius)
   var showSkipped by remember(f.name) { mutableStateOf(false) }
   Column(
@@ -930,7 +710,7 @@ private fun FolderCard(f: FolderDownload) {
           FolderDownload.Phase.SCANNING -> "Counting: ${f.filesTotal} files, ${FileKinds.formatSize(f.bytesTotal)}"
           FolderDownload.Phase.CONFIRM -> "${f.filesTotal} files, ${FileKinds.formatSize(f.bytesTotal)}"
           FolderDownload.Phase.DOWNLOADING ->
-            "${f.filesDone} of ${f.filesTotal} files · ${FileKinds.formatSize(f.bytesDone)} of ${FileKinds.formatSize(f.bytesTotal)}"
+            "${f.filesDone} of ${f.filesTotal} files · ${f.info.line()}"
           else -> f.message
         }
         Text(
@@ -987,7 +767,7 @@ private fun FolderCard(f: FolderDownload) {
 }
 
 @Composable
-private fun FolderConfirmDialog(f: FolderDownload) {
+internal fun FolderConfirmDialog(f: FolderDownload) {
   val space = f.enoughSpace
   AlertDialog(
     onDismissRequest = { Transfers.confirmFolder(false) },
@@ -1028,38 +808,10 @@ internal fun TransferOverlay(
       .padding(horizontal = 14.dp, vertical = 10.dp),
   ) {
     when (state) {
-      is TransferState.Sending -> {
-        Text(
-          text = "Sending ${state.name} (${state.index}/${state.count})",
-          style = MaterialTheme.typography.bodySmall,
-          color = Jn.White,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(6.dp))
-        LinearProgressIndicator(
-          progress = { state.progress },
-          modifier = Modifier.fillMaxWidth(),
-          color = Jn.Red,
-          trackColor = Jn.Border,
-        )
-      }
-      is TransferState.Receiving -> {
-        Text(
-          text = state.name,
-          style = MaterialTheme.typography.bodySmall,
-          color = Jn.White,
-          maxLines = 1,
-          overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(6.dp))
-        LinearProgressIndicator(
-          progress = { state.progress },
-          modifier = Modifier.fillMaxWidth(),
-          color = Jn.Red,
-          trackColor = Jn.Border,
-        )
-      }
+      is TransferState.Sending ->
+        Running("Sending ${state.name}" + if (state.count > 1) " (${state.index} of ${state.count})" else "", state.info)
+      is TransferState.Receiving ->
+        Running(state.name + if (state.count > 1) " (${state.index} of ${state.count})" else "", state.info)
       is TransferState.Done -> {
         val context = LocalContext.current
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1091,6 +843,25 @@ internal fun TransferOverlay(
   }
 }
 
+/** Name, progress bar, then size, percent, speed and time left, with Cancel. */
+@Composable
+private fun Running(title: String, info: com.pcremote.app.data.TransferInfo?) {
+  val queued by Transfers.queued.collectAsState()
+  Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.weight(1f)) {
+      Text(title, style = MaterialTheme.typography.bodyMedium, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+      if (info != null) Text(
+        info.line() + if (queued > 0) " · $queued more waiting" else "",
+        style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 2, overflow = TextOverflow.Ellipsis,
+      )
+    }
+    if (info != null) TextButton(onClick = { Transfers.cancel() }) { Text("Cancel", color = Jn.Red) }
+  }
+  Spacer(Modifier.height(6.dp))
+  if (info == null || info.waiting || info.total <= 0) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Jn.Red, trackColor = Jn.Border)
+  else LinearProgressIndicator(progress = { info.progress }, modifier = Modifier.fillMaxWidth(), color = Jn.Red, trackColor = Jn.Border)
+}
+
 private fun openPhoneDownloads(context: Context) {
   runCatching {
     context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -1099,9 +870,3 @@ private fun openPhoneDownloads(context: Context) {
   }
 }
 
-private fun buildFileMeta(size: Long, modifiedSec: Long): String {
-  val sizeText = FileKinds.formatSize(size)
-  if (modifiedSec <= 0L) return sizeText
-  val dateText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(modifiedSec * 1000L))
-  return "$sizeText · $dateText"
-}
