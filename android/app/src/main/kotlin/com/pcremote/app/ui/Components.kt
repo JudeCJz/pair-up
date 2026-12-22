@@ -305,7 +305,7 @@ fun statusColor(state: LinkState): Color {
 
 fun statusText(state: LinkState, @Suppress("UNUSED_PARAMETER") caps: Int = 0): String = when (state) {
   // v1.4 B: " · USB" while the saved PC is reached over the USB cable.
-  is LinkState.Online -> (if (state.rttMs <= STRONG_RTT_MS) "Connected" else "Weak connection") + " · ${state.rttMs} ms" +
+  is LinkState.Online -> strengthWord(App.instance.conn.strength.value) + " connection · ${state.rttMs} ms" +
     (if (com.pcremote.app.net.Discovery.viaUsb) " · USB" else if (com.pcremote.app.App.instance.conn.viaInternet) " · Internet" else "")
   LinkState.Idle -> if (App.instance.conn.userDisconnected.value) "Disconnected" else "Connecting…"
   LinkState.Connecting -> "Connecting…"
@@ -313,27 +313,40 @@ fun statusText(state: LinkState, @Suppress("UNUSED_PARAMETER") caps: Int = 0): S
   LinkState.Unauthorized -> "Needs pairing"
 }
 
-/** Round trip at or under this is a strong (green) link; above it is weak (orange). */
-const val STRONG_RTT_MS = 80
+/** Weak to strong. In between, the color is mixed, so it glides with the link. */
+private val LinkColors = listOf(
+  Color(0xFFEF4444), Color(0xFFF97316), Color(0xFFF59E0B), Color(0xFFEAB308), Color(0xFFA3D91B), Color(0xFF22C55E),
+)
 
-private val LinkGreen = Color(0xFF22C55E)
-private val LinkOrange = Color(0xFFF59E0B)
-private val LinkRed = Color(0xFFEF4444)
+/** [strength] 0..1 (see Connection.strength) as a color from red over orange and yellow to green. */
+fun strengthColor(strength: Float): Color {
+  val at = strength.coerceIn(0f, 1f) * LinkColors.lastIndex
+  val i = at.toInt().coerceAtMost(LinkColors.lastIndex - 1)
+  return androidx.compose.ui.graphics.lerp(LinkColors[i], LinkColors[i + 1], at - i)
+}
 
-/** Green = strong link, orange = weak or still connecting, red = nothing (lost, unpaired, disconnected). */
-fun linkColor(state: LinkState, userDisconnected: Boolean): Color = when (state) {
-  is LinkState.Online -> if (state.rttMs <= STRONG_RTT_MS) LinkGreen else LinkOrange
-  LinkState.Connecting -> LinkOrange
-  LinkState.Idle -> if (userDisconnected) LinkRed else LinkOrange
-  LinkState.Lost, LinkState.Unauthorized -> LinkRed
+private fun strengthWord(s: Float) = when {
+  s >= 0.75f -> "Excellent"
+  s >= 0.5f -> "Good"
+  s >= 0.3f -> "Fair"
+  else -> "Weak"
+}
+
+/** The link's color: by strength while online, orange while connecting, red when there is none. */
+fun linkColor(state: LinkState, userDisconnected: Boolean, strength: Float): Color = when (state) {
+  is LinkState.Online -> strengthColor(strength)
+  LinkState.Connecting -> LinkColors[2]
+  LinkState.Idle -> if (userDisconnected) LinkColors[0] else LinkColors[2]
+  LinkState.Lost, LinkState.Unauthorized -> LinkColors[0]
 }
 
 /** Connection dot with a soft glow in the link colour; pulses while connecting. [size] = the solid core. */
 @Composable
 fun StatusDot(state: LinkState, size: Dp = 10.dp) {
   val userOff by App.instance.conn.userDisconnected.collectAsState()
-  val target = linkColor(state, userOff)
-  val color by animateColorAsState(target, label = "link-color")
+  val strength by App.instance.conn.strength.collectAsState()
+  // Slow on purpose: answers come once a second, and the color should drift, not jump.
+  val color by animateColorAsState(linkColor(state, userOff, strength), tween(900), label = "link-color")
   val connecting = state == LinkState.Connecting || (state == LinkState.Idle && !userOff)
   val glow = if (connecting) {
     val t = rememberInfiniteTransition(label = "link-pulse")

@@ -94,6 +94,24 @@ pub fn list() -> Vec<Win> {
         .collect()
 }
 
+/// Full path of the program a listed window belongs to.
+pub fn program_of(id: u64) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    let (_, pid) = switchable(id as usize as HWND)?;
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut n) != 0;
+        CloseHandle(h);
+        ok.then(|| String::from_utf16_lossy(&buf[..n as usize]))
+    }
+}
+
 fn put_str(out: &mut Vec<u8>, s: &str) {
     let mut n = s.len().min(600);
     while !s.is_char_boundary(n) {

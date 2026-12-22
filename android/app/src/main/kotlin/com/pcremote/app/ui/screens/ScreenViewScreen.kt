@@ -127,6 +127,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.pcremote.app.data.GamepadProfiles
 import com.pcremote.app.net.DrawClient
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TextFields
+import com.pcremote.app.ui.Jn
 import com.pcremote.app.net.PadState
 import com.pcremote.app.net.SecureSocket
 import com.pcremote.app.ui.settings
@@ -506,6 +511,9 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   var status by remember { mutableStateOf<String?>("Connecting…") }
   var half by rememberSaveable { mutableStateOf(true) }
   var typing by rememberSaveable { mutableStateOf(false) }
+  // The full PC keyboard under the picture, and the search panel (apps + open windows) over it.
+  var keysOn by rememberSaveable { mutableStateOf(false) }
+  var appsOpen by rememberSaveable { mutableStateOf(false) }
   // Mouse mode: relative pointer (moves with the finger), tap = click, hold = right click,
   // tap + touch again and move = drag, pinch zooms the picture.
   // Touch mode: fingers go to Windows as real multi-touch (pinch/scroll/swipe inside PC apps).
@@ -628,6 +636,8 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
 
   BackHandler(onBack = {
     when {
+      appsOpen -> appsOpen = false
+      keysOn && !dockOpen && !colorsOpen -> keysOn = false
       dockOpen || colorsOpen -> { dockOpen = false; colorsOpen = false }
       typing -> typing = false
       drawMode -> drawMode = false
@@ -711,8 +721,9 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
     return Offset(p.x.coerceIn(-maxX, maxX), p.y.coerceIn(-maxY, maxY))
   }
 
+  Column(Modifier.fillMaxSize().background(Color.Black)) {
   Box(
-    Modifier.fillMaxSize().background(Color.Black)
+    Modifier.fillMaxWidth().weight(1f).background(Color.Black)
       .onSizeChanged { area = it }
       .pointerInput(Unit) {
         val slop = viewConfiguration.touchSlop
@@ -720,11 +731,12 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
           val first = awaitFirstDown(requireUnconsumed = false)
           // Started on the dock or the typing bar (they claim their touches): never for the PC.
           if (first.isConsumed) return@awaitEachGesture
-          if (dockOpen || colorsOpen || typing) {
+          if (dockOpen || colorsOpen || typing || appsOpen) {
             // Touching outside the open dock / typing bar just closes it; nothing reaches the PC.
             dockOpen = false
             colorsOpen = false
             typing = false
+            appsOpen = false
             first.consume()
             while (true) {
               val ev = awaitPointerEvent()
@@ -1096,9 +1108,37 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
       )
     }
 
+    if (appsOpen) {
+      Surface(
+        modifier = Modifier.align(Alignment.CenterStart).windowInsetsPadding(WindowInsets.displayCutout)
+          .imePadding().padding(8.dp).widthIn(max = 430.dp).fillMaxHeight().claimTouches(),
+        shape = RoundedCornerShape(18.dp),
+        color = Jn.Black.copy(alpha = 0.94f),
+      ) {
+        com.pcremote.app.tasks.AppsPanel(onClose = { appsOpen = false }) { name ->
+          appsOpen = false
+          toast = "Opening ${name.take(30)}"
+        }
+      }
+    }
+
     val soundOn = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting
     val items = buildList {
       add(DockItem(Icons.Filled.Close, "Exit screen view") { dockOpen = false; onExit() })
+      add(DockItem(Icons.Filled.Search, "Search apps and windows", active = appsOpen) {
+        appsOpen = !appsOpen
+        typing = false
+        keysOn = false
+        drawMode = false
+        dockOpen = false
+      })
+      add(DockItem(Icons.Filled.Keyboard, if (keysOn) "Hide PC keyboard" else "PC keyboard with F keys", active = keysOn) {
+        keysOn = !keysOn
+        typing = false
+        appsOpen = false
+        gamepadOn = false
+        dockOpen = false
+      })
       add(DockItem(
         if (touchMode) Icons.Filled.TouchApp else Icons.Filled.Mouse,
         if (touchMode) "Touch mode (tap for mouse mode)" else "Mouse mode (tap for touch mode)",
@@ -1138,12 +1178,14 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
         half = !half
         dockOpen = false
       })
-      add(DockItem(Icons.Filled.Keyboard, if (typing) "Hide keyboard" else "Type on the PC", active = typing) {
+      add(DockItem(Icons.Filled.TextFields, if (typing) "Hide phone keyboard" else "Type with the phone keyboard", active = typing) {
         typing = !typing
+        appsOpen = false
         dockOpen = false
       })
       add(DockItem(Icons.Filled.SportsEsports, if (gamepadOn) "Hide gamepad" else "Gamepad overlay", active = gamepadOn) {
         gamepadOn = !gamepadOn
+        keysOn = false
         dockOpen = false
       })
       if (displays.size > 1) {
@@ -1192,6 +1234,10 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
       onExitDraw = { drawMode = false; colorsOpen = false },
       haptic = { haptic() },
     )
+  }
+  if (keysOn) ScreenKeyboard(
+    Modifier.fillMaxWidth().fillMaxHeight(0.5f).windowInsetsPadding(WindowInsets.displayCutout),
+  )
   }
 }
 

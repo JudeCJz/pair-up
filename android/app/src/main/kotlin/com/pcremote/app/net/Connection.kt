@@ -95,6 +95,8 @@ object Proto {
   const val STREAM_MIXER = 28
   /** Remote terminal (PowerShell / cmd). */
   const val STREAM_TERM = 29
+  /** Start menu apps with icons. */
+  const val STREAM_APPS = 30
   const val STREAM_PROJECT = 12
   /** v1.4.2: draw over the PC screen (see PROTOCOL.md, stream kind 13). */
   const val STREAM_DRAW = 13
@@ -169,6 +171,20 @@ sealed interface LinkState {
   data object Unauthorized : LinkState
 }
 
+object LinkQuality {
+  private const val BEST_MS = 12f
+  private const val WORST_MS = 700f
+
+  /**
+   * 0..1. Logarithmic, because 20 -> 60 ms is felt as much as 200 -> 600 ms. From 1.5 s without an
+   * answer (they come every second) it sinks to 0 until the link counts as lost at 3.5 s.
+   */
+  fun of(ms: Float, silentMs: Long): Float {
+    val byTime = 1f - kotlin.math.ln(ms.coerceIn(BEST_MS, WORST_MS) / BEST_MS) / kotlin.math.ln(WORST_MS / BEST_MS)
+    return byTime * (1f - ((silentMs - 1500) / 2000f).coerceIn(0f, 1f))
+  }
+}
+
 data class MediaInfo(val volume: Int, val muted: Boolean, val playing: Boolean, val title: String, val artist: String)
 
 /** PC status. Unknown values are null (no battery, no NVIDIA GPU). */
@@ -209,6 +225,27 @@ data class PcStats(
 class Connection(private val context: Context) {
   private val _state = MutableStateFlow<LinkState>(LinkState.Idle)
   val state: StateFlow<LinkState> = _state.asStateFlow()
+
+  private val _strength = MutableStateFlow(0f)
+  /**
+   * How good the link is right now, 1 = as good as it gets, 0 = gone: from the answer time
+   * (smoothed, so one slow answer doesn't flash), how much it jumps around, and answers that
+   * fail to arrive. Drives the color of the connection dot.
+   */
+  val strength: StateFlow<Float> = _strength.asStateFlow()
+  private var avgRtt = 0f
+  private var jitter = 0f
+
+  /** [silentMs] = time since the last answer. */
+  private fun rate(rtt: Int?, silentMs: Long) {
+    if (rtt != null) {
+      val r = rtt.toFloat()
+      if (avgRtt == 0f) avgRtt = r
+      jitter += (kotlin.math.abs(r - avgRtt) - jitter) * 0.25f
+      avgRtt += (r - avgRtt) * 0.3f
+    }
+    _strength.value = LinkQuality.of(avgRtt + jitter, silentMs)
+  }
 
   private val _caps = MutableStateFlow(0)
   /**
@@ -275,6 +312,9 @@ class Connection(private val context: Context) {
         lastPong = 0
         lastUdpPong = 0
         startedAt = SystemClock.elapsedRealtime()
+        avgRtt = 0f
+        jitter = 0f
+        _strength.value = 0f
         RelayClient.resetBackoff()
         _state.value = LinkState.Connecting
         holdWifi(true)
@@ -364,6 +404,7 @@ class Connection(private val context: Context) {
       ensureRelay()
       if (RelayClient.isConnected) RelayClient.sendUdp(pingPkt)
     }
+    if (lastPong != 0L) rate(null, silentFor)
     val relayStarting = _state.value is LinkState.Connecting && lastPong == 0L && RelayClient.isConnecting && silentFor < 10_000
     if (silentFor > 3500 && _state.value !is LinkState.Unauthorized && !relayStarting) {
       _state.value = LinkState.Lost
@@ -421,6 +462,7 @@ class Connection(private val context: Context) {
           viaInternet = true
         }
         lastPong = now
+        rate(rtt, 0)
         _state.value = LinkState.Online(rtt)
       }
       Proto.ACK -> pending.remove(s)
@@ -621,9 +663,8 @@ class Connection(private val context: Context) {
 
 internal fun keepRelayAlive(): Boolean =
   com.pcremote.app.SpeakerService.isOn ||
-    // Webcam / casting run on in the background, and a shell should survive a look at another app.
+    // Webcam / casting run on in the background.
     com.pcremote.app.projector.Projector.running ||
-    com.pcremote.app.tasks.Terminal.state.value != com.pcremote.app.tasks.Terminal.State.OFF ||
     com.pcremote.app.data.Transfers.state.value.let {
       it is com.pcremote.app.data.TransferState.Sending || it is com.pcremote.app.data.TransferState.Receiving
     } ||

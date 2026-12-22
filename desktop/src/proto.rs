@@ -128,6 +128,8 @@ pub const STREAM_WINDOWS: u8 = 27;
 pub const STREAM_MIXER: u8 = 28;
 /// Remote terminal in a pseudo console. See term.rs.
 pub const STREAM_TERM: u8 = 29;
+/// Start menu apps with icons. See apps.rs.
+pub const STREAM_APPS: u8 = 30;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

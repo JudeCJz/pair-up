@@ -2,7 +2,6 @@ package com.pcremote.app.tasks
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -39,6 +38,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.compose.LifecycleStartEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -67,138 +76,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.pcremote.app.net.Proto
-import com.pcremote.app.net.SecureSocket
-import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Jn
 import com.pcremote.app.ui.app
 import com.pcremote.app.ui.rememberHaptic
-import java.io.EOFException
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-import java.util.concurrent.LinkedBlockingQueue
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-
-/**
- * The running shell (stream kind 29). Lives outside the page, so a long command keeps going while
- * the user looks at another page; it ends with the End button or when the link drops.
- */
-object Terminal {
-  enum class State { OFF, STARTING, RUNNING }
-
-  val state = MutableStateFlow(State.OFF)
-  /** Why the last shell ended, for the page. */
-  val note = MutableStateFlow<String?>(null)
-  /** Goes up when the screen changed (at most every 16 ms worth of reads). */
-  val version = MutableStateFlow(0)
-  var shell = 0
-    private set
-
-  private val lock = Any()
-  private var screen = TermScreen(48, 30)
-  private var session: Session? = null
-
-  private class Session(val out: LinkedBlockingQueue<ByteArray> = LinkedBlockingQueue()) {
-    @Volatile var socket: SecureSocket? = null
-    @Volatile var ended = false
-  }
-
-  fun <T> read(f: (TermScreen) -> T): T = synchronized(lock) { f(screen) }
-
-  fun start(context: Context, shell: Int, cols: Int, rows: Int) {
-    stop(null)
-    this.shell = shell
-    val s = Session()
-    synchronized(lock) { screen = TermScreen(cols, rows) }
-    session = s
-    note.value = null
-    state.value = State.STARTING
-    version.value++
-    Thread({ run(context.applicationContext, s, cols, rows) }, "pcremote-term").apply { isDaemon = true }.start()
-  }
-
-  fun stop(why: String? = null) {
-    val s = session ?: return
-    session = null
-    s.ended = true
-    s.out.offer(ByteArray(0))
-    Thread({ runCatching { s.socket?.close() } }, "pcremote-term-close").start()
-    note.value = why
-    state.value = State.OFF
-  }
-
-  fun send(text: String) {
-    if (text.isNotEmpty()) session?.out?.offer(byteArrayOf(1) + text.toByteArray(Charsets.UTF_8))
-  }
-
-  fun resize(cols: Int, rows: Int) {
-    val changed = synchronized(lock) { (screen.cols != cols || screen.rows != rows).also { screen.resize(cols, rows) } }
-    if (!changed) return
-    version.value++
-    session?.out?.offer(ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put(2).putShort(cols.toShort()).putShort(rows.toShort()).array())
-  }
-
-  private fun run(context: Context, s: Session, cols: Int, rows: Int) {
-    fun end(why: String) { if (session === s) stop(why) }
-    var answered = false
-    try {
-      val sock = Streams.open(context, Proto.STREAM_TERM)
-      s.socket = sock
-      if (s.ended) { sock.close(); return }
-      sock.setReadTimeout(15_000)
-      sock.send(ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).put(shell.toByte()).putShort(cols.toShort()).putShort(rows.toShort()).array())
-      val first = sock.recv()
-      answered = true
-      when (first.firstOrNull()?.toInt()) {
-        0 -> {}
-        -1 -> return end("Turned off on the PC. In its tray menu: Settings, \"Allow files, commands and terminal\".")
-        else -> return end(String(first, 1, maxOf(0, first.size - 1), Charsets.UTF_8).ifEmpty { "The PC couldn't start it" })
-      }
-      sock.setReadTimeout(0)
-      if (session === s) state.value = State.RUNNING
-      Thread({
-        try {
-          while (true) {
-            val m = s.out.take()
-            if (s.ended) break
-            sock.send(m)
-          }
-        } catch (_: Exception) {
-        }
-      }, "pcremote-term-tx").apply { isDaemon = true }.start()
-      while (!s.ended) {
-        val f = sock.recv()
-        when (f.firstOrNull()?.toInt()) {
-          1 -> {
-            val reply = synchronized(lock) {
-              if (session !== s) return
-              screen.feed(String(f, 1, f.size - 1, Charsets.UTF_8))
-              screen.replies.toString().also { screen.replies.clear() }
-            }
-            send(reply)
-            version.value++
-          }
-          2 -> return end("The shell ended")
-        }
-      }
-    } catch (_: Streams.NotPaired) {
-      end("Pair with a PC first")
-    } catch (_: EOFException) {
-      end(if (answered) "The shell ended" else "Update PC Remote on the PC to use the terminal")
-    } catch (_: Exception) {
-      end(if (answered) "Lost the connection to the PC" else "Can't reach the PC")
-    } finally {
-      runCatching { s.socket?.close() }
-    }
-  }
-}
 
 private val TermBack = Color(0xFF0B0C0E)
 private val TermText = Color(0xFFDADDE1)
 
-/** Remote terminal: PowerShell or cmd on the PC, over the local network or the internet. */
+/**
+ * Remote terminal: the PC's shells as tabs, over the local network or the internet. They run on
+ * the PC, so leaving this page or losing the link never ends one.
+ */
 @Composable
 fun TerminalScreen(onBack: () -> Unit) {
   val context = LocalContext.current
@@ -208,8 +98,45 @@ fun TerminalScreen(onBack: () -> Unit) {
   val haptic = rememberHaptic()
   var input by rememberSaveable { mutableStateOf("") }
   var fontSp by rememberSaveable { mutableIntStateOf(12) }
-  var grid by remember { mutableStateOf(48 to 30) }
   val history = remember { ArrayList<String>() }
+  val sessions by Terminal.sessions.collectAsState()
+  val current by Terminal.current.collectAsState()
+  val scope = rememberCoroutineScope()
+  var choosing by remember { mutableStateOf(false) }
+  var checked by remember { mutableStateOf(false) }
+  var busy by remember { mutableStateOf(false) }
+
+  // Back on the page (or in the app): straight to the shell that was open, else the newest one.
+  LifecycleStartEffect(Unit) {
+    val job = scope.launch {
+      if (Terminal.current.value != 0) Terminal.open(context, Terminal.current.value)
+      while (true) {
+        val ok = withContext(Dispatchers.IO) { Terminal.refresh(context) }
+        if (ok && !checked) {
+          if (Terminal.state.value == Terminal.State.OFF) Terminal.sessions.value.lastOrNull()?.let { Terminal.open(context, it.id) }
+        }
+        checked = true
+        delay(4000)
+      }
+    }
+    onStopOrDispose { job.cancel(); Terminal.detach() }
+  }
+
+  fun start(shell: Int) { choosing = false; Terminal.open(context, 0, shell) }
+
+  fun end(id: Int) {
+    if (busy) return
+    busy = true
+    scope.launch {
+      if (id == current) Terminal.detach()
+      withContext(Dispatchers.IO) { Terminal.end(context, id) }
+      if (id == Terminal.current.value) {
+        Terminal.current.value = 0
+        Terminal.sessions.value.lastOrNull()?.let { Terminal.open(context, it.id) }
+      }
+      busy = false
+    }
+  }
   BackHandler(onBack = onBack)
 
   fun submit() {
@@ -222,11 +149,7 @@ fun TerminalScreen(onBack: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
       Row(Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
-        Text(
-          if (state == Terminal.State.OFF) "Terminal" else if (Terminal.shell == 1) "cmd" else "PowerShell",
-          maxLines = 1,
-          style = MaterialTheme.typography.titleSmall, color = Jn.White, modifier = Modifier.weight(1f),
-        )
+        Text("Terminal", maxLines = 1, style = MaterialTheme.typography.titleSmall, color = Jn.White, modifier = Modifier.weight(1f))
         TextButton(onClick = { fontSp = (fontSp - 1).coerceAtLeast(8) }, modifier = Modifier.width(48.dp)) { Text("A-", color = Jn.Muted) }
         TextButton(onClick = { fontSp = (fontSp + 1).coerceAtMost(20) }, modifier = Modifier.width(48.dp)) { Text("A+", color = Jn.Muted) }
         IconButton(onClick = {
@@ -234,7 +157,42 @@ fun TerminalScreen(onBack: () -> Unit) {
           context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
           Toast.makeText(context, "Output copied", Toast.LENGTH_SHORT).show()
         }) { Icon(Icons.Filled.ContentCopy, "Copy everything", tint = Jn.Muted) }
-        if (state != Terminal.State.OFF) IconButton(onClick = { Terminal.stop("Ended") }) { Icon(Icons.Filled.Close, "End the shell", tint = Jn.Red) }
+        if (current != 0) IconButton(onClick = {
+          val id = current
+          scope.launch {
+            val ok = withContext(Dispatchers.IO) { Terminal.showOnPc(context, id) }
+            Toast.makeText(context, if (ok) "Open on the PC. Both show the same terminal." else "Couldn't open it on the PC", Toast.LENGTH_SHORT).show()
+          }
+        }) {
+          val onPc = sessions.any { it.id == current && it.onPc }
+          Icon(Icons.Filled.DesktopWindows, "Show this terminal on the PC", tint = if (onPc) Jn.Red else Jn.White)
+        }
+      }
+
+      // One tab per shell.
+      if (sessions.isNotEmpty() || current != 0) Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+      ) {
+        sessions.forEachIndexed { i, t ->
+          val active = t.id == current
+          Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).background(if (active) TermBack else Jn.Card)
+              .clickable { if (!active || state == Terminal.State.OFF) Terminal.open(context, t.id) },
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            Text(
+              "${i + 1}  ${if (t.shell == 1) "cmd" else "PowerShell"}", maxLines = 1,
+              color = if (active) Jn.Red else Jn.Muted, style = MaterialTheme.typography.labelMedium,
+              modifier = Modifier.padding(start = 12.dp, top = 9.dp, bottom = 9.dp),
+            )
+            Icon(
+              Icons.Filled.Close, "End terminal ${i + 1}", tint = Jn.Muted,
+              modifier = Modifier.clickable { end(t.id) }.padding(9.dp).size(14.dp),
+            )
+          }
+        }
+        IconButton(onClick = { choosing = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Filled.Add, "New terminal", tint = Jn.White) }
       }
 
       BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(TermBack).padding(horizontal = 6.dp, vertical = 4.dp)) {
@@ -246,23 +204,28 @@ fun TerminalScreen(onBack: () -> Unit) {
         val rows = (constraints.maxHeight / cell.height.coerceAtLeast(1)).coerceIn(5, 100)
         LaunchedEffect(cols, rows) {
           delay(150) // the keyboard sliding in changes the height many times
-          grid = cols to rows
           Terminal.resize(cols, rows)
         }
-        Output(style)
-        if (state == Terminal.State.OFF) {
+        Output(style, with(density) { (cell.width / 20f).toDp() })
+        if ((state == Terminal.State.OFF && checked) || choosing) {
           Column(
             Modifier.align(Alignment.Center).clip(RoundedCornerShape(14.dp)).background(Jn.Card).padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp),
           ) {
-            note?.let { Text(it, color = Jn.Muted, style = MaterialTheme.typography.bodyMedium) }
+            Text(
+              (if (choosing) null else note) ?: "New terminal", color = Jn.Muted, style = MaterialTheme.typography.bodyMedium,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-              TextButton(onClick = { Terminal.start(context, 0, grid.first, grid.second) }) { Text("PowerShell", color = Jn.Red) }
-              TextButton(onClick = { Terminal.start(context, 1, grid.first, grid.second) }) { Text("Command Prompt", color = Jn.Red) }
+              TextButton(onClick = { start(0) }) { Text("PowerShell", color = Jn.Red) }
+              TextButton(onClick = { start(1) }) { Text("Command Prompt", color = Jn.Red) }
+              if (choosing) TextButton(onClick = { choosing = false }) { Text("Cancel", color = Jn.Muted) }
             }
           }
-        } else if (state == Terminal.State.STARTING) {
-          Text("Starting…", color = Jn.Muted, modifier = Modifier.align(Alignment.Center))
+        } else if (state != Terminal.State.RUNNING) {
+          Text(
+            "Connecting…", color = Jn.White,
+            modifier = Modifier.align(Alignment.TopEnd).clip(RoundedCornerShape(8.dp)).background(Jn.Card).padding(horizontal = 10.dp, vertical = 5.dp),
+          )
         }
       }
 
@@ -351,16 +314,18 @@ private fun Key(label: String, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Output(style: TextStyle) {
+private fun Output(style: TextStyle, cellWidth: Dp) {
   // A snapshot of the lines, at most 30 times a second: a program printing nonstop must not
   // keep the phone busy drawing.
   var shown by remember { mutableStateOf(emptyList<AnnotatedString>()) }
+  var cols by remember { mutableIntStateOf(1) }
   LaunchedEffect(Unit) {
     var last = -1
     while (true) {
       Terminal.version.first { it != last }
       last = Terminal.version.value
       shown = Terminal.read { t ->
+        cols = t.cols
         val end = (t.lines.indexOfLast { it.used() > 0 } + 1).coerceAtLeast(t.lines.size - t.rows + t.y + 1)
         val cursorLine = t.lines.size - t.rows + t.y
         List(end) { i -> render(t.lines[i], if (i == cursorLine && Terminal.state.value == Terminal.State.RUNNING) t.x else -1) }
@@ -379,10 +344,14 @@ private fun Output(style: TextStyle) {
       if (n > 0 && atEnd) list.scrollToItem(n - 1)
     }
   }
-  SelectionContainer {
-    LazyColumn(Modifier.fillMaxSize(), state = list) {
+  // Wider than the phone only while the window on the PC decides the size: then it scrolls sideways.
+  BoxWithConstraints(Modifier.fillMaxSize()) {
+  val width = maxOf(maxWidth, cellWidth * cols)
+  Box(Modifier.fillMaxSize().horizontalScroll(rememberScrollState())) { SelectionContainer {
+    LazyColumn(Modifier.width(width).fillMaxHeight(), state = list) {
       items(shown.size) { Text(shown.getOrNull(it) ?: AnnotatedString(""), style = style, maxLines = 1, softWrap = false) }
     }
+  } }
   }
 }
 

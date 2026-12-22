@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 //! PC Remote desktop companion: a tiny tray app that receives input from the phone.
 
+mod apps;
 mod audio;
 mod camera;
 mod clip;
@@ -108,6 +109,7 @@ fn main() {
             unlock::ARG_INSTALL => std::process::exit(unlock::install() as i32),
             unlock::ARG_REMOVE => std::process::exit(unlock::remove() as i32),
             update::ARG_TEST => return,
+            term::ARG_VIEW => return term::run_viewer(&std::env::args().nth(2).unwrap_or_default()),
             update::ARG_APPLY => {
                 let target = std::env::args_os().nth(2).unwrap_or_default();
                 std::process::exit(update::apply(std::path::Path::new(&target)) as i32)

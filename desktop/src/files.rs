@@ -340,7 +340,17 @@ pub fn thumbnail_png(path: &str, size: i32) -> Option<Vec<u8>> {
                 }
             })
             .ok()?;
-        let hbmp = hbmp.0 as HBITMAP;
+        hbitmap_png(hbmp.0 as HBITMAP)
+    }
+}
+
+/// A bitmap from the shell as PNG; frees it.
+///
+/// # Safety
+/// `hbmp` must be a bitmap handle this call may take over.
+pub unsafe fn hbitmap_png(hbmp: windows_sys::Win32::Graphics::Gdi::HBITMAP) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    unsafe {
         let mut bm: BITMAP = std::mem::zeroed();
         let ok = GetObjectW(hbmp as HGDIOBJ, std::mem::size_of::<BITMAP>() as i32, &mut bm as *mut _ as *mut _) != 0;
         let (w, h) = (bm.bmWidth, bm.bmHeight.abs());

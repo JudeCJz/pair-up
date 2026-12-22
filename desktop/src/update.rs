@@ -179,11 +179,11 @@ fn run(shared: &Arc<Mutex<Shared>>, manual: bool) {
         let _ = std::fs::remove_file(&staged);
         return say("The new version doesn't start on this PC. Nothing was changed.");
     }
-    // Never cut off a phone that is controlling this PC.
+    // Never cut off a phone that is controlling this PC, or a terminal it left running.
     loop {
         let (busy, on) = {
             let sh = shared.lock().unwrap();
-            (!sh.connected.is_empty(), sh.cfg.auto_update)
+            (!sh.connected.is_empty() || crate::term::active(), sh.cfg.auto_update)
         };
         if manual || (on && !busy) {
             break;

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -29,7 +28,6 @@ import androidx.compose.material.icons.filled.CropSquare
 import androidx.compose.material.icons.filled.FilterNone
 import androidx.compose.material.icons.filled.Minimize
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -38,7 +36,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -58,14 +55,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.pcremote.app.data.Vk
-import com.pcremote.app.net.PcApp
 import com.pcremote.app.net.Proto
 import com.pcremote.app.net.Streams
 import com.pcremote.app.ui.Jn
@@ -84,9 +79,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** One open PC window (stream kind 27). */
 data class PcWindow(val id: Long, val minimized: Boolean, val maximized: Boolean, val front: Boolean, val title: String, val app: String)
 
-private object WinAction { const val FOCUS = 0; const val MINIMIZE = 1; const val MAXIMIZE = 2; const val CLOSE = 3 }
+internal object WinAction { const val FOCUS = 0; const val MINIMIZE = 1; const val MAXIMIZE = 2; const val CLOSE = 3 }
 
-private fun parseWindows(r: ByteArray): List<PcWindow> {
+internal fun parseWindows(r: ByteArray): List<PcWindow> {
   if (r.isEmpty() || r[0].toInt() != 0) throw java.io.IOException("The PC couldn't list its windows")
   val bb = ByteBuffer.wrap(r).order(ByteOrder.LITTLE_ENDIAN)
   bb.position(1)
@@ -104,7 +99,7 @@ private fun parseWindows(r: ByteArray): List<PcWindow> {
   }
 }
 
-private fun actionRequest(id: Long, action: Int): ByteArray =
+internal fun actionRequest(id: Long, action: Int): ByteArray =
   ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN).put(1).putLong(id).put(action.toByte()).array()
 
 /**
@@ -126,11 +121,6 @@ fun WindowsScreen(onBack: () -> Unit) {
   var busy by remember { mutableStateOf<Long?>(null) }
   var confirmClose by remember { mutableStateOf<PcWindow?>(null) }
   val refresh = remember { Channel<Unit>(Channel.CONFLATED) }
-
-  var apps by remember { mutableStateOf<List<PcApp>?>(null) }
-  var appsError by remember { mutableStateOf<String?>(null) }
-  var query by rememberSaveable { mutableStateOf("") }
-  var appsTry by remember { mutableStateOf(0) }
 
   BackHandler(onBack = onBack)
 
@@ -160,20 +150,6 @@ fun WindowsScreen(onBack: () -> Unit) {
     }
   }
 
-  // Apps load once, the first time the tab is opened.
-  LaunchedEffect(tab, appsTry) {
-    if (tab != 1 || apps != null) return@LaunchedEffect
-    try {
-      val list = withContext(Dispatchers.IO) { Streams.listApps(context) }
-      apps = list
-      appsError = if (list.isEmpty()) "No apps listed. Turn on \"Allow phones to browse and download files\" in the PC tray menu." else null
-    } catch (e: CancellationException) {
-      throw e
-    } catch (_: Exception) {
-      appsError = "Can't reach the PC"
-    }
-  }
-
   fun act(w: PcWindow, action: Int) {
     busy = w.id
     scope.launch {
@@ -194,17 +170,6 @@ fun WindowsScreen(onBack: () -> Unit) {
       }
       msg?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
       refresh.trySend(Unit)
-    }
-  }
-
-  fun launch(a: PcApp) {
-    scope.launch {
-      val ok = runCatching { withContext(Dispatchers.IO) { Streams.launchApp(context, a.path) } }.getOrDefault(false)
-      Toast.makeText(context, if (ok) "Opening ${a.name}" else "Couldn't open ${a.name}", Toast.LENGTH_SHORT).show()
-      if (ok) {
-        kotlinx.coroutines.delay(1500)
-        refresh.trySend(Unit)
-      }
     }
   }
 
@@ -257,37 +222,8 @@ fun WindowsScreen(onBack: () -> Unit) {
           }
         }
       } else {
-        OutlinedTextField(
-          value = query, onValueChange = { query = it.take(60) },
-          placeholder = { Text("Search apps") },
-          leadingIcon = { Icon(Icons.Filled.Search, null) },
-          trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Clear search") } },
-          singleLine = true,
-          keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-          modifier = Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding, vertical = 4.dp),
-        )
-        val list = apps
-        val shown = remember(list, query) {
-          val q = query.trim()
-          list.orEmpty().filter { q.isEmpty() || it.name.contains(q, ignoreCase = true) }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-          when {
-            list == null && appsError == null -> CircularProgressIndicator(Modifier.size(28.dp).align(Alignment.Center), color = Jn.Red, strokeWidth = 2.5.dp)
-            appsError != null -> Message(appsError.orEmpty(), Modifier.align(Alignment.Center)) { apps = null; appsError = null; appsTry++ }
-            shown.isEmpty() -> Text("No apps match \"${query.trim()}\"", color = Jn.Muted, modifier = Modifier.align(Alignment.Center).padding(32.dp))
-            else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-              items(shown, key = { it.path }) { a ->
-                Text(
-                  a.name, color = Jn.White, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.fillMaxWidth().clickable { launch(a) }
-                    .padding(horizontal = Ui.ScreenPadding, vertical = 14.dp)
-                    .semantics { contentDescription = "Open ${a.name} on the PC" },
-                )
-                HorizontalDivider(Modifier.padding(horizontal = Ui.ScreenPadding), color = Jn.Border)
-              }
-            }
-          }
+        AppsPanel(Modifier.weight(1f).fillMaxWidth(), showWindows = false) { name ->
+          Toast.makeText(context, "Opening $name", Toast.LENGTH_SHORT).show()
         }
       }
     }

@@ -32,7 +32,17 @@ testing themselves, the agent builds and publishes.
   on 1.4.1. The Android side compiles and lints clean but has never been run on a phone by an agent.
   The user tests on the phone.
 
-## Changes in 1.5.0 (2026-12-22, built and tested, not released yet)
+## Changes in 1.6.0 (2026-12-22)
+
+- **Terminal sessions live on the PC** (`term.rs`): several at once, kept when the phone leaves, output replayed on
+  return (`Terminal.kt`, `TerminalScreen.kt` tabs), and `--term-view` shows one in a console window on the PC.
+- **Start menu apps with icons** (`apps.rs`, kind 30; `PcApps.kt`): search in the screen view (dock > Search) together with
+  the open windows, and on the Windows & apps page.
+- **PC keyboard in the screen view** (`ScreenKeyboard` in `KeyboardScreen.kt`): F keys, QWERTY, arrows under the picture.
+- **Connection dot** glides from red to green with `Connection.strength` (answer time, jitter, missing answers).
+- Media card is one line while nothing plays.
+
+## Changes in 1.5.0 (2026-12-22)
 
 - **Terminal** (`desktop/src/term.rs` ConPTY, `TermScreen.kt` VT parser with unit tests, `TerminalScreen.kt`).
 - **Laser pointer** (`laser.rs`, `LaserPointer.kt` on the Slides page): gyroscope aiming, UDP `0x15`.

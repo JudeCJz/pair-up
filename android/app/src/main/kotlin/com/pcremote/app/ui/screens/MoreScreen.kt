@@ -16,6 +16,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -358,10 +359,19 @@ private fun MediaCard() {
 
   val title = media?.title?.takeIf { it.isNotBlank() } ?: "Media"
   val artist = media?.artist?.takeIf { it.isNotBlank() }
+  // One line while nothing plays. It opens by itself with the music, stays a moment after a
+  // pause (so Play is still there), and a tap on the line opens or closes it any time.
+  var recent by remember { mutableStateOf(false) }
+  var byHand by remember { mutableStateOf<Boolean?>(null) }
+  LaunchedEffect(playing) {
+    if (playing) recent = true else { kotlinx.coroutines.delay(20_000); recent = false }
+    byHand = null
+  }
+  val open = byHand ?: (playing || recent)
 
   NeuCard(modifier = Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.fillMaxWidth().animateContentSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(Modifier.fillMaxWidth().clickable { byHand = !open }, verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
         Spacer(Modifier.size(10.dp))
         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -369,7 +379,15 @@ private fun MediaCard() {
           Spacer(Modifier.size(8.dp))
           Text(artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        if (!open) {
+          Spacer(Modifier.size(8.dp))
+          Icon(
+            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Jn.White,
+            modifier = Modifier.clip(CircleShape).clickable { sendMediaKey(com.pcremote.app.data.Vk.PLAY_PAUSE) }.padding(4.dp).size(22.dp),
+          )
+        }
       }
+      if (!open) return@Column
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly,

@@ -1,15 +1,34 @@
-//! Remote terminal stream (kind 29): PowerShell or cmd in a Windows pseudo console (ConPTY).
+//! Remote terminal stream (kind 29): PowerShell or cmd in Windows pseudo consoles (ConPTY).
 //!
-//! Phone, first frame: `[shell u8 (0 PowerShell, 1 cmd), cols u16, rows u16]`.
-//! PC answers `[0]` started, `[1] + UTF-8 error`, or `[0xFF]` turned off in the tray.
-//! Then phone to PC: `[1] + UTF-8` keyboard input (Enter = `\r`, Ctrl+C = 0x03),
-//! `[2, cols u16, rows u16]` resize. PC to phone: `[1] + UTF-8` output (with VT sequences,
-//! never cut inside a character), `[2]` the shell ended.
-//! Closing the stream ends the shell and the programs attached to its console.
+//! The shells live here, not in the phone's connection: a session keeps running (and keeps its
+//! recent output) while nobody looks at it, and several screens can show the same one, the phone
+//! and a window on the PC.
+//!
+//! First phone frame:
+//!   `[10]`                       list -> `[0] count u8`, per session `id u32, shell u8 (0 PowerShell,
+//!                                1 cmd), on_pc u8, age_min u32, last line (u16 len + UTF-8)`; repeatable
+//!   `[13, id u32]`               end it -> `[0]` / `[1]`; repeatable
+//!   `[14, id u32]`               show it in a window on the PC -> `[0]` / `[1]`; repeatable
+//!   `[11, shell, cols u16, rows u16]`  new session, `[12, id u32, cols u16, rows u16]` open one
+//!                                -> `[0, id u32]`, then attached; `[1] + UTF-8 error`
+//!   `[0 or 1 = shell, cols, rows]`     1.5.0 phones: attached to a new one that ends with the stream
+//!                                -> `[0]`
+//!   `[0xFF]` = turned off in the tray.
+//! Attached, phone to PC: `[1] + UTF-8` keyboard input (Enter = `\r`, Ctrl+C = 0x03),
+//! `[2, cols u16, rows u16]` this screen's size. PC to phone: `[1] + UTF-8` output (VT sequences,
+//! never cut inside a character), `[3, cols u16, rows u16]` the console's size from here on,
+//! `[4]` end of the replayed output, `[2]` the shell ended.
+//!
+//! One console has one size: the screen used last (typed in, opened, resized) decides it.
 
 use crate::proto::Reader;
 use crate::stream::Secure;
+use std::collections::VecDeque;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows_sys::Win32::System::Console::*;
@@ -28,7 +47,7 @@ struct Pty {
     process: HANDLE,
 }
 
-fn size(cols: u16, rows: u16) -> COORD {
+fn coord(cols: u16, rows: u16) -> COORD {
     COORD { X: cols.clamp(20, 400) as i16, Y: rows.clamp(5, 200) as i16 }
 }
 
@@ -49,7 +68,7 @@ fn start(cmdline: &str, cols: u16, rows: u16) -> Result<Pty, String> {
             return Err("Can't create a pipe".into());
         }
         let mut con: HPCON = std::mem::zeroed();
-        let hr = CreatePseudoConsole(size(cols, rows), in_r, out_w, 0, &mut con);
+        let hr = CreatePseudoConsole(coord(cols, rows), in_r, out_w, 0, &mut con);
         // The console holds its own copies of these ends.
         CloseHandle(in_r);
         CloseHandle(out_w);
@@ -142,113 +161,534 @@ fn whole_chars(b: &[u8]) -> usize {
     b.len()
 }
 
-pub fn serve(mut s: Secure, allowed: bool) -> std::io::Result<()> {
-    let first = s.recv()?;
-    if !allowed {
-        return s.send(&[0xFF]);
+const MAX_SESSIONS: usize = 12;
+/// Output kept per session for screens that open it later.
+const KEEP: usize = 128 * 1024;
+
+enum Entry {
+    Data(Vec<u8>),
+    Size(u16, u16),
+}
+
+struct Client {
+    id: u32,
+    tx: SyncSender<Vec<u8>>,
+    want: (u16, u16),
+    /// The window on the PC.
+    pc: bool,
+}
+
+struct State {
+    size: (u16, u16),
+    log: VecDeque<Entry>,
+    log_bytes: usize,
+    /// Console size where the kept output begins.
+    first_size: (u16, u16),
+    clients: Vec<Client>,
+    closed: bool,
+}
+
+pub struct Session {
+    id: u32,
+    shell: u8,
+    started: Instant,
+    con: usize,
+    input: Mutex<usize>,
+    process: usize,
+    st: Mutex<State>,
+}
+
+static SESSIONS: Mutex<Vec<Arc<Session>>> = Mutex::new(Vec::new());
+static NEXT: AtomicU32 = AtomicU32::new(1);
+
+/// Shells are running (an automatic update must not end them).
+pub fn active() -> bool {
+    !SESSIONS.lock().unwrap().is_empty()
+}
+
+fn find(id: u32) -> Option<Arc<Session>> {
+    SESSIONS.lock().unwrap().iter().find(|s| s.id == id).cloned()
+}
+
+fn size_frame(kind: u8, (c, r): (u16, u16)) -> Vec<u8> {
+    let mut f = vec![kind];
+    f.extend_from_slice(&c.to_le_bytes());
+    f.extend_from_slice(&r.to_le_bytes());
+    f
+}
+
+impl State {
+    fn push(&mut self, e: Entry) {
+        if let Entry::Data(d) = &e {
+            self.log_bytes += d.len();
+        }
+        self.log.push_back(e);
+        while self.log_bytes > KEEP {
+            match self.log.pop_front() {
+                Some(Entry::Data(d)) => self.log_bytes -= d.len(),
+                Some(Entry::Size(c, r)) => self.first_size = (c, r),
+                None => break,
+            }
+        }
     }
-    let mut r = Reader::new(&first);
-    let shell = r.u8().unwrap_or(0);
-    let (cols, rows) = (r.u16().unwrap_or(80), r.u16().unwrap_or(30));
-    let pty = match start(if shell == 1 { CMD } else { POWERSHELL }, cols, rows) {
-        Ok(p) => p,
-        Err(e) => {
-            let mut out = vec![1];
-            out.extend_from_slice(e.as_bytes());
-            return s.send(&out);
-        }
-    };
 
-    let started = s.send(&[0]);
-    let out_h = pty.output as usize;
-    let reader = s.try_clone().ok().and_then(|mut tx| {
-        std::thread::Builder::new()
-            .name("term-out".into())
-            .spawn(move || {
-                let h = out_h as HANDLE;
-                let mut buf = [0u8; 8192];
-                let mut have = 0usize; // bytes of an unfinished character kept from the last read
-                let mut alive = true;
-                loop {
-                    let mut n = 0u32;
-                    let ok = unsafe {
-                        ReadFile(h, buf[have..].as_mut_ptr(), (buf.len() - have) as u32, &mut n, null_mut())
-                    };
-                    if ok == 0 || n == 0 {
+    /// Hands `frame` to every screen. One that takes nothing for 3 s is dropped (it can open the
+    /// session again and gets the output it missed).
+    fn broadcast(&mut self, frame: &[u8]) {
+        self.clients.retain(|c| {
+            let mut f = frame.to_vec();
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                match c.tx.try_send(f) {
+                    Ok(()) => return true,
+                    Err(TrySendError::Disconnected(_)) => return false,
+                    Err(TrySendError::Full(_)) if Instant::now() > until => return false,
+                    Err(TrySendError::Full(back)) => {
+                        f = back;
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            }
+        });
+    }
+}
+
+impl Session {
+    fn create(shell: u8, cols: u16, rows: u16) -> Result<Arc<Session>, String> {
+        let mut all = SESSIONS.lock().unwrap();
+        if all.len() >= MAX_SESSIONS {
+            return Err(format!("{MAX_SESSIONS} terminals are open already. End one first."));
+        }
+        let pty = start(if shell == 1 { CMD } else { POWERSHELL }, cols, rows)?;
+        let s = Arc::new(Session {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            shell,
+            started: Instant::now(),
+            con: pty.con as usize,
+            input: Mutex::new(pty.input as usize),
+            process: pty.process as usize,
+            st: Mutex::new(State {
+                size: (cols, rows),
+                log: VecDeque::new(),
+                log_bytes: 0,
+                first_size: (cols, rows),
+                clients: Vec::new(),
+                closed: false,
+            }),
+        });
+        // The console outlives the shell, so its output never ends by itself: watch the process.
+        let w = s.clone();
+        let _ = std::thread::Builder::new().name("term-wait".into()).spawn(move || {
+            unsafe { WaitForSingleObject(w.process as HANDLE, INFINITE) };
+            // Not under the lock: closing waits for the reader, which needs it.
+            w.st.lock().unwrap().closed = true;
+            unsafe { ClosePseudoConsole(w.con as HPCON) };
+        });
+        let (r, out) = (s.clone(), pty.output as usize);
+        let _ = std::thread::Builder::new().name("term-out".into()).spawn(move || r.pump(out as HANDLE));
+        all.push(s.clone());
+        Ok(s)
+    }
+
+    fn pump(&self, out: HANDLE) {
+        let mut buf = [0u8; 8192];
+        let mut have = 0usize; // bytes of an unfinished character kept from the last read
+        loop {
+            let mut n = 0u32;
+            let ok = unsafe { ReadFile(out, buf[have..].as_mut_ptr(), (buf.len() - have) as u32, &mut n, null_mut()) };
+            if ok == 0 || n == 0 {
+                break;
+            }
+            let total = have + n as usize;
+            let cut = whole_chars(&buf[..total]);
+            if cut > 0 {
+                let mut f = Vec::with_capacity(cut + 1);
+                f.push(1);
+                f.extend_from_slice(&buf[..cut]);
+                let mut st = self.st.lock().unwrap();
+                st.push(Entry::Data(buf[..cut].to_vec()));
+                st.broadcast(&f);
+            }
+            buf.copy_within(cut..total, 0);
+            have = total - cut;
+        }
+        SESSIONS.lock().unwrap().retain(|s| s.id != self.id);
+        {
+            let mut st = self.st.lock().unwrap();
+            st.closed = true;
+            st.broadcast(&[2]);
+            st.clients.clear();
+        }
+        unsafe {
+            CloseHandle(out);
+            let mut i = self.input.lock().unwrap();
+            CloseHandle(*i as HANDLE);
+            *i = 0;
+            CloseHandle(self.process as HANDLE);
+        }
+    }
+
+    fn resize(&self, st: &mut State, size: (u16, u16)) {
+        if st.size == size || st.closed {
+            return;
+        }
+        st.size = size;
+        unsafe { ResizePseudoConsole(self.con as HPCON, coord(size.0, size.1)) };
+        st.push(Entry::Size(size.0, size.1));
+        st.broadcast(&size_frame(3, size));
+    }
+
+    /// Adds a screen: what it must show first, then what comes.
+    fn attach(&self, size: (u16, u16), pc: bool) -> (u32, Vec<Vec<u8>>, Receiver<Vec<u8>>) {
+        let (tx, rx) = sync_channel(256);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let mut st = self.st.lock().unwrap();
+        let mut replay = vec![size_frame(3, st.first_size)];
+        for e in &st.log {
+            match e {
+                Entry::Size(c, r) => replay.push(size_frame(3, (*c, *r))),
+                Entry::Data(d) => match replay.last_mut() {
+                    Some(l) if l[0] == 1 && l.len() + d.len() < 60_000 => l.extend_from_slice(d),
+                    _ => replay.push([&[1u8][..], d].concat()),
+                },
+            }
+        }
+        replay.push(vec![4]);
+        st.clients.push(Client { id, tx, want: size, pc });
+        self.resize(&mut st, size);
+        (id, replay, rx)
+    }
+
+    fn detach(&self, client: u32) {
+        let mut st = self.st.lock().unwrap();
+        st.clients.retain(|c| c.id != client);
+        if let Some(want) = st.clients.last().map(|c| c.want) {
+            self.resize(&mut st, want);
+        }
+    }
+
+    /// One frame from a screen: keyboard input or its new size.
+    fn from_client(&self, client: u32, f: &[u8]) {
+        match f.first() {
+            Some(1) => {
+                {
+                    let mut st = self.st.lock().unwrap();
+                    if let Some(want) = st.clients.iter().find(|c| c.id == client).map(|c| c.want) {
+                        self.resize(&mut st, want);
+                    }
+                }
+                let h = self.input.lock().unwrap();
+                if *h != 0 {
+                    write_all(*h as HANDLE, &f[1..]);
+                }
+            }
+            Some(2) => {
+                let mut r = Reader::new(&f[1..]);
+                if let (Some(c), Some(w)) = (r.u16(), r.u16()) {
+                    let size = (c.clamp(20, 400), w.clamp(5, 200));
+                    let mut st = self.st.lock().unwrap();
+                    if let Some(cl) = st.clients.iter_mut().find(|c| c.id == client) {
+                        cl.want = size;
+                    }
+                    self.resize(&mut st, size);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn end(&self) {
+        if !self.st.lock().unwrap().closed {
+            unsafe { TerminateProcess(self.process as HANDLE, 0) };
+        }
+    }
+
+    /// The last line with something on it, without escape sequences: a hint what runs there.
+    fn last_line(&self) -> String {
+        let st = self.st.lock().unwrap();
+        let mut tail: Vec<&[u8]> = Vec::new();
+        let mut n = 0;
+        for e in st.log.iter().rev() {
+            if let Entry::Data(d) = e {
+                tail.push(d);
+                n += d.len();
+                if n > 2000 {
+                    break;
+                }
+            }
+        }
+        tail.reverse();
+        plain(&String::from_utf8_lossy(&tail.concat())).lines().rev().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").chars().take(80).collect()
+    }
+}
+
+/// Text without VT sequences.
+fn plain(s: &str) -> String {
+    let mut out = String::new();
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != '\u{1b}' {
+            if c == '\n' || !c.is_control() {
+                out.push(c);
+            }
+            continue;
+        }
+        match it.next() {
+            Some('[') => {
+                let end = it.by_ref().find(|c| ('@'..='~').contains(c));
+                if matches!(end, Some('H' | 'f')) {
+                    out.push('\n');
+                }
+            }
+            Some(']') => {
+                while let Some(c) = it.next() {
+                    if c == '\u{7}' || (c == '\u{1b}' && it.next().is_some()) {
                         break;
                     }
-                    let total = have + n as usize;
-                    let cut = whole_chars(&buf[..total]);
-                    if alive && cut > 0 {
-                        let mut out = Vec::with_capacity(cut + 1);
-                        out.push(1);
-                        out.extend_from_slice(&buf[..cut]);
-                        // Phone gone: keep draining, or ClosePseudoConsole would wait forever.
-                        alive = tx.send(&out).is_ok();
-                    }
-                    buf.copy_within(cut..total, 0);
-                    have = total - cut;
                 }
-                if alive {
-                    let _ = tx.send(&[2]);
-                }
-                tx.shutdown();
-            })
-            .ok()
-    });
-
-    // The console outlives the shell, so its output pipe never ends by itself: watch the process.
-    let done = std::sync::Arc::new(std::sync::Mutex::new(false));
-    let (d2, con, proc_h) = (done.clone(), pty.con as usize, pty.process as usize);
-    let close_con = move |d: &std::sync::Mutex<bool>| {
-        let mut closed = d.lock().unwrap();
-        if !*closed {
-            *closed = true;
-            unsafe { ClosePseudoConsole(con as HPCON) };
+            }
+            _ => {}
         }
-    };
-    let waiter = std::thread::Builder::new().name("term-wait".into()).spawn(move || {
-        unsafe { WaitForSingleObject(proc_h as HANDLE, INFINITE) };
-        close_con(&d2);
-    });
+    }
+    out
+}
 
-    if started.is_ok() && reader.is_some() {
+fn list() -> Vec<u8> {
+    let all: Vec<Arc<Session>> = SESSIONS.lock().unwrap().clone();
+    let mut out = vec![0, all.len() as u8];
+    for s in all {
+        out.extend_from_slice(&s.id.to_le_bytes());
+        out.push(s.shell);
+        out.push(s.st.lock().unwrap().clients.iter().any(|c| c.pc) as u8);
+        out.extend_from_slice(&((s.started.elapsed().as_secs() / 60) as u32).to_le_bytes());
+        let l = s.last_line();
+        out.extend_from_slice(&(l.len() as u16).to_le_bytes());
+        out.extend_from_slice(l.as_bytes());
+    }
+    out
+}
+
+pub fn serve(mut s: Secure, allowed: bool) -> std::io::Result<()> {
+    loop {
+        let f = s.recv()?;
+        if !allowed {
+            return s.send(&[0xFF]);
+        }
+        let mut r = Reader::new(&f);
+        let op = r.u8().unwrap_or(0);
+        let ok = |b: bool| if b { [0u8] } else { [1u8] };
+        match op {
+            10 => s.send(&list())?,
+            13 => {
+                let it = r.u32().and_then(find);
+                it.iter().for_each(|x| x.end());
+                // The answer means "gone": a list right after must not show it any more.
+                for _ in 0..40 {
+                    if it.as_ref().is_none_or(|x| find(x.id).is_none()) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                s.send(&ok(it.is_some()))?
+            }
+            14 => {
+                let done = r.u32().and_then(find).is_some_and(show_on_pc);
+                s.send(&ok(done))?
+            }
+            _ => {
+                let made = match op {
+                    12 => r.u32().and_then(find).ok_or_else(|| "That terminal has ended".to_string()),
+                    11 => Ok(r.u8().unwrap_or(0)).and_then(|sh| Session::create(sh, 80, 30)),
+                    _ => Session::create(op, 80, 30),
+                };
+                let size = (r.u16().unwrap_or(80).clamp(20, 400), r.u16().unwrap_or(30).clamp(5, 200));
+                return match made {
+                    Ok(x) => attached(s, x, size, op < 10),
+                    Err(e) => {
+                        let mut out = vec![1];
+                        out.extend_from_slice(e.as_bytes());
+                        s.send(&out)
+                    }
+                };
+            }
+        }
+    }
+}
+
+/// Runs one phone's view of a session until either side leaves.
+fn attached(mut s: Secure, x: Arc<Session>, size: (u16, u16), old_phone: bool) -> std::io::Result<()> {
+    let (me, replay, rx) = x.attach(size, false);
+    let mut hello = vec![0];
+    if !old_phone {
+        hello.extend_from_slice(&x.id.to_le_bytes());
+    }
+    let r = (|| {
+        s.send(&hello)?;
+        let mut tx = s.try_clone()?;
+        std::thread::Builder::new().name("term-tx".into()).spawn(move || {
+            for f in replay.into_iter().chain(rx) {
+                // 1.5.0 phones know output and "ended" only.
+                if old_phone && !matches!(f[0], 1 | 2) {
+                    continue;
+                }
+                if tx.send(&f).is_err() {
+                    break;
+                }
+            }
+            tx.shutdown(); // the shell ended, or this screen was dropped
+        })?;
         while let Ok(f) = s.recv() {
-            match f.first() {
-                Some(1) => {
-                    if !write_all(pty.input, &f[1..]) {
-                        break;
-                    }
+            x.from_client(me, &f);
+        }
+        Ok(())
+    })();
+    x.detach(me);
+    if old_phone {
+        x.end();
+    }
+    r
+}
+
+// ---------------------------------------------------------------- the window on the PC
+
+pub const ARG_VIEW: &str = "--term-view";
+
+/// Opens the session in a console window. The window is a small copy of this exe ([run_viewer])
+/// that talks to us through its own two pipes, so no other program can reach the shell.
+fn show_on_pc(x: Arc<Session>) -> bool {
+    use std::process::{Command, Stdio};
+    if x.st.lock().unwrap().clients.iter().any(|c| c.pc) {
+        return true;
+    }
+    let name = if x.shell == 1 { "Command Prompt" } else { "PowerShell" };
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let child = Command::new(exe)
+        .arg(ARG_VIEW)
+        .arg(format!("{name} (PC Remote)"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn();
+    let Ok(mut child) = child else { return false };
+    let (Some(mut to), Some(mut from)) = (child.stdin.take(), child.stdout.take()) else { return false };
+    // Its first frame is its size.
+    let Some(size) = read_frame(&mut from).and_then(|f| {
+        let mut r = Reader::new(f.get(1..)?);
+        Some((r.u16()?.clamp(20, 400), r.u16()?.clamp(5, 200)))
+    }) else {
+        let _ = child.kill();
+        return false;
+    };
+    let (me, replay, rx) = x.attach(size, true);
+    let _ = std::thread::Builder::new().name("term-pc-tx".into()).spawn(move || {
+        for f in replay.into_iter().chain(rx) {
+            if write_frame(&mut to, &f).is_err() {
+                break;
+            }
+        }
+    });
+    let _ = std::thread::Builder::new().name("term-pc-rx".into()).spawn(move || {
+        while let Some(f) = read_frame(&mut from) {
+            x.from_client(me, &f);
+        }
+        x.detach(me); // the window was closed: the shell goes on
+        let _ = child.wait();
+    });
+    true
+}
+
+fn write_frame(w: &mut impl std::io::Write, f: &[u8]) -> std::io::Result<()> {
+    w.write_all(&(f.len() as u32).to_le_bytes())?;
+    w.write_all(f)?;
+    w.flush()
+}
+
+fn read_frame(r: &mut impl std::io::Read) -> Option<Vec<u8>> {
+    let mut n = [0u8; 4];
+    r.read_exact(&mut n).ok()?;
+    let n = u32::from_le_bytes(n) as usize;
+    if n == 0 || n > 1 << 20 {
+        return None;
+    }
+    let mut f = vec![0u8; n];
+    r.read_exact(&mut f).ok()?;
+    Some(f)
+}
+
+/// [ARG_VIEW] mode: a console window showing what comes in on stdin, sending keys to stdout.
+pub fn run_viewer(title: &str) {
+    use std::fs::File;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    unsafe {
+        // Before the console exists: it would replace these.
+        let mut from = File::from_raw_handle(GetStdHandle(STD_INPUT_HANDLE) as _);
+        let to = Arc::new(Mutex::new(File::from_raw_handle(GetStdHandle(STD_OUTPUT_HANDLE) as _)));
+        if AllocConsole() == 0 {
+            return;
+        }
+        let open = |n: &str| {
+            CreateFileW(wide(n).as_ptr(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut())
+        };
+        let (con_in, con_out) = (open("CONIN$"), open("CONOUT$"));
+        SetConsoleTitleW(wide(title).as_ptr());
+        SetConsoleCP(65001);
+        SetConsoleOutputCP(65001);
+        SetConsoleMode(con_out, ENABLE_PROCESSED_OUTPUT | ENABLE_WRAP_AT_EOL_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+        // Raw keys: Ctrl+C belongs to the shell, not to this window.
+        SetConsoleMode(con_in, ENABLE_VIRTUAL_TERMINAL_INPUT);
+        windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(GetConsoleWindow());
+        let (hin, hout) = (con_in as usize, con_out as usize);
+        let size = move || {
+            let mut i: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+            GetConsoleScreenBufferInfo(hout as HANDLE, &mut i);
+            let w = i.srWindow;
+            ((w.Right - w.Left + 1).max(20) as u16, (w.Bottom - w.Top + 1).max(5) as u16)
+        };
+        std::thread::sleep(Duration::from_millis(300)); // Windows Terminal settles its size late
+        let mut last = size();
+        if write_frame(&mut *to.lock().unwrap(), &size_frame(2, last)).is_err() {
+            return;
+        }
+        let t2 = to.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(400));
+            let now = size();
+            if now != last {
+                last = now;
+                if write_frame(&mut *t2.lock().unwrap(), &size_frame(2, now)).is_err() {
+                    std::process::exit(0);
                 }
-                Some(2) => {
-                    let mut r = Reader::new(&f[1..]);
-                    if let (Some(c), Some(w)) = (r.u16(), r.u16()) {
-                        let closed = done.lock().unwrap();
-                        if !*closed {
-                            unsafe { ResizePseudoConsole(pty.con, size(c, w)) };
-                        }
-                    }
+            }
+        });
+        std::thread::spawn(move || {
+            let mut buf = [0u16; 512];
+            let mut half: Option<u16> = None;
+            loop {
+                let mut n = 0u32;
+                if ReadConsoleW(hin as HANDLE, buf.as_mut_ptr() as *mut _, buf.len() as u32, &mut n, null()) == 0 {
+                    std::process::exit(0);
                 }
+                let mut u: Vec<u16> = half.take().into_iter().chain(buf[..n as usize].iter().copied()).collect();
+                if u.last().is_some_and(|c| (0xD800..0xDC00).contains(c)) {
+                    half = u.pop();
+                }
+                let mut f = vec![1];
+                f.extend_from_slice(String::from_utf16_lossy(&u).as_bytes());
+                if f.len() > 1 && write_frame(&mut *to.lock().unwrap(), &f).is_err() {
+                    std::process::exit(0);
+                }
+            }
+        });
+        while let Some(f) = read_frame(&mut from) {
+            match f[0] {
+                1 => {
+                    write_all(con_out, &f[1..]);
+                }
+                2 => break,
                 _ => {}
             }
         }
     }
-    s.shutdown();
-    unsafe {
-        TerminateProcess(pty.process, 0);
-        if let Ok(w) = waiter {
-            let _ = w.join();
-        } else {
-            close_con(&done);
-        }
-        if let Some(t) = reader {
-            let _ = t.join();
-        }
-        CloseHandle(pty.input);
-        CloseHandle(pty.output);
-        CloseHandle(pty.process);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -285,5 +725,59 @@ mod tests {
         }
         w.join().unwrap();
         assert!(String::from_utf8_lossy(&all).contains("pty-works"));
+    }
+
+    fn wait(rx: &Receiver<Vec<u8>>, seen: &mut String, what: &str) {
+        let t = Instant::now();
+        while !seen.contains(what) {
+            assert!(t.elapsed() < Duration::from_secs(20), "no {what:?} in {seen:?}");
+            if let Ok(f) = rx.recv_timeout(Duration::from_millis(500)) {
+                if f[0] == 1 {
+                    seen.push_str(&String::from_utf8_lossy(&f[1..]));
+                }
+            }
+        }
+    }
+
+    /// A session outlives its screens, a new screen gets the old output, two screens see the
+    /// same thing, and the size follows the one in use.
+    #[test]
+    fn session_survives_and_is_shared() {
+        let x = Session::create(1, 80, 25).unwrap();
+        let (a, _, rx) = x.attach((50, 20), false);
+        let mut seen = String::new();
+        wait(&rx, &mut seen, ">");
+        x.from_client(a, b"\x01echo first-%OS%\r");
+        wait(&rx, &mut seen, "first-Windows_NT");
+        x.detach(a);
+        drop(rx);
+        assert!(list()[1] >= 1 && find(x.id).is_some(), "still there without a screen");
+
+        let (b, replay, rb) = x.attach((60, 22), false);
+        assert!(replay.iter().any(|f| f[0] == 1 && String::from_utf8_lossy(f).contains("first-Windows_NT")));
+        assert_eq!(replay.first().unwrap()[0], 3);
+        assert_eq!(replay.last().unwrap(), &[4]);
+        let (c, _, rc) = x.attach((100, 30), true);
+        assert_eq!(x.st.lock().unwrap().size, (100, 30));
+        x.from_client(b, b"\x01echo second\r");
+        assert_eq!(x.st.lock().unwrap().size, (60, 22), "the screen typed in decides");
+        let (mut sb, mut sc) = (String::new(), String::new());
+        wait(&rb, &mut sb, "second");
+        wait(&rc, &mut sc, "second");
+        x.detach(b);
+        assert_eq!(x.st.lock().unwrap().size, (100, 30));
+        x.end();
+        let t = Instant::now();
+        while find(x.id).is_some() {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(rc.iter().any(|f| f == [2]), "told that it ended");
+        let _ = c;
+    }
+
+    #[test]
+    fn plain_text() {
+        assert_eq!(plain("\u{1b}[31mred\u{1b}[0m\r\n\u{1b}]0;title\u{7}C:\\>"), "red\nC:\\>");
     }
 }

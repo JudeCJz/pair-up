@@ -321,6 +321,67 @@ fun KeyboardScreen() {
   }
 }
 
+/**
+ * The whole PC keyboard in landscape for the screen view: function keys, numbers, QWERTY with
+ * its symbols, modifiers and arrows in six rows, laid out like a laptop. Same keys as
+ * [KeyboardScreen]: hold to repeat, long-press Ctrl / Alt / Shift / Win to lock them.
+ */
+@Composable
+internal fun ScreenKeyboard(modifier: Modifier = Modifier) {
+  val conn = app.conn
+  val kb = remember { KeyboardModel(conn) }
+  val state by conn.state.collectAsState()
+  DisposableEffect(Unit) { onDispose { kb.releaseAll() } }
+  LifecycleEventEffect(Lifecycle.Event.ON_STOP) { kb.releaseAll() }
+  LaunchedEffect(state is LinkState.Online) { if (state !is LinkState.Online) kb.releaseAll() }
+
+  val rows = remember {
+    listOf(
+      listOf(word(Vk.ESC, "Esc", 1.2f, "Escape", muted = true)) +
+        (1..12).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } +
+        listOf(word(Vk.PRTSC, "PrtSc", 1.1f, "Print Screen", muted = true), word(Vk.DELETE, "Del", 1.1f, "Delete", repeat = true, muted = true)),
+      listOf(sym(Vk.BACKTICK, "`", "~", "Backtick")) +
+        "1234567890".zip("!@#$%^&*()").map { (n, s) -> sym(Vk.letter(n), n.toString(), s.toString(), n.toString()) } +
+        listOf(
+          sym(Vk.MINUS, "-", "_", "Minus"), sym(Vk.PLUS, "=", "+", "Equals"),
+          iconKey(Vk.BACK, Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", 1.6f, repeat = true, muted = true),
+          word(Vk.HOME, "Home", desc = "Home", muted = true),
+        ),
+      listOf(word(Vk.TAB, "Tab", 1.4f, "Tab", repeat = true, muted = true)) + "QWERTYUIOP".map(::letter) +
+        listOf(
+          sym(Vk.LBRACKET, "[", "{", "Left bracket"), sym(Vk.RBRACKET, "]", "}", "Right bracket"),
+          sym(Vk.BACKSLASH, "\\", "|", "Backslash", 1.2f), word(Vk.END, "End", desc = "End", muted = true),
+        ),
+      listOf(KeyDef(Vk.CAPS, 1.7f, "Caps", desc = "Caps Lock", kind = Kind.CAPS, muted = true)) + "ASDFGHJKL".map(::letter) +
+        listOf(
+          sym(Vk.SEMICOLON, ";", ":", "Semicolon"), sym(Vk.QUOTE, "'", "\"", "Apostrophe"),
+          iconKey(Vk.ENTER, Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", 1.9f),
+          word(Vk.PGUP, "PgUp", desc = "Page Up", repeat = true, muted = true),
+        ),
+      listOf(mod(Vk.SHIFT, "Shift", 2.1f)) + "ZXCVBNM".map(::letter) +
+        listOf(
+          sym(Vk.COMMA, ",", "<", "Comma"), sym(Vk.PERIOD, ".", ">", "Period"), sym(Vk.SLASH, "/", "?", "Slash"),
+          word(Vk.INSERT, "Ins", 1.4f, "Insert", muted = true),
+          iconKey(Vk.UP, Icons.Filled.KeyboardArrowUp, "Up arrow", repeat = true, muted = true),
+          word(Vk.PGDN, "PgDn", desc = "Page Down", repeat = true, muted = true),
+        ),
+      listOf(
+        mod(Vk.CTRL, "Ctrl", 1.5f), mod(Vk.WIN, "Win", 1.2f, "Windows key"), mod(Vk.ALT, "Alt", 1.2f),
+        iconKey(Vk.SPACE, Icons.Filled.SpaceBar, "Space", 6.1f, repeat = true, muted = true),
+        word(Vk.MENU, "Menu", 1.2f, "Menu key", muted = true),
+        iconKey(Vk.LEFT, Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Left arrow", repeat = true, muted = true),
+        iconKey(Vk.DOWN, Icons.Filled.KeyboardArrowDown, "Down arrow", repeat = true, muted = true),
+        iconKey(Vk.RIGHT, Icons.AutoMirrored.Filled.KeyboardArrowRight, "Right arrow", repeat = true, muted = true),
+      ),
+    )
+  }
+  CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+    Column(modifier.background(Jn.Black).padding(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+      rows.forEachIndexed { i, r -> KeyRow(r, kb, Modifier.weight(if (i == 0) 0.8f else 1f), gap = 3.dp) }
+    }
+  }
+}
+
 @Composable
 private fun KeyRow(keys: List<KeyDef>, kb: KeyboardModel, modifier: Modifier, gap: Dp = 4.dp, horizontalPad: Dp = 0.dp) {
   Row(

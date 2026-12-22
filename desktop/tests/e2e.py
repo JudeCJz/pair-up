@@ -283,6 +283,89 @@ def terminal(shell, cmd, expect):
     return run
 
 
+def term_sessions(t):
+    """Shells outlive the stream, can be opened again with their output, and end on request."""
+    def ask(b):
+        with t.stream(29) as s:
+            s.send(b)
+            return s.recv()
+
+    def ids():
+        r = ask(b"\x0a")
+        assert r[0] == 0
+        out, p = [], 2
+        for _ in range(r[1]):
+            i, sh, pc, age, n = struct.unpack("<IBBIH", r[p:p + 12])
+            out.append((i, r[p + 12:p + 12 + n].decode()))
+            p += 12 + n
+        return dict(out)
+
+    def until(s, what):
+        out = b""
+        end = time.time() + 20
+        while what not in out:
+            try:
+                f = s.recv(max(0.1, end - time.time()))
+            except (TimeoutError, queue.Empty):
+                raise AssertionError(f"no {what} in {out[-300:]}")
+            if f[0] == 1:
+                out += f[1:]
+
+    with t.stream(29) as s:
+        s.send(struct.pack("<BBHH", 11, 1, 50, 20))
+        r = s.recv()
+        assert r[0] == 0 and len(r) == 5
+        me = struct.unpack("<I", r[1:])[0]
+        until(s, b">")
+        s.send(b"\1echo kept-%OS%\r")
+        until(s, b"kept-Windows_NT")
+    time.sleep(0.5)
+    with t.stream(29) as s:
+        s.send(struct.pack("<BBHH", 11, 1, 50, 20))
+        second = struct.unpack("<I", s.recv()[1:])[0]
+    assert {me, second} <= ids().keys(), "gone after the phone left"
+    with t.stream(29) as s:
+        s.send(struct.pack("<BIHH", 12, me, 60, 25))
+        assert s.recv()[0] == 0
+        until(s, b"kept-Windows_NT")
+        s.send(b"\1echo again-%OS%\r")
+        until(s, b"again-Windows_NT")
+    assert ask(struct.pack("<BI", 13, me)) == b"\0" and me not in ids()
+    assert ask(struct.pack("<BI", 13, second)) == b"\0"
+    with t.stream(29) as s:
+        s.send(struct.pack("<BIHH", 12, me, 60, 25))
+        assert s.recv()[0] == 1
+    return "kept, reopened, two at once, ended"
+
+
+def start_apps(t):
+    with t.stream(30) as s:
+        s.send(b"\0")
+        r = s.recv()
+        n = struct.unpack("<H", r[1:3])[0]
+        p, ids = 3, []
+        for _ in range(n):
+            for k in range(2):
+                m = struct.unpack("<H", r[p:p + 2])[0]
+                x = r[p + 2:p + 2 + m]
+                p += 2 + m
+            ids.append(x)
+        t0 = time.perf_counter()
+        want = ids[:24]
+        s.send(bytes([1, 96, len(want)]) + b"".join(struct.pack("<H", len(i)) + i for i in want))
+        r = s.recv()
+        dt = (time.perf_counter() - t0) * 1000
+        p, icons = 2, 0
+        for _ in range(r[1]):
+            m = struct.unpack("<I", r[p:p + 4])[0]
+            icons += r[p + 4:p + 8] == b"\x89PNG"
+            p += 4 + m
+        s.send(b"\2no.such.app")
+        assert s.recv() == b"\1"
+    assert n > 10 and icons > 15
+    return f"{n} apps, {icons} of {len(want)} icons in {dt:.0f} ms ({len(r) // 1024} KB)"
+
+
 def spot(t, show, x):
     t.raw(t.packet(0x15, struct.pack("<BHHHIB", show, x, 30000, 60, 0x50FF3030, 0))[1])
 
@@ -483,6 +566,8 @@ def suite(t):
     check(t, "now playing", lambda t: f"{len(t.ask(0x50, b'', 0x51)[0])} bytes")
     check(t, "terminal PowerShell", terminal(0, b"'a'+'b'+(40+2)", b"ab42"))
     check(t, "terminal cmd", terminal(1, b"set /a 40+2", b"42"))
+    check(t, "terminal sessions", term_sessions)
+    check(t, "start menu apps", start_apps)
     check(t, "screen view", screen)
     check(t, "phone as speaker", audio)
     check(t, "webcam", webcam)
