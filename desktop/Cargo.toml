@@ -1,11 +1,11 @@
 [package]
-name = "pcremote-desktop"
-version = "1.8.0"
+name = "pairup-desktop"
+version = "1.9.0"
 edition = "2021"
-description = "PC Remote desktop companion (tray app)"
+description = "Pair Up desktop companion (tray app)"
 
 [[bin]]
-name = "PCRemote"
+name = "PairUp"
 path = "src/main.rs"
 
 [dependencies]

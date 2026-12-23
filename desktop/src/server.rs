@@ -10,7 +10,9 @@
 use crate::crypto::{Cipher, Ephemeral};
 use crate::gamepad::{self, Pads};
 use crate::input;
+use crate::ordered::Step;
 use crate::proto::{self, Reader};
+use crate::worker::Job;
 use crate::{notify_ui, Shared, NOTIFY_DISPLAY_OFF, NOTIFY_REFRESH};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, UdpSocket};
@@ -46,6 +48,9 @@ struct Session {
     touch_seq: Option<u32>,
     abs_seq: Option<u32>,
     laser_seq: Option<u32>,
+    ordered: crate::ordered::Ordered,
+    /// Last packet that came straight, not through the relay.
+    straight: Option<Instant>,
 }
 
 /// Records `seq` for `k` and returns true if it is newer than anything seen for that key.
@@ -75,6 +80,8 @@ impl Session {
             touch_seq: None,
             abs_seq: None,
             laser_seq: None,
+            ordered: Default::default(),
+            straight: None,
         }
     }
 
@@ -115,6 +122,11 @@ pub fn wake() {
 const TICK_PAD: Duration = Duration::from_millis(20);
 const TICK_IDLE: Duration = Duration::from_millis(250);
 
+enum Side {
+    Packet(SocketAddr, Vec<u8>),
+    Answer { token: u64, peer: Peer, ty: u8, seq: u32, body: Vec<u8> },
+}
+
 struct Server {
     sock: UdpSocket,
     shared: Arc<Mutex<Shared>>,
@@ -124,7 +136,13 @@ struct Server {
     pending: HashMap<Vec<u8>, (Ephemeral, Instant)>,
     pads: Pads,
     touch: crate::touch::Touch,
-    stats: crate::stats::Stats,
+    worker: crate::worker::Worker,
+    direct: crate::direct::Direct,
+    /// Packets from other threads: over IPv6, and finished answers of the worker.
+    side_tx: mpsc::Sender<Side>,
+    side_rx: mpsc::Receiver<Side>,
+    /// Phones steering through the air right now: the pointer is bigger for them.
+    air: HashSet<u64>,
     mac: Option<[u8; 6]>,
     pin_fails: u32,
     locked_until: Option<Instant>,
@@ -168,6 +186,7 @@ fn signin_allowed(ty: u8) -> bool {
             | proto::TEXT
             | proto::COMBO
             | proto::SYSTEM
+            | proto::INPUT
     )
 }
 
@@ -253,12 +272,17 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_MULTITHREADED);
     }
+    // A game using every core must not make the pointer wait. This thread only passes packets on.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    }
     let patience = Duration::from_secs(if signin { 3 } else { 20 });
     let sock = match bind(patience) {
         Ok(s) => s,
         Err(e) => {
             shared.lock().unwrap().error = Some(format!(
-                "Can't listen on UDP port {} ({e}).\nAnother copy of PC Remote or another app may be using it.",
+                "Can't listen on UDP port {} ({e}).\nAnother copy of Pair Up or another app may be using it.",
                 proto::PORT
             ));
             notify_ui(NOTIFY_REFRESH);
@@ -273,6 +297,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
     } else {
         None
     };
+    let (side_tx, side_rx) = mpsc::channel();
     let mut srv = Server {
         sock,
         shared,
@@ -281,7 +306,11 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
         pending: HashMap::new(),
         pads: Pads::new(),
         touch: crate::touch::Touch::new(),
-        stats: crate::stats::Stats::new(),
+        worker: crate::worker::Worker::start(),
+        direct: Default::default(),
+        side_tx,
+        side_rx,
+        air: HashSet::new(),
         mac: crate::tray::primary_mac(),
         pin_fails: 0,
         locked_until: None,
@@ -305,7 +334,17 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
             let _ = srv.sock.set_read_timeout(Some(tick));
         }
         if let Ok((n, addr)) = srv.sock.recv_from(&mut buf) {
-            srv.handle(&buf[..n], Peer::Udp(addr));
+            if !srv.direct.stun(&buf[..n], addr) {
+                srv.handle(&buf[..n], Peer::Udp(addr));
+            }
+        }
+        while let Ok(side) = srv.side_rx.try_recv() {
+            match side {
+                // Over IPv6 only paired phones: pairing and searching stay at home.
+                Side::Packet(addr, data) if data.get(3) == Some(&proto::SEALED) => srv.handle(&data, Peer::Udp(addr)),
+                Side::Packet(..) => {}
+                Side::Answer { token, peer, ty, seq, body } => srv.reply(token, peer, ty, seq, &body),
+            }
         }
         while let Ok(pkt) = relay_rx.try_recv() {
             srv.handle(&pkt.data, Peer::Relay(pkt.slot));
@@ -321,6 +360,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
 impl Server {
     fn send(&self, data: &[u8], peer: Peer) {
         match peer {
+            Peer::Udp(addr) if addr.is_ipv6() => self.direct.send_v6(data, addr),
             Peer::Udp(addr) => { let _ = self.sock.send_to(data, addr); }
             Peer::Relay(slot) => {
                 if let Some(ref r) = self.relay {
@@ -356,6 +396,7 @@ impl Server {
             .map(|s| match s.peer {
                 Peer::Udp(addr) => match addr.ip() {
                     std::net::IpAddr::V4(ip) if crate::tray::in_subnets(ip, &usb) => format!("{} (USB)", s.name),
+                    ip if crate::direct::is_public(ip) && self.direct.used => format!("{} (Internet)", s.name),
                     _ => s.name.clone(),
                 },
                 Peer::Relay(_) => format!("{} (Internet)", s.name),
@@ -384,6 +425,15 @@ impl Server {
             s.release_all();
         }
         self.pads.remove(token);
+        self.set_air(token, false);
+    }
+
+    fn set_air(&mut self, token: u64, on: bool) {
+        let before = self.air.is_empty();
+        if on { self.air.insert(token) } else { self.air.remove(&token) };
+        if self.air.is_empty() != before {
+            self.worker.give(Job::BigCursor(before));
+        }
     }
 
     fn housekeeping(&mut self) {
@@ -429,6 +479,10 @@ impl Server {
 
     fn handle(&mut self, p: &[u8], peer: Peer) {
         if p.len() < 4 || &p[0..2] != proto::MAGIC || p[2] != proto::VERSION {
+            return;
+        }
+        // A direct way over the internet also lets others through some routers. They get no answer.
+        if p[3] != proto::SEALED && self.direct.used && matches!(peer, Peer::Udp(a) if crate::direct::is_public(a.ip())) {
             return;
         }
         match p[3] {
@@ -562,6 +616,61 @@ impl Server {
         self.send(&out, peer);
     }
 
+    /// One click, key or text. `seq` = came in a packet of its own, which may be late ([Ordered]
+    /// events are in order already).
+    fn event(&mut self, token: u64, ty: u8, seq: Option<u32>, data: &[u8]) {
+        let mut r = Reader::new(data);
+        let Some(s) = self.sessions.get_mut(&token) else { return };
+        match ty {
+            proto::BUTTON => {
+                if let (Some(b), Some(action)) = (r.u8(), r.u8()) {
+                    if seq.is_some_and(|n| !newer(&mut s.btn_seq, b, n)) {
+                        return;
+                    }
+                    match action {
+                        0 => {
+                            s.held_buttons.remove(&b);
+                            input::mouse_button(b, false);
+                        }
+                        1 => {
+                            s.held_buttons.insert(b);
+                            input::mouse_button(b, true);
+                        }
+                        _ => {
+                            input::mouse_button(b, true);
+                            input::mouse_button(b, false);
+                        }
+                    }
+                }
+            }
+            proto::KEY => {
+                if let (Some(vk), Some(action)) = (r.u16(), r.u8()) {
+                    if seq.is_some_and(|n| !newer(&mut s.key_seq, vk, n)) {
+                        return;
+                    }
+                    match action {
+                        0 => {
+                            s.held_keys.remove(&vk);
+                            input::key_event(vk, false);
+                        }
+                        1 => {
+                            s.held_keys.insert(vk);
+                            input::key_event(vk, true);
+                        }
+                        _ => input::key_tap(vk),
+                    }
+                }
+            }
+            proto::TEXT => input::text(&String::from_utf8_lossy(r.rest())),
+            proto::COMBO => {
+                let n = r.u8().unwrap_or(0).min(8);
+                let vks: Vec<u16> = (0..n).filter_map(|_| r.u16()).collect();
+                input::combo(&vks);
+            }
+            _ => {}
+        }
+    }
+
     fn authed(&mut self, token: u64, ty: u8, seq: u32, payload: &[u8], peer: Peer) {
         let mut r = Reader::new(payload);
         let (name, power_allowed, files_waiting, files_allowed, camera_allowed, relay_info) = {
@@ -577,9 +686,20 @@ impl Server {
 
         let is_new = !self.sessions.contains_key(&token);
         let s = self.sessions.entry(token).or_insert_with(|| Session::new(name, peer));
-        s.peer = peer;
-        s.last_seen = Instant::now();
-        if is_new {
+        // The phone keeps the relay ready while it talks to this PC directly, and in between uses
+        // both: rumble goes the direct way as long as there is one.
+        let now = Instant::now();
+        let straight = matches!(peer, Peer::Udp(_));
+        if straight {
+            s.straight = Some(now);
+        }
+        let other_way = straight != matches!(s.peer, Peer::Udp(_));
+        let moved = other_way && (straight || s.straight.is_none_or(|t| now - t > Duration::from_millis(1500)));
+        if moved || !other_way {
+            s.peer = peer;
+        }
+        s.last_seen = now;
+        if is_new || moved {
             self.publish_sessions();
         }
 
@@ -595,6 +715,7 @@ impl Server {
         match ty {
             proto::PING if self.signin => {
                 let t = r.u32().unwrap_or(0);
+                let asks = r.u8().unwrap_or(0) & proto::PING_FEATURES != 0;
                 let mut caps = proto::CAP_SIGNIN;
                 if power_allowed {
                     caps |= proto::CAP_POWER;
@@ -603,10 +724,15 @@ impl Server {
                 out.push(caps);
                 out.push(0); // no controller here
                 out.extend_from_slice(&self.mac.unwrap_or([0; 6]));
+                if asks {
+                    out.extend_from_slice(&[0, 0, proto::FEAT_INPUT]);
+                }
                 self.reply(token, peer, proto::PONG, seq, &out);
             }
             proto::PING => {
                 let t = r.u32().unwrap_or(0);
+                let flags = r.u8().unwrap_or(0);
+                self.set_air(token, flags & proto::PING_AIR != 0);
                 let mut caps = 0;
                 if self.pads.available() {
                     caps |= proto::CAP_GAMEPAD;
@@ -643,21 +769,54 @@ impl Server {
                 // Trailing 6-byte LAN MAC so the phone can send Wake-on-LAN packets while the
                 // PC is off. Older phones ignore bytes past the player number.
                 out.extend_from_slice(&self.mac.unwrap_or([0; 6]));
-                if let Some((rid, rurl)) = relay_info {
-                    let rb = rid.as_bytes();
-                    let ub = rurl.as_bytes();
-                    if rb.len() <= 255 && ub.len() <= 255 {
-                        out.push(rb.len() as u8);
-                        out.extend_from_slice(rb);
-                        out.push(ub.len() as u8);
-                        out.extend_from_slice(ub);
+                let mut features = proto::FEAT_INPUT;
+                let relay_info = relay_info.filter(|(i, u)| i.len() <= 255 && u.len() <= 255);
+                if let Some((rid, rurl)) = &relay_info {
+                    features |= proto::FEAT_DIRECT;
+                    out.push(rid.len() as u8);
+                    out.extend_from_slice(rid.as_bytes());
+                    out.push(rurl.len() as u8);
+                    out.extend_from_slice(rurl.as_bytes());
+                }
+                if flags & proto::PING_FEATURES != 0 {
+                    if relay_info.is_none() {
+                        out.extend_from_slice(&[0, 0]);
                     }
+                    out.push(features);
                 }
                 self.reply(token, peer, proto::PONG, seq, &out);
             }
             proto::BYE => {
                 self.drop_session(token);
                 self.publish_sessions();
+            }
+            proto::INPUT => {
+                let s = self.sessions.get_mut(&token).unwrap();
+                let Some((steps, ack)) = s.ordered.accept(seq, payload) else { return };
+                if let Some(a) = ack {
+                    self.reply(token, peer, proto::INPUT_ACK, seq, &a);
+                }
+                for step in steps {
+                    match step {
+                        Step::Move(x, y) => input::mouse_move_far(x, y),
+                        Step::Scroll(v, h) => input::scroll_far(v, h),
+                        Step::Abs(x, y) => input::move_to(x, y),
+                        Step::Event(ty, data) => self.event(token, ty, None, &data),
+                    }
+                }
+            }
+            proto::DIRECT if relay_info.is_some() => {
+                let tx = self.side_tx.clone();
+                let mine = self.direct.candidates(&self.sock, move |from, data| {
+                    let _ = tx.send(Side::Packet(from, data.to_vec()));
+                    wake();
+                });
+                let list = crate::direct::encode(&mine);
+                self.reply(token, peer, proto::DIRECT_REPLY, seq, &list);
+                // Straight to the phone too: opens the way through this side's router.
+                for to in crate::direct::decode(payload) {
+                    self.reply(token, Peer::Udp(to), proto::DIRECT_REPLY, seq, &list);
+                }
             }
             proto::MOVE => {
                 if let (Some(dx), Some(dy)) = (r.i16(), r.i16()) {
@@ -707,24 +866,16 @@ impl Server {
                     }
                 }
             }
-            proto::MEDIA_INFO => {
-                let i = crate::media::info();
-                let mut out = vec![i.volume, i.muted as u8, i.playing as u8];
-                for s in [&i.title, &i.artist] {
-                    let b: Vec<u8> = s.as_bytes().iter().copied().take(200).collect();
-                    let b = String::from_utf8_lossy(&b).into_owned();
-                    out.extend_from_slice(&(b.len() as u16).to_le_bytes());
-                    out.extend_from_slice(b.as_bytes());
-                }
-                self.reply(token, peer, proto::MEDIA_INFO_REPLY, seq, &out);
-            }
-            proto::STATS => {
-                let out = self.stats.sample().encode();
-                self.reply(token, peer, proto::STATS_REPLY, seq, &out);
+            proto::MEDIA_INFO | proto::STATS => {
+                let tx = self.side_tx.clone();
+                self.worker.give(Job::Ask(ty, Box::new(move |ty, body| {
+                    let _ = tx.send(Side::Answer { token, peer, ty, seq, body });
+                    wake();
+                })));
             }
             proto::SET_VOLUME => {
                 if let Some(v) = r.u8() {
-                    crate::media::set_volume(v);
+                    self.worker.give(Job::Volume(v));
                 }
             }
             proto::SCROLL => {
@@ -732,53 +883,7 @@ impl Server {
                     input::scroll(v, h);
                 }
             }
-            proto::BUTTON => {
-                if let (Some(b), Some(action)) = (r.u8(), r.u8()) {
-                    let s = self.sessions.get_mut(&token).unwrap();
-                    if !newer(&mut s.btn_seq, b, seq) {
-                        return;
-                    }
-                    match action {
-                        0 => {
-                            s.held_buttons.remove(&b);
-                            input::mouse_button(b, false);
-                        }
-                        1 => {
-                            s.held_buttons.insert(b);
-                            input::mouse_button(b, true);
-                        }
-                        _ => {
-                            input::mouse_button(b, true);
-                            input::mouse_button(b, false);
-                        }
-                    }
-                }
-            }
-            proto::KEY => {
-                if let (Some(vk), Some(action)) = (r.u16(), r.u8()) {
-                    let s = self.sessions.get_mut(&token).unwrap();
-                    if !newer(&mut s.key_seq, vk, seq) {
-                        return;
-                    }
-                    match action {
-                        0 => {
-                            s.held_keys.remove(&vk);
-                            input::key_event(vk, false);
-                        }
-                        1 => {
-                            s.held_keys.insert(vk);
-                            input::key_event(vk, true);
-                        }
-                        _ => input::key_tap(vk),
-                    }
-                }
-            }
-            proto::TEXT => input::text(&String::from_utf8_lossy(r.rest())),
-            proto::COMBO => {
-                let n = r.u8().unwrap_or(0).min(8);
-                let vks: Vec<u16> = (0..n).filter_map(|_| r.u16()).collect();
-                input::combo(&vks);
-            }
+            proto::BUTTON | proto::KEY | proto::TEXT | proto::COMBO => self.event(token, ty, Some(seq), payload),
             proto::GAMEPAD => {
                 let s = self.sessions.get_mut(&token).unwrap();
                 if s.pad_seq.is_some_and(|last| (seq.wrapping_sub(last) as i32) <= 0) {

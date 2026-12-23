@@ -10,7 +10,7 @@
 //!                          close, like the X button: unsaved work prompts on the PC)
 //!                          -> [0] ok, [1] not a switchable window any more / failed
 //!   anything else          -> [1]
-//! Only windows that pass the same filter as the list can be acted on, never PC Remote's own.
+//! Only windows that pass the same filter as the list can be acted on, never Pair Up's own.
 
 use crate::stream::Secure;
 use std::collections::HashMap;

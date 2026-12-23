@@ -1,6 +1,6 @@
-//! PCRemoteCam.dll: the "PC Remote Phone Camera" picture source.
+//! PairUpCam.dll: the "Pair Up Phone Camera" picture source.
 //!
-//! PC Remote registers a Windows 11 virtual camera (MFCreateVirtualCamera) that names this DLL's
+//! Pair Up registers a Windows 11 virtual camera (MFCreateVirtualCamera) that names this DLL's
 //! COM class. The Windows camera service loads it and, when an app (Zoom, Teams, a browser, OBS)
 //! opens the camera, asks it for pictures. They come from the shared memory in share.rs; without
 //! a phone the picture is black.
@@ -471,7 +471,7 @@ impl Stream {
         let (tx, rx) = channel();
         let events = Events(self.events.clone());
         std::thread::Builder::new()
-            .name("pcremote-cam".into())
+            .name("pairup-cam".into())
             .spawn(move || pump(events, rx))
             .map_err(|_| windows_core::Error::from(E_FAIL))?;
         *self.worker.lock().unwrap() = Some(tx);
@@ -547,7 +547,7 @@ fn pump(events: Events, requests: Receiver<Token>) {
         while last_sent.elapsed() < Duration::from_millis(100) && share.as_ref().is_none_or(|s| s.seq() == last_seq) {
             std::thread::sleep(Duration::from_millis(2));
         }
-        // The phone stopped, or PC Remote restarted with new memory: look again now and then.
+        // The phone stopped, or Pair Up restarted with new memory: look again now and then.
         if share.as_ref().is_none_or(|s| s.age() > 1500) && last_open.elapsed() > Duration::from_millis(500) {
             last_open = Instant::now();
             share = None; // let go of the old memory first
@@ -600,7 +600,7 @@ mod tests {
     use super::*;
 
     /// The way Windows uses the DLL: class factory, activation, then a source reader pulling
-    /// pictures that a writer (PC Remote) puts into shared memory.
+    /// pictures that a writer (Pair Up) puts into shared memory.
     #[test]
     fn delivers_the_phones_pictures() {
         unsafe {

@@ -150,7 +150,7 @@ pub fn serve(mut s: Secure) -> std::io::Result<()> {
 fn serve_inner(mut s: Secure) -> std::io::Result<()> {
     let head = s.recv()?;
     let mode = head.first().copied().unwrap_or(1);
-    let title = format!("PC Remote: {}", clean_title(head.get(1..).unwrap_or(&[]), mode));
+    let title = format!("Pair Up: {}", clean_title(head.get(1..).unwrap_or(&[]), mode));
     let factory: IWICImagingFactory = match unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) } {
         Ok(f) => f,
         Err(_) => return s.send(&[0]), // can't show pictures: tell the phone to stop
@@ -290,7 +290,7 @@ fn open_window(title: String, first: Frame, slot: Arc<Mutex<Slot>>, tx: Sender<O
 unsafe fn create(title: &str, first: &Frame) -> HWND {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = w("PCRemoteProjector");
+        let class = w("PairUpProjector");
         // Registered once per process (the class and its icon live until exit).
         static REGISTERED: std::sync::Once = std::sync::Once::new();
         REGISTERED.call_once(|| {

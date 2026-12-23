@@ -322,7 +322,7 @@ mod tests {
         let own = 4242;
         assert!(is_protected(0, "anything.exe", own));
         assert!(is_protected(4, "System", own));
-        assert!(is_protected(own, "PCRemote.exe", own));
+        assert!(is_protected(own, "PairUp.exe", own));
         for n in ["csrss.exe", "WININIT.EXE", "winlogon", "lsass.exe", "smss.exe", "services.exe", "svchost.exe", "fontdrvhost.exe", "dwm.exe", "MsMpEng.exe"] {
             assert!(is_protected(1000, n, own), "{n}");
         }

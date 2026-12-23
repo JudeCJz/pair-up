@@ -39,6 +39,9 @@ impl Touch {
 
     /// `points`: (finger id, x 0..65535, y 0..65535) over the screen-view monitor.
     pub fn apply(&mut self, points: &[(u8, u16, u16)]) {
+        if crate::input::test_log(|| format!("touch {points:?}")) {
+            return;
+        }
         if !self.tried {
             self.tried = true;
             self.ready = unsafe { InitializeTouchInjection(10, TOUCH_FEEDBACK_DEFAULT) } != 0;

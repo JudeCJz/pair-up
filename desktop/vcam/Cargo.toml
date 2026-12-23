@@ -1,11 +1,11 @@
 [package]
-name = "pcremote-cam"
+name = "pairup-cam"
 version = "1.0.0"
 edition = "2021"
-description = "PC Remote phone webcam: camera source loaded by the Windows camera service"
+description = "Pair Up phone webcam: camera source loaded by the Windows camera service"
 
 [lib]
-name = "PCRemoteCam"
+name = "PairUpCam"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]

@@ -1,4 +1,4 @@
-//! Settings and paired phones, stored as plain text in %APPDATA%\PCRemote\config.txt.
+//! Settings and paired phones, stored as plain text in %APPDATA%\PairUp\config.txt.
 //! Each phone line holds its id and its 256-bit encryption key (the file is only readable by
 //! this Windows user).
 
@@ -36,6 +36,8 @@ pub struct Config {
     pub devices: Vec<Device>,
     /// True only the very first time the app runs (used for the welcome message).
     pub first_run: bool,
+    /// Page of the first-start setup that is open; 0 = done (setup.rs).
+    pub setup: u8,
 }
 
 pub fn random_bytes(buf: &mut [u8]) {
@@ -80,9 +82,16 @@ pub fn normalize_relay_url(url: &str) -> String {
     }
 }
 
+/// A copied relay address: one line, a secure address, nothing behind the host name.
+pub fn relay_address(copied: &str) -> Option<String> {
+    let u = normalize_relay_url(copied);
+    let host = u.strip_prefix("wss://")?;
+    (host.ends_with(".workers.dev") && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')).then(|| u.clone())
+}
+
 fn path() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("PCRemote").join("config.txt")
+    base.join("PairUp").join("config.txt")
 }
 
 impl Config {
@@ -100,6 +109,7 @@ impl Config {
             auto_update: true,
             devices: Vec::new(),
             first_run: false,
+            setup: 0,
         }
     }
 
@@ -115,6 +125,7 @@ impl Config {
                 "camera" => cfg.camera_allowed = v.trim() == "1",
                 "mic" => cfg.mic_allowed = v.trim() == "1",
                 "notify" => cfg.notify_allowed = v.trim() == "1",
+                "setup" => cfg.setup = v.trim().parse().unwrap_or(0),
                 "autoupdate" => cfg.auto_update = v.trim() == "1",
                 "relay" => cfg.relay_enabled = v.trim() == "1",
                 "relay_id" => cfg.relay_id = v.trim().to_string(),
@@ -137,7 +148,7 @@ impl Config {
     pub fn load() -> Config {
         let mut cfg = match std::fs::read_to_string(path()) {
             Ok(text) => Config::parse(&text),
-            Err(_) => Config { first_run: true, ..Config::empty() },
+            Err(_) => Config { first_run: true, setup: 1, ..Config::empty() },
         };
         let mut dirty = false;
         if cfg.relay_id.is_empty() {
@@ -163,7 +174,7 @@ impl Config {
         let mut found = false;
         if let Ok(rd) = std::fs::read_dir(profiles_dir) {
             for e in rd.flatten() {
-                let p = e.path().join("AppData").join("Roaming").join("PCRemote").join("config.txt");
+                let p = e.path().join("AppData").join("Roaming").join("PairUp").join("config.txt");
                 let Ok(text) = std::fs::read_to_string(&p) else { continue };
                 let one = Config::parse(&text);
                 found = true;
@@ -183,7 +194,7 @@ impl Config {
 
     pub fn save(&self) {
         let mut out = format!(
-            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\n",
+            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\nsetup={}\n",
             self.pin,
             self.power_allowed as u8,
             self.files_allowed as u8,
@@ -194,6 +205,7 @@ impl Config {
             self.relay_url,
             self.notify_allowed as u8,
             self.auto_update as u8,
+            self.setup,
         );
         for d in &self.devices {
             let name: String = d.name.chars().filter(|c| !c.is_control() && *c != '|').collect();
@@ -229,17 +241,17 @@ mod tests {
 
     #[test]
     fn signin_merges_profiles_and_never_pairs() {
-        let root = std::env::temp_dir().join(format!("pcremote-signin-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("pairup-signin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for (user, body) in [
             ("alice", format!("pin=1111\npower=1\ndevice=0000000000000001|{KEY}|A\n")),
             ("bob", format!("pin=2222\npower=0\ndevice=0000000000000002|{KEY}|B\ndevice=0000000000000001|{KEY}|A again\n")),
         ] {
-            let dir = root.join(user).join("AppData").join("Roaming").join("PCRemote");
+            let dir = root.join(user).join("AppData").join("Roaming").join("PairUp");
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("config.txt"), body).unwrap();
         }
-        std::fs::create_dir_all(root.join("carol")).unwrap(); // no PC Remote
+        std::fs::create_dir_all(root.join("carol")).unwrap(); // no Pair Up
         let c = Config::load_signin(&root);
         assert!(c.pin.is_empty(), "the sign-in receiver must have no pairing PIN");
         assert_eq!(c.devices.len(), 2);
@@ -248,6 +260,14 @@ mod tests {
         let none = Config::load_signin(&root.join("missing"));
         assert!(none.devices.is_empty() && !none.power_allowed);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn copied_relay_address() {
+        assert_eq!(super::relay_address(" https://pairup-relay.me.workers.dev/\r\n").as_deref(), Some("wss://pairup-relay.me.workers.dev"));
+        for no in ["", "hello", "https://example.com", "http://a.workers.dev", "https://a.workers.dev/x", "https://a b.workers.dev", "https://a.workers.dev\npin=1\n.workers.dev"] {
+            assert_eq!(super::relay_address(no), None, "{no}");
+        }
     }
 
     #[test]

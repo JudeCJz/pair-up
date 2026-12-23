@@ -169,7 +169,7 @@ fn window_thread() {
     unsafe {
         let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = wide("PCRemoteLaser");
+        let class = wide("PairUpLaser");
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.lpfnWndProc = Some(wndproc);
         wc.hInstance = inst;
@@ -178,7 +178,7 @@ fn window_thread() {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
-            wide("PC Remote pointer").as_ptr(),
+            wide("Pair Up pointer").as_ptr(),
             WS_POPUP,
             0,
             0,
@@ -260,7 +260,7 @@ mod tests {
     #[test]
     fn window_shows_and_hides() {
         let find = || unsafe {
-            let c: Vec<u16> = "PCRemoteLaser\0".encode_utf16().collect();
+            let c: Vec<u16> = "PairUpLaser\0".encode_utf16().collect();
             FindWindowW(c.as_ptr(), std::ptr::null())
         };
         let s = Spot { show: true, x: 2000, y: 2000, size: 30, argb: 0x40FF0000, ring: false };

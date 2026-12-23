@@ -1,4 +1,4 @@
-name = "pcremote-relay"
+name = "pairup-relay"
 main = "src/index.js"
 compatibility_date = "2025-01-01"
 

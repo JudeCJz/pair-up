@@ -1,4 +1,4 @@
-"""PC Remote launcher icon (v1.4.2): a Nothing-style dot-matrix monitor, white dots on black, one red
+"""Pair Up launcher icon (v1.4.2): a Nothing-style dot-matrix monitor, white dots on black, one red
 pointer dot in the middle. Writes the Android adaptive-icon vectors and a PNG preview.
 
     python docs/make_icon.py docs android/app/src/main/res

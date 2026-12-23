@@ -5,12 +5,12 @@
 //! program (not even an elevated one) may send input there; only SYSTEM processes on that desktop
 //! can. So:
 //!
-//! - `PCRemoteUnlock` service (LocalSystem, auto start) runs a copy of this exe from
-//!   `C:\Program Files\PCRemote\PCRemoteUnlock.exe` (only admins can replace it).
+//! - `PairUpUnlock` service (LocalSystem, auto start) runs a copy of this exe from
+//!   `C:\Program Files\PairUp\PairUpUnlock.exe` (only admins can replace it).
 //! - While the console session is locked it keeps one helper (`--lock-helper`, SYSTEM, on
 //!   `winsta0\winlogon` in that session) alive. The helper reads events from its stdin (an
 //!   anonymous pipe only the service holds) and injects them with SendInput.
-//! - The tray app talks to the service through `\\.\pipe\PCRemoteLockScreen`. The pipe allows
+//! - The tray app talks to the service through `\\.\pipe\PairUpLockScreen`. The pipe allows
 //!   SYSTEM and interactive users only, the service accepts clients from the console session
 //!   only, and the tray checks that the pipe really belongs to the service before sending.
 //!
@@ -26,7 +26,7 @@
 //! scroll, keyboard, Unlock and power actions (no pairing, files, camera, screen or gamepad),
 //! and injects input only while nobody is signed in and the input desktop is "Winlogon".
 //! When someone signs in the service stops it (freeing the port) and starts that user's
-//! PC Remote right away (if "Start with Windows" is on) instead of waiting for the Run key.
+//! Pair Up right away (if "Start with Windows" is on) instead of waiting for the Run key.
 //!
 //! v1.4.1, always administrator: the service starts the tray app with the signed-in user's full
 //! (elevated) token, so it can control admin windows without a UAC prompt each time. Only the
@@ -49,18 +49,18 @@ use windows_sys::Win32::System::Services::*;
 use windows_sys::Win32::System::StationsAndDesktops::*;
 use windows_sys::Win32::System::Threading::*;
 
-pub const SERVICE_NAME: &str = "PCRemoteUnlock";
-const SERVICE_DISPLAY: &str = "PC Remote lock screen control";
-const SERVICE_DESC: &str = "Lets phones paired with PC Remote use the touchpad and keyboard on the Windows lock screen \
-                            and on the sign-in screen after a restart, and starts PC Remote as soon as you sign in. \
+pub const SERVICE_NAME: &str = "PairUpUnlock";
+const SERVICE_DISPLAY: &str = "Pair Up lock screen control";
+const SERVICE_DESC: &str = "Lets phones paired with Pair Up use the touchpad and keyboard on the Windows lock screen \
+                            and on the sign-in screen after a restart, and starts Pair Up as soon as you sign in. \
                             Only sends input while this PC is locked or nobody is signed in.";
 /// Inbound rules for the service copy (the sign-in receiver and the elevated tray app run
-/// from it). Not named "PC Remote*": the tray's firewall fix deletes those and re-adds its own.
-const FW_RULES: [(&str, &str); 2] = [("PCRemoteUnlock (UDP)", "UDP"), ("PCRemoteUnlock (TCP)", "TCP")];
+/// from it). Not named "Pair Up*": the tray's firewall fix deletes those and re-adds its own.
+const FW_RULES: [(&str, &str); 2] = [("PairUpUnlock (UDP)", "UDP"), ("PairUpUnlock (TCP)", "TCP")];
 /// The single rule 1.4.1 test builds added; removed on install / remove.
-const FW_RULE_OLD: &str = "PCRemoteUnlock sign-in screen (UDP)";
-pub const PIPE_NAME: &str = r"\\.\pipe\PCRemoteLockScreen";
-pub const EXE_NAME: &str = "PCRemoteUnlock.exe";
+const FW_RULE_OLD: &str = "PairUpUnlock sign-in screen (UDP)";
+pub const PIPE_NAME: &str = r"\\.\pipe\PairUpLockScreen";
+pub const EXE_NAME: &str = "PairUpUnlock.exe";
 
 pub const ARG_SERVICE: &str = "--unlock-service";
 pub const ARG_HELPER: &str = "--lock-helper";
@@ -260,10 +260,10 @@ pub fn service_pid() -> u32 {
         .unwrap_or(0)
 }
 
-/// `C:\Program Files\PCRemote` from the known-folder database (not %ProgramFiles%, which the
+/// `C:\Program Files\PairUp` from the known-folder database (not %ProgramFiles%, which the
 /// calling user could change).
 fn install_dir() -> Option<std::path::PathBuf> {
-    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles).map(|p| p.join("PCRemote"))
+    known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_ProgramFiles).map(|p| p.join("PairUp"))
 }
 
 /// `C:\Users` (where every user's profile folder lives).
@@ -292,6 +292,18 @@ fn known_folder(id: &windows_sys::core::GUID) -> Option<std::path::PathBuf> {
 fn netsh(args: &str) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("netsh").raw_arg(args).creation_flags(CREATE_NO_WINDOW).status();
+}
+
+/// A rule lets phones reach the copy of Pair Up that is running.
+pub fn phone_allowed() -> bool {
+    use std::os::windows::process::CommandExt;
+    let rule = if crate::tray::running_from_service_copy() { FW_RULES[0].0 } else { "Pair Up (UDP)" };
+    std::process::Command::new("netsh")
+        .raw_arg(format!("advfirewall firewall show rule name=\"{rule}\""))
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn firewall_rule(program: Option<&std::path::Path>) {
@@ -634,7 +646,7 @@ fn console_locked() -> Option<u32> {
 fn monitor(wake: Receiver<()>) {
     let mut watch = Watch::default();
     loop {
-        // Faster while waiting to start PC Remote for someone who just signed in.
+        // Faster while waiting to start Pair Up for someone who just signed in.
         let wait = if watch.launch.is_some() { Duration::from_millis(500) } else { Duration::from_secs(2) };
         if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) = wake.recv_timeout(wait) {
             return;
@@ -648,7 +660,7 @@ fn monitor(wake: Receiver<()>) {
 struct Watch {
     /// Console session and whether someone was signed in to it, at the last check.
     last: Option<(u32, bool)>,
-    /// Someone just signed in to this session: start their PC Remote (until this deadline).
+    /// Someone just signed in to this session: start their Pair Up (until this deadline).
     launch: Option<(u32, Instant)>,
     /// When the receiver was last started (a receiver that keeps dying, e.g. because the port
     /// is taken, is restarted at most every 10 s).
@@ -735,7 +747,7 @@ fn user_autostart_exe(tok: HANDLE) -> Option<Option<std::path::PathBuf>> {
     }
 }
 
-/// The exe of a Run command such as `"C:\...\PCRemote.exe" --autostart`. Only an existing
+/// The exe of a Run command such as `"C:\...\PairUp.exe" --autostart`. Only an existing
 /// .exe counts.
 pub fn run_command_exe(cmd: &str) -> Option<std::path::PathBuf> {
     let cmd = cmd.trim();
@@ -846,7 +858,7 @@ fn launch_elevated(session: u32) -> u8 {
     }
 }
 
-/// Starts the user's PC Remote in `session` right after sign-in: as administrator from the
+/// Starts the user's Pair Up in `session` right after sign-in: as administrator from the
 /// Program Files copy when it is the same version, else their own copy as the user.
 /// Returns true when done (started, or "Start with Windows" is off), false to try again.
 fn launch_tray(session: u32) -> bool {
@@ -1367,6 +1379,6 @@ mod tests {
         assert!(!super::session_locked(super::own_session()));
         let _ = super::service_installed();
         let _ = super::service_pid();
-        assert!(super::installed_exe().unwrap().ends_with("PCRemote\\PCRemoteUnlock.exe"));
+        assert!(super::installed_exe().unwrap().ends_with("PairUp\\PairUpUnlock.exe"));
     }
 }

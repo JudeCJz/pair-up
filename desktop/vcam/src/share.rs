@@ -1,4 +1,4 @@
-//! The newest webcam picture, passed from PC Remote (writer) to the camera DLL inside the Windows
+//! The newest webcam picture, passed from Pair Up (writer) to the camera DLL inside the Windows
 //! camera service (reader) through shared memory. This file is compiled into both.
 //!
 //! Layout: 64-byte header `magic u64, seq u64, tick u64`, then two NV12 pictures. The writer
@@ -13,12 +13,12 @@ pub const H: usize = 720;
 pub const FRAME: usize = W * H * 3 / 2;
 const HEADER: usize = 64;
 const TOTAL: usize = HEADER + FRAME * 2;
-const MAGIC: u64 = 0x3130_4D41_4352_4350; // "PCRCAM01"
-/// COM class of the camera source in PCRemoteCam.dll.
+const MAGIC: u64 = 0x3130_4D41_4350_5550; // "PUPCAM01"
+/// COM class of the camera source in PairUpCam.dll.
 pub const CLSID: u128 = 0x5d1f6b0e_7c42_4c1b_9a55_2e6f0c8d7a31;
 pub const CLSID_TEXT: &str = "{5D1F6B0E-7C42-4C1B-9A55-2E6F0C8D7A31}";
 
-const NAMES: [&str; 2] = ["Global\\PCRemoteWebcam", "Local\\PCRemoteWebcam"];
+const NAMES: [&str; 2] = ["Global\\PairUpWebcam", "Local\\PairUpWebcam"];
 /// Full access for the system and administrators; the camera service may only read.
 const SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;LS)";
 

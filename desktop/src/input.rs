@@ -12,8 +12,23 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Test instances never touch the user's mouse and keyboard: what they would do goes to the file
+/// PAIRUP_TEST_INPUT, one line each. True = this is a test instance, do nothing.
+pub fn test_log(line: impl FnOnce() -> String) -> bool {
+    if crate::proto::test_port().is_none() {
+        return false;
+    }
+    if let Some(p) = std::env::var_os("PAIRUP_TEST_INPUT") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
+            let _ = writeln!(f, "{}", line());
+        }
+    }
+    true
+}
+
 fn send(inputs: &[INPUT]) {
-    if inputs.is_empty() {
+    if inputs.is_empty() || test_log(|| format!("{} inputs", inputs.len())) {
         return;
     }
     unsafe {
@@ -88,6 +103,9 @@ fn compute_abs_coords(nx: u16, ny: u16, mx: i32, my: i32, mw: i32, mh: i32, vx: 
 /// Moves the pointer to a point on the screen-view monitor (the one being streamed, else the
 /// primary) given as 0..65535 in both axes.
 pub fn move_to(nx: u16, ny: u16) {
+    if test_log(|| format!("abs {nx} {ny}")) {
+        return;
+    }
     if route(|| Ev::Abs(nx, ny)) {
         return;
     }
@@ -101,7 +119,31 @@ pub fn move_to(nx: u16, ny: u16) {
     }
 }
 
+/// Any distance, in steps the lock screen's 16-bit events can carry.
+pub fn mouse_move_far(dx: i32, dy: i32) {
+    in_steps(dx, dy, mouse_move);
+}
+
+pub fn scroll_far(v: i32, h: i32) {
+    in_steps(v, h, scroll);
+}
+
+fn in_steps(mut a: i32, mut b: i32, go: impl Fn(i16, i16)) {
+    const MAX: i32 = i16::MAX as i32;
+    for _ in 0..8 {
+        let (x, y) = (a.clamp(-MAX, MAX), b.clamp(-MAX, MAX));
+        if (x, y) == (0, 0) {
+            return;
+        }
+        go(x as i16, y as i16);
+        (a, b) = (a - x, b - y);
+    }
+}
+
 pub fn mouse_move(dx: i16, dy: i16) {
+    if test_log(|| format!("move {dx} {dy}")) {
+        return;
+    }
     if route(|| Ev::Move(dx, dy)) {
         return;
     }
@@ -110,6 +152,9 @@ pub fn mouse_move(dx: i16, dy: i16) {
 
 /// 1 left, 2 right, 3 middle, 4 back (X1), 5 forward (X2).
 pub fn mouse_button(button: u8, down: bool) {
+    if test_log(|| format!("button {button} {}", down as u8)) {
+        return;
+    }
     if route(|| Ev::Button(button, down)) {
         return;
     }
@@ -130,6 +175,9 @@ pub fn mouse_button(button: u8, down: bool) {
 }
 
 pub fn scroll(v: i16, h: i16) {
+    if test_log(|| format!("scroll {v} {h}")) {
+        return;
+    }
     if route(|| Ev::Scroll(v, h)) {
         return;
     }
@@ -144,6 +192,9 @@ pub fn scroll(v: i16, h: i16) {
 }
 
 pub fn key_event(vk: u16, down: bool) {
+    if test_log(|| format!("key {vk} {}", down as u8)) {
+        return;
+    }
     if route(|| Ev::Key(vk, down)) {
         return;
     }
@@ -151,6 +202,9 @@ pub fn key_event(vk: u16, down: bool) {
 }
 
 pub fn key_tap(vk: u16) {
+    if test_log(|| format!("tap {vk}")) {
+        return;
+    }
     if route(|| Ev::Tap(vk)) {
         return;
     }
@@ -158,6 +212,9 @@ pub fn key_tap(vk: u16) {
 }
 
 pub fn combo(vks: &[u16]) {
+    if test_log(|| format!("combo {vks:?}")) {
+        return;
+    }
     if route(|| Ev::Combo(vks.to_vec())) {
         return;
     }
@@ -167,6 +224,9 @@ pub fn combo(vks: &[u16]) {
 }
 
 pub fn text(s: &str) {
+    if test_log(|| format!("text {s}")) {
+        return;
+    }
     if route(|| Ev::Text(s.to_string())) {
         return;
     }
@@ -210,8 +270,8 @@ pub fn system(action: u8, power_allowed: bool) -> bool {
         2 => unsafe {
             SetSuspendState(0, 0, 0);
         },
-        3 => run("shutdown", &["/s", "/t", "20", "/c", "PC Remote: shutting down in 20 seconds."]),
-        4 => run("shutdown", &["/r", "/t", "20", "/c", "PC Remote: restarting in 20 seconds."]),
+        3 => run("shutdown", &["/s", "/t", "20", "/c", "Pair Up: shutting down in 20 seconds."]),
+        4 => run("shutdown", &["/r", "/t", "20", "/c", "Pair Up: restarting in 20 seconds."]),
         6 => unsafe {
             ExitWindowsEx(EWX_LOGOFF, 0 as SHUTDOWN_REASON);
         },

@@ -79,7 +79,7 @@ impl Drop for Using {
 
 /// Automatic tests: nothing recorded leaves the PC and nothing is heard.
 fn testing() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("PCREMOTE_TEST_PATTERN").is_some()
+    cfg!(debug_assertions) && std::env::var_os("PAIRUP_TEST_PATTERN").is_some()
 }
 
 fn allowed(shared: &Arc<Mutex<Shared>>) -> bool {

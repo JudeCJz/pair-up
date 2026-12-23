@@ -624,8 +624,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "pcremote-desktop"
-version = "1.8.0"
+name = "pairup-desktop"
+version = "1.9.0"
 dependencies = [
  "aes-gcm",
  "getrandom 0.4.4",

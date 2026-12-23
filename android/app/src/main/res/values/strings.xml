@@ -1,6 +1,13 @@
 <resources>
-    <string name="app_name">PC Remote</string>
-    <!-- The two home-screen widgets: PC sound and PC actions. -->
+    <string name="app_name">Pair Up</string>
+    <!-- Only the name under the icon in the app drawer. -->
+    <string name="launcher_name">PC Pair Up</string>
+    <!-- The home-screen widgets: PC sound, Air pointer, the pages and PC actions. -->
     <string name="widget_speaker_desc">PC sound on this phone, on or off</string>
+    <string name="widget_air_desc">Hold the pad it opens and move the phone to steer the PC\'s pointer</string>
+    <string name="widget_touchpad_desc">Opens the touchpad</string>
+    <string name="widget_keyboard_desc">Opens the keyboard to type on the PC</string>
+    <string name="widget_screen_desc">Shows the PC\'s screen at once</string>
+    <string name="widget_files_desc">Opens the PC\'s files. For one folder, use Add to home screen in its menu</string>
     <string name="widget_actions_desc">Your own buttons: any PC action or macro, 1 to 8</string>
 </resources>

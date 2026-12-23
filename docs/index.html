@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PC Remote: your PC in your pocket</title>
+<title>Pair Up: your PC in your pocket</title>
 <meta name="description" content="Control a Windows PC from an Android phone, over Wi-Fi or the internet. Touchpad, keyboard, live screen, files, gamepad, slides. Free, private, no account.">
 <meta name="theme-color" content="#1a1b1e">
 <link rel="icon" href="icon.png">
@@ -164,9 +164,9 @@ footer span{margin-right:auto}
 
 <div class="wrap">
 <header>
-  <img src="icon.png" alt=""><b>PC REMOTE</b>
+  <img src="icon.png" alt=""><b>PAIR UP</b>
   <nav>
-    <a href="#tools">Features</a><a href="#setup">Set up</a><a href="https://github.com/JudeCJz/pc-remote">GitHub</a>
+    <a href="#tools">Features</a><a href="#setup">Set up</a><a href="https://github.com/JudeCJz/pair-up">GitHub</a>
     <button class="key round" id="mutebtn" aria-label="Tap sound" aria-pressed="true"><svg class="i"><use href="#i-sound"/></svg></button>
   </nav>
 </header>
@@ -176,8 +176,8 @@ footer span{margin-right:auto}
   <h1>Your phone runs your PC. From the sofa or from another city.</h1>
   <p>Touchpad, keyboard, live screen, files, gamepad and slides for Windows, in one small Android app. Free, encrypted, and without an account.</p>
   <div class="cta">
-    <a class="key main" href="https://github.com/JudeCJz/pc-remote/releases/latest/download/PCRemote.apk"><svg class="i"><use href="#i-phone"/></svg>Get it for Android</a>
-    <a class="key" href="https://github.com/JudeCJz/pc-remote/releases/latest/download/PCRemote.exe"><svg class="i"><use href="#i-monitor"/></svg>Get it for Windows</a>
+    <a class="key main" href="https://github.com/JudeCJz/pair-up/releases/latest/download/PairUp.apk"><svg class="i"><use href="#i-phone"/></svg>Get it for Android</a>
+    <a class="key" href="https://github.com/JudeCJz/pair-up/releases/latest/download/PairUp.exe"><svg class="i"><use href="#i-monitor"/></svg>Get it for Windows</a>
   </div>
 </div>
 
@@ -244,21 +244,21 @@ Tap the pad to click.
     <button class="key" data-way="away" aria-pressed="false"><svg class="i"><use href="#i-globe"/></svg>Over the internet</button>
   </div>
   <ol class="steps" id="home">
-    <li><div><b>Run PC Remote on the PC</b><span>If Windows doesn't know the app, choose More info, then Run anyway. Allow the firewall question. An icon appears next to the clock.</span></div></li>
-    <li><div><b>Install the app on the phone</b><span>Open the APK and allow your browser to install apps. Android 8 or newer.</span></div></li>
-    <li><div><b>Pair once</b><span>Click the icon next to the clock, choose Pair with QR code, and scan it with the phone's camera. Phone and PC need to be in the same network.</span></div></li>
+    <li><div><b>Run Pair Up on the PC</b><span>If Windows doesn't know the app, choose More info, then Run anyway. The setup opens: press Allow, so your phone can reach the PC.</span></div></li>
+    <li><div><b>Get the app on the phone</b><span>Scan the first code with the phone's camera, open the APK and allow your browser to install apps. Android 8 or newer.</span></div></li>
+    <li><div><b>Scan to pair</b><span>Scan the second code, or tap your PC in the app and type the PIN. Phone and PC need to be on the same Wi-Fi. You do this once.</span></div></li>
   </ol>
   <ol class="steps" id="away" hidden>
     <li><div><b>Pair at home first</b><span>Follow the steps for home. Pairing always happens in your own network.</span></div></li>
-    <li><div><b>Make your own relay</b><span><a href="https://deploy.workers.cloudflare.com/?url=https://github.com/JudeCJz/pc-remote/tree/main/relay">Deploy it to Cloudflare</a> with a free account. It only passes on encrypted data it can't read.</span></div></li>
-    <li><div><b>Copy its address</b><span>Cloudflare shows it when it's done: <code>https://pcremote-relay.your-name.workers.dev</code></span></div></li>
+    <li><div><b>Make your own relay</b><span><a href="https://deploy.workers.cloudflare.com/?url=https://github.com/JudeCJz/pair-up/tree/main/relay">Deploy it to Cloudflare</a> with a free account. It only passes on encrypted data it can't read.</span></div></li>
+    <li><div><b>Copy its address</b><span>Cloudflare shows it when it's done: <code>https://pairup-relay.your-name.workers.dev</code></span></div></li>
     <li><div><b>Allow internet control on the PC</b><span>Click the icon next to the clock, then Settings, then Allow internet control. It asks to use the address you copied.</span></div></li>
     <li><div><b>Open the app once at home</b><span>It gets the address from the PC. From then on it works anywhere.</span></div></li>
   </ol>
 </section>
 </main>
 
-<footer><span>PC Remote, for Windows and Android 8 or newer</span><a href="https://github.com/JudeCJz/pc-remote">Source code</a><a href="https://github.com/JudeCJz/pc-remote/releases">All versions</a><a href="https://github.com/JudeCJz/pc-remote/issues">Report a problem</a></footer>
+<footer><span>Pair Up, for Windows and Android 8 or newer</span><a href="https://github.com/JudeCJz/pair-up">Source code</a><a href="https://github.com/JudeCJz/pair-up/releases">All versions</a><a href="https://github.com/JudeCJz/pair-up/issues">Report a problem</a></footer>
 </div>
 
 <script>
@@ -405,7 +405,7 @@ const tools = [
   ['keyboard', 'Keyboard', 'A full PC keyboard with function keys and shortcuts.', ['Hold Ctrl, Alt, Shift or Win as on a real one', 'F1 to F12, arrows and media keys', 'Works on the Windows lock screen']],
   ['monitor', 'Display', 'See and use the PC\'s screen on the phone.', ['Adapts to slow connections by itself', 'Zoom in, hold to drag, two fingers to right-click', 'Several monitors, and drawing on the screen']],
   ['folder', 'Files', 'Your PC\'s folders, wherever you are.', ['Search a folder and everything below it', 'Play videos and open pictures without a download', 'Transfers go on where they stopped']],
-  ['search', 'Search', 'One box for the whole thing.', ['Finds tools, settings, apps and open windows', 'Switches to the PC\'s files with one tap', 'Forgives typos']],
+  ['search', 'Search', 'One box for the whole thing.', ['Finds tools, settings, apps and open windows', 'Goes on in the PC\'s files by itself', 'Forgives typos']],
   ['pad', 'Gamepad', 'An Xbox controller for PC games.', ['Up to four phones at once', 'Rumble and tilt steering', 'Needs the free ViGEmBus driver on the PC']],
   ['slides', 'Slides', 'Give a talk without the laptop in front of you.', ['Next, previous and black screen', 'Point through the air with a laser circle', 'Volume keys turn slides']],
   ['speaker', 'Speaker', 'The PC\'s sound comes out of the phone.', ['Good for headphones in bed', 'Can be made louder than the phone alone', 'One tap from the home screen']],

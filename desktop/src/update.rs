@@ -3,10 +3,10 @@
 //! A check costs one small HTTPS request, 1 minute after start and then every 6 hours.
 //!
 //! An update is installed only when every step holds: the version is newer, the asset is
-//! `PCRemote.exe` under [REPO], its SHA-256 matches the digest GitHub publishes, the new exe
+//! `PairUp.exe` under [REPO], its SHA-256 matches the digest GitHub publishes, the new exe
 //! starts (`--update-test`), and no phone is connected. Then the new exe runs with
 //! [ARG_APPLY]: it waits for this one to close, replaces the user's copy (and the lock screen
-//! service copy when it has the rights), and starts PC Remote again.
+//! service copy when it has the rights), and starts Pair Up again.
 
 use crate::{notify_ui, Shared, NOTIFY_REFRESH};
 use std::path::{Path, PathBuf};
@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows_sys::Win32::Networking::WinHttp::*;
 
-const REPO: &str = "JudeCJz/pc-remote";
-const ASSET: &str = "PCRemote.exe";
+const REPO: &str = "JudeCJz/pair-up";
+const ASSET: &str = "PairUp.exe";
 pub const ARG_APPLY: &str = "--apply-update";
 pub const ARG_TEST: &str = "--update-test";
-const STAGED: &str = "PCRemote-update.exe";
+const STAGED: &str = "PairUp-update.exe";
 const MAX_JSON: usize = 1 << 20;
 const MAX_EXE: usize = 64 << 20;
 
@@ -49,7 +49,7 @@ fn get(url: &str, max: usize) -> Option<Vec<u8>> {
     let open = |h: *mut core::ffi::c_void| (!h.is_null()).then_some(Http(h));
     unsafe {
         let ses = open(WinHttpOpen(
-            w(concat!("PCRemote/", env!("CARGO_PKG_VERSION"))).as_ptr(),
+            w(concat!("PairUp/", env!("CARGO_PKG_VERSION"))).as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             std::ptr::null(),
             std::ptr::null(),
@@ -153,7 +153,7 @@ fn balloon(shared: &Arc<Mutex<Shared>>, title: &str, text: &str) {
 fn run(shared: &Arc<Mutex<Shared>>, manual: bool) {
     let say = |t: &str| {
         if manual {
-            balloon(shared, "PC Remote update", t);
+            balloon(shared, "Pair Up update", t);
         }
     };
     let json = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), MAX_JSON);
@@ -239,7 +239,7 @@ pub fn apply(target: &Path) -> u32 {
     if copied && crate::unlock::service_installed() && crate::tray::is_admin() {
         crate::unlock::install(); // also restarts the service with the new version
     }
-    // Start again whatever happened: an old PC Remote is better than none.
+    // Start again whatever happened: an old Pair Up is better than none.
     let elevated = crate::unlock::service_installed() && (0..20).any(|_| {
         crate::lockclient::start_elevated() || {
             std::thread::sleep(Duration::from_millis(250));
@@ -271,7 +271,7 @@ mod tests {
 
     fn json(url_repo: &str, digest: &str) -> String {
         format!(
-            r#"{{"tag_name":"v1.5.0","assets":[{{"name":"PCRemote.apk","digest":"sha256:{a}","browser_download_url":"https://x/PCRemote.apk"}},{{"name":"PCRemote.exe","size":1,"digest":"{digest}","browser_download_url":"https://github.com/{url_repo}/releases/download/v1.5.0/PCRemote.exe"}}],"body":"\"name\":\"PCRemote.exe\""}}"#,
+            r#"{{"tag_name":"v1.5.0","assets":[{{"name":"PairUp.apk","digest":"sha256:{a}","browser_download_url":"https://x/PairUp.apk"}},{{"name":"PairUp.exe","size":1,"digest":"{digest}","browser_download_url":"https://github.com/{url_repo}/releases/download/v1.5.0/PairUp.exe"}}],"body":"\"name\":\"PairUp.exe\""}}"#,
             a = "a".repeat(64)
         )
     }
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn replaces_a_file() {
-        let d = std::env::temp_dir().join(format!("pcremote-upd-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("pairup-upd-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         let (a, b) = (d.join("a.exe"), d.join(ASSET));
         std::fs::write(&a, b"new").unwrap();

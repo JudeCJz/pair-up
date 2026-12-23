@@ -1,5 +1,5 @@
 //! File transfer and browsing.
-//! - phone → PC lands in Downloads\PC Remote
+//! - phone → PC lands in Downloads\Pair Up
 //! - PC → phone files wait in a queue (tray "Send a file to the phone…") until the phone picks them up
 //! - the phone can list folders and download files (can be turned off in the tray menu)
 
@@ -27,7 +27,7 @@ pub fn download_dir() -> PathBuf {
     use windows::Win32::UI::Shell::FOLDERID_Downloads;
     known_folder(&FOLDERID_Downloads)
         .unwrap_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default()).join("Downloads"))
-        .join("PC Remote")
+        .join("Pair Up")
 }
 
 /// Keeps only a plain file name: no folders, no characters Windows rejects.
@@ -88,7 +88,7 @@ pub fn receive(mut s: Secure, shared: &Arc<Mutex<Shared>>, from: &str, files_all
     let dir = custom_dest.clone().unwrap_or_else(download_dir);
     std::fs::create_dir_all(&dir)?;
     let path = unique(&dir, &name);
-    let part = path.with_extension("part-pcremote");
+    let part = path.with_extension("part-pairup");
     let result = (|| -> std::io::Result<()> {
         let mut out = BufWriter::with_capacity(1 << 20, File::create(&part)?);
         let mut got = 0u64;
@@ -112,7 +112,7 @@ pub fn receive(mut s: Secure, shared: &Arc<Mutex<Shared>>, from: &str, files_all
     let where_saved = custom_dest
         .as_ref()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "Downloads\\PC Remote".to_string());
+        .unwrap_or_else(|| "Downloads\\Pair Up".to_string());
     announce(shared, from, &path, &where_saved);
     Ok(())
 }
@@ -194,45 +194,58 @@ fn drive_space(root: &str) -> (u64, u64) {
     if ok != 0 { (total, free_avail) } else { (0, 0) }
 }
 
+/// Folder or not, size (drives: total), modified (unix s; drives: free), name, full path.
+pub type Entry = (bool, u64, u64, String, String);
+
+/// The start page: the user's folders and the drives.
+pub fn start_folders() -> Vec<Entry> {
+    use windows::Win32::UI::Shell::*;
+    let mut entries = Vec::new();
+    for (label, id) in [
+        ("Desktop", FOLDERID_Desktop),
+        ("Documents", FOLDERID_Documents),
+        ("Downloads", FOLDERID_Downloads),
+        ("Pictures", FOLDERID_Pictures),
+        ("Videos", FOLDERID_Videos),
+        ("Music", FOLDERID_Music),
+    ] {
+        if let Some(p) = known_folder(&id) {
+            entries.push((true, 0, 0, label.to_string(), p.display().to_string()));
+        }
+    }
+    let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
+    for i in 0..26 {
+        if mask & (1 << i) != 0 {
+            let d = format!("{}:\\", (b'A' + i as u8) as char);
+            let (total, free) = drive_space(&d);
+            entries.push((true, total, free, format!("Drive {}", &d[..2]), d));
+        }
+    }
+    entries
+}
+
+/// None for hidden system clutter (desktop.ini, $Recycle.Bin, ...).
+pub fn listed(e: &std::fs::DirEntry, m: &std::fs::Metadata) -> Option<Entry> {
+    let name = e.file_name().to_string_lossy().to_string();
+    if name.starts_with('$') || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db") {
+        return None;
+    }
+    let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+    Some((m.is_dir(), if m.is_dir() { 0 } else { m.len() }, modified, name, e.path().display().to_string()))
+}
+
 /// Reply: [0] count u32, entries { dir u8, size u64, modified u64 (unix s), name, full path } or [1] on error.
 pub fn list(path: &str) -> Vec<u8> {
-    let mut entries: Vec<(bool, u64, u64, String, String)> = Vec::new();
     if path.is_empty() {
-        use windows::Win32::UI::Shell::*;
-        for (label, id) in [
-            ("Desktop", FOLDERID_Desktop),
-            ("Documents", FOLDERID_Documents),
-            ("Downloads", FOLDERID_Downloads),
-            ("Pictures", FOLDERID_Pictures),
-            ("Videos", FOLDERID_Videos),
-            ("Music", FOLDERID_Music),
-        ] {
-            if let Some(p) = known_folder(&id) {
-                entries.push((true, 0, 0, label.to_string(), p.display().to_string()));
-            }
-        }
-        let mask = unsafe { windows_sys::Win32::Storage::FileSystem::GetLogicalDrives() };
-        for i in 0..26 {
-            if mask & (1 << i) != 0 {
-                let d = format!("{}:\\", (b'A' + i as u8) as char);
-                let (total, free) = drive_space(&d);
-                entries.push((true, total, free, format!("Drive {}", &d[..2]), d));
-            }
-        }
-    } else {
-        let Ok(rd) = std::fs::read_dir(path) else { return vec![1] };
-        for e in rd.flatten().take(5000) {
-            let Ok(m) = e.metadata() else { continue };
-            let name = e.file_name().to_string_lossy().to_string();
-            // Skip hidden system clutter (desktop.ini, $Recycle.Bin, …).
-            if name.starts_with('$') || name.eq_ignore_ascii_case("desktop.ini") || name.eq_ignore_ascii_case("thumbs.db") {
-                continue;
-            }
-            let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-            entries.push((m.is_dir(), if m.is_dir() { 0 } else { m.len() }, modified, name, e.path().display().to_string()));
-        }
-        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.3.to_lowercase().cmp(&b.3.to_lowercase())));
+        return encode(start_folders());
     }
+    let Ok(rd) = std::fs::read_dir(path) else { return vec![1] };
+    let mut entries: Vec<Entry> = rd.flatten().take(5000).filter_map(|e| listed(&e, &e.metadata().ok()?)).collect();
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.3.to_lowercase().cmp(&b.3.to_lowercase())));
+    encode(entries)
+}
+
+pub fn encode(entries: Vec<Entry>) -> Vec<u8> {
     let mut out = vec![0u8];
     out.extend_from_slice(&(entries.len() as u32).to_le_bytes());
     for (dir, size, modified, name, full) in entries {

@@ -23,7 +23,7 @@ const MIN_WINDOW: f64 = 256.0 * 1024.0;
 const MAX_WINDOW: f64 = 16.0 * 1024.0 * 1024.0;
 /// A link that answers nothing for this long is gone; the phone starts again where it stopped.
 const SILENCE: Duration = Duration::from_secs(45);
-const PART_EXT: &str = "part-pcremote";
+const PART_EXT: &str = "part-pairup";
 
 /// How much may be on its way: twice what the link moves in one round trip, from the fastest rate
 /// seen lately and the shortest round trip. More would only wait in a queue somewhere.
@@ -147,7 +147,7 @@ static OWNERS: Mutex<Option<HashMap<u64, Owner>>> = Mutex::new(None);
 static FINISHED: Mutex<VecDeque<u64>> = Mutex::new(VecDeque::new());
 
 fn part_path(dir: &Path, id: u64) -> PathBuf {
-    dir.join(format!("PC Remote {id:016x}.{PART_EXT}"))
+    dir.join(format!("Pair Up {id:016x}.{PART_EXT}"))
 }
 
 /// Deletes leftovers of uploads nobody came back for.
@@ -165,7 +165,7 @@ fn sweep(dir: &Path) {
 }
 
 /// PUT. Phone: `id u64 (random, the same when it comes back), size u64, name, folder` (strings: u16
-/// length + UTF-8; folder "" = Downloads\PC Remote). PC: `[0, have u64]`, `[1]` + why it can't,
+/// length + UTF-8; folder "" = Downloads\Pair Up). PC: `[0, have u64]`, `[1]` + why it can't,
 /// `[0xFF]` turned off. Then data from `have`, each frame answered with `[2]`, and `[3]` once saved.
 /// An empty frame = cancelled: the PC throws the part away.
 pub fn put(mut s: Secure, shared: &Arc<Mutex<Shared>>, from: &str, files_allowed: bool) -> std::io::Result<()> {
@@ -259,7 +259,7 @@ pub fn put(mut s: Secure, shared: &Arc<Mutex<Shared>>, from: &str, files_allowed
         m.remove(&id);
     }
     let _ = s.send(&[3]);
-    crate::files::announce(shared, from, &path, if dest.is_empty() { "Downloads\\PC Remote" } else { &dest });
+    crate::files::announce(shared, from, &path, if dest.is_empty() { "Downloads\\Pair Up" } else { &dest });
     Ok(())
 }
 

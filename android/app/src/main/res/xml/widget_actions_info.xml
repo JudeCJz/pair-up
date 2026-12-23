@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- v1.4 W -->
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
-    android:configure="com.pcremote.app.widget.WidgetConfigActivity"
+    android:configure="com.pairup.app.widget.WidgetConfigActivity"
     android:description="@string/widget_actions_desc"
     android:initialLayout="@layout/widget_actions"
     android:minWidth="250dp"

@@ -102,7 +102,7 @@ fn start(cmdline: &str, cols: u16, rows: u16) -> Result<Pty, String> {
                 si.lpAttributeList = list;
                 let mut cmd = wide(cmdline);
                 let home = std::env::var("USERPROFILE").ok().map(|h| wide(&h));
-                // "Ignore Ctrl+C" is inherited from whatever started PC Remote; without this the
+                // "Ignore Ctrl+C" is inherited from whatever started Pair Up; without this the
                 // phone's Ctrl+C could never stop a program.
                 SetConsoleCtrlHandler(None, 0);
                 ok = CreateProcessW(
@@ -564,7 +564,7 @@ fn show_on_pc(x: Arc<Session>) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let child = Command::new(exe)
         .arg(ARG_VIEW)
-        .arg(format!("{name} (PC Remote)"))
+        .arg(format!("{name} (Pair Up)"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn();

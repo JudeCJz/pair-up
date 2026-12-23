@@ -530,7 +530,7 @@ impl Capture {
             let tex = tex.unwrap();
             let mut srv = None;
             device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
-            let pattern = (cfg!(debug_assertions) && std::env::var_os("PCREMOTE_TEST_PATTERN").is_some()).then_some(0);
+            let pattern = (cfg!(debug_assertions) && std::env::var_os("PAIRUP_TEST_PATTERN").is_some()).then_some(0);
             Ok(Capture {
                 device,
                 ctx,
@@ -1251,7 +1251,7 @@ mod tests {
         // Temp folder, not a hard-coded path: the test must run on any machine.
         let dir = std::env::temp_dir();
         for height in [1080, 720, 540, 360, 270] {
-            let (w, h, keys) = super::record_test(&dir.join(format!("pcremote_screen_{height}.h264")).to_string_lossy(), 12, height).unwrap();
+            let (w, h, keys) = super::record_test(&dir.join(format!("pairup_screen_{height}.h264")).to_string_lossy(), 12, height).unwrap();
             println!("{w}x{h} keyframes={keys} after {:?}", t.elapsed());
             assert!(keys >= 1);
         }

@@ -1,5 +1,5 @@
 /**
- * PC Remote zero-trust E2EE WebSocket relay (Cloudflare Worker + Durable Object).
+ * Pair Up zero-trust E2EE WebSocket relay (Cloudflare Worker + Durable Object).
  *
  * All PR2 packets and stream frames are already AES-256-GCM encrypted between phone and PC.
  * This relay only routes opaque binary frames by room ID (pcId) and 2-byte phone slot:
@@ -106,7 +106,7 @@ export default {
     const url = new URL(request.url);
     const m = url.pathname.match(/^\/room\/([A-Za-z0-9_-]{8,64})$/);
     if (!m) {
-      return new Response("PC Remote Relay", { status: 200 });
+      return new Response("Pair Up Relay", { status: 200 });
     }
     const id = env.RELAY_ROOM.idFromName(m[1]);
     return env.RELAY_ROOM.get(id).fetch(request);

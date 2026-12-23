@@ -1,5 +1,5 @@
-//! "Pair with QR code" window. The QR holds pcremote://pair?h=<ips>&n=<pc name>&c=<one-time code>.
-//! Scanning it with the phone's camera opens PC Remote, which pairs without typing a PIN.
+//! "Pair with QR code" window. The QR holds pairup://pair?h=<ips>&n=<pc name>&c=<one-time code>.
+//! Scanning it with the phone's camera opens Pair Up, which pairs without typing a PIN.
 //! The code works once and for 10 minutes; the window closes itself when a phone pairs.
 
 use std::cell::RefCell;
@@ -33,13 +33,8 @@ fn url_enc(s: &str) -> String {
         .collect()
 }
 
-pub fn show(owner: HWND, shared: std::sync::Arc<std::sync::Mutex<crate::Shared>>, ips: Vec<String>) {
-    // Already open: just bring it forward.
-    let existing = WND.with(|w| *w.borrow());
-    if !existing.is_null() {
-        unsafe { SetForegroundWindow(existing) };
-        return;
-    }
+/// Makes a one-time code valid and returns the link for its QR code.
+pub fn new_link(shared: &std::sync::Arc<std::sync::Mutex<crate::Shared>>) -> String {
     let (code, relay_info) = {
         let code = crate::config::new_qr_code();
         let mut sh = shared.lock().unwrap();
@@ -53,11 +48,22 @@ pub fn show(owner: HWND, shared: std::sync::Arc<std::sync::Mutex<crate::Shared>>
         (code, r)
     };
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
-    let hosts: Vec<String> = ips.iter().filter_map(|s| s.split_whitespace().next().map(str::to_string)).collect();
-    let mut url = format!("pcremote://pair?h={}&n={}&c={}", hosts.join(","), url_enc(&pc), code);
+    let hosts: Vec<String> = crate::tray::local_ips().iter().filter_map(|s| s.split_whitespace().next().map(str::to_string)).collect();
+    let mut url = format!("pairup://pair?h={}&n={}&c={}", hosts.join(","), url_enc(&pc), code);
     if let Some((rid, rurl)) = relay_info {
         url.push_str(&format!("&relayId={}&relayUrl={}", url_enc(&rid), url_enc(&rurl)));
     }
+    url
+}
+
+pub fn show(owner: HWND, shared: std::sync::Arc<std::sync::Mutex<crate::Shared>>) {
+    // Already open: just bring it forward.
+    let existing = WND.with(|w| *w.borrow());
+    if !existing.is_null() {
+        unsafe { SetForegroundWindow(existing) };
+        return;
+    }
+    let url = new_link(&shared);
     let Ok(qr) = qrcode::QrCode::new(url.as_bytes()) else { return };
     let width = qr.width();
     let modules = qr.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect();
@@ -67,7 +73,7 @@ pub fn show(owner: HWND, shared: std::sync::Arc<std::sync::Mutex<crate::Shared>>
 
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = w("PCRemoteQR");
+        let class = w("PairUpQR");
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(wndproc),
@@ -93,7 +99,7 @@ pub fn show(owner: HWND, shared: std::sync::Arc<std::sync::Mutex<crate::Shared>>
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST,
             class.as_ptr(),
-            w("PC Remote: scan to pair").as_ptr(),
+            w("Pair Up: scan to pair").as_ptr(),
             style | WS_VISIBLE,
             (sw - ww) / 2,
             (sh - wh) / 2,

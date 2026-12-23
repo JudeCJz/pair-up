@@ -242,6 +242,7 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
             let listing = crate::files::list(&path);
             sec.send(&listing)
         }
+        proto::STREAM_FIND if files_allowed => crate::find::serve(sec),
         proto::STREAM_GET if files_allowed => {
             let path = String::from_utf8_lossy(&sec.recv()?).to_string();
             crate::files::send_file(sec, &path)
@@ -284,7 +285,8 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
         | proto::STREAM_EXPLORER
         | proto::STREAM_LAUNCH
         | proto::STREAM_RENAME
-        | proto::STREAM_DELETE => {
+        | proto::STREAM_DELETE
+        | proto::STREAM_FIND => {
             sec.send(&[0xFF])
         }
         proto::STREAM_SCREENSHOT => match crate::screen::screenshot_png() {
@@ -301,7 +303,7 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
                 // The camera light is easy to miss: say who took the photo and where it is.
                 shared.lock().unwrap().balloons.push((
                     format!("{name} took a camera photo"),
-                    "A copy is in Pictures\\PC Remote on this PC.".into(),
+                    "A copy is in Pictures\\Pair Up on this PC.".into(),
                 ));
                 crate::notify_ui(crate::NOTIFY_REFRESH);
                 send_png(&mut sec, &png)

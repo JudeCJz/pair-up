@@ -2,10 +2,10 @@
 once through the internet relay.
 
     python -m venv v && v/Scripts/pip install cryptography websocket-client
-    cargo build && v/Scripts/python tests/e2e.py target/debug/PCRemote.exe wss://<your relay>
+    cargo build && v/Scripts/python tests/e2e.py target/debug/PairUp.exe wss://<your relay> [check ...]
 
-Starts its own instance (debug builds take PCREMOTE_TEST_PORT) with a throw-away config and a
-random relay room, so an installed PC Remote keeps running untouched. Never sends keys, clicks or
+Starts its own instance (debug builds take PAIRUP_TEST_PORT) with a throw-away config and a
+random relay room, so an installed Pair Up keeps running untouched. Never sends keys, clicks or
 pointer moves.
 """
 import ctypes, json, os, queue, secrets, shutil, socket, statistics, struct, subprocess, sys, tempfile, threading, time, winreg
@@ -14,10 +14,11 @@ import websocket
 
 EXE, RELAY = os.path.abspath(sys.argv[1]), sys.argv[2] if len(sys.argv) > 2 else None
 PORT = 47990
+ONLY = sys.argv[3:]  # names of checks; none = all
 ID, KEY = secrets.randbits(63) | 1, secrets.token_bytes(32)
 ROOM = "test" + secrets.token_hex(10)
-TMP = tempfile.mkdtemp(prefix="pcremote-e2e-")
-SIZE = 24 << 20
+TMP = tempfile.mkdtemp(prefix="pairup-e2e-")
+SIZE = int(os.environ.get("E2E_MB", 24)) << 20
 aes = AESGCM(KEY)
 
 
@@ -221,6 +222,8 @@ results = []
 
 
 def check(t, name, fn):
+    if ONLY and name not in ONLY:
+        return
     s = time.perf_counter()
     try:
         note, ok = fn(t), True
@@ -377,7 +380,7 @@ def laser(t):
         spot(t, 1, 20000 + i * 300)
         time.sleep(0.02)
     time.sleep(0.25)
-    h = ctypes.c_void_p(u.FindWindowW("PCRemoteLaser", None))
+    h = ctypes.c_void_p(u.FindWindowW("PairUpLaser", None))
     assert h and u.IsWindowVisible(h), "no circle on screen"
     spot(t, 0, 0)
     time.sleep(0.6)
@@ -386,7 +389,7 @@ def laser(t):
 
 
 def notify(t):
-    parts = (b"PC Remote test", t.name.encode(), "Phone notification ✓".encode())
+    parts = (b"Pair Up test", t.name.encode(), "Phone notification ✓".encode())
     t.ask(0x60, b"".join(struct.pack("<H", len(x)) + x for x in parts), 0x07)
     return "acknowledged"
 
@@ -533,7 +536,7 @@ def upload(t):
         for i in range(0, len(d), 65536):
             s.send(d[i:i + 65536])
         assert s.recv(60) == b"\0"
-    p = os.path.join(DOWNLOADS, "PC Remote", name)
+    p = os.path.join(DOWNLOADS, "Pair Up", name)
     ok = open(p, "rb").read() == d
     os.remove(p)
     assert ok, "damaged"
@@ -649,6 +652,33 @@ def thumbs(t):
         assert s.recv() == b"\1"
 
 
+def find(t):
+    """Files by name in a folder and below, and stopping halfway."""
+    d = os.path.join(TMP, "look", t.name, "deep")
+    os.makedirs(d)
+    for i in range(3):
+        open(os.path.join(d, f"Holiday plan {i}.txt"), "w").close()
+
+    def ask(folder, words):
+        f = folder.encode()
+        s = t.stream(37)
+        s.send(struct.pack("<H", len(f)) + f + words)
+        return s
+
+    n = 0
+    with ask(os.path.dirname(d), b"plan holi") as s:
+        while (r := s.recv())[0] == 0:
+            n += struct.unpack("<I", r[1:5])[0]
+        assert n == 3 and r == b"\1\0", (n, r)
+        assert s.ended()
+    t0 = time.perf_counter()
+    with ask("", b"*.exe") as s:  # the whole PC: the first hits come quickly, then we leave
+        while struct.unpack("<I", s.recv()[1:5])[0] == 0:
+            pass
+    first = (time.perf_counter() - t0) * 1000
+    return f"3 of 3 in a folder; whole PC: first hits after {first:.0f} ms"
+
+
 def is_list(r):
     return isinstance(json.loads(r), list)
 
@@ -680,6 +710,7 @@ def suite(t):
     check(t, "speaking", speak)
     check(t, "play / view file", read_part)
     check(t, "thumbnails", thumbs)
+    check(t, "find files", find)
     check(t, "rename, delete", rename_delete)
     check(t, "clipboard", answer(5, None, lambda r: True, ends=True))
     check(t, "clipboard history", answer(18, None, lambda r: len(r) >= 2, ends=True))
@@ -691,7 +722,7 @@ def suite(t):
     check(t, "run command", run_cmd)
 
 
-cfg = os.path.join(TMP, "PCRemote")
+cfg = os.path.join(TMP, "PairUp")
 os.makedirs(cfg)
 with open(os.path.join(cfg, "config.txt"), "w") as f:
     f.write(f"pin=1234\npower=0\nfiles=1\ncamera=0\nautoupdate=0\nrelay={int(bool(RELAY))}\nrelay_id={ROOM}\n"
@@ -699,7 +730,7 @@ with open(os.path.join(cfg, "config.txt"), "w") as f:
 BIG = os.path.join(TMP, "big.bin")
 with open(BIG, "wb") as f:
     f.write(os.urandom(SIZE))
-proc = subprocess.Popen([EXE], env={**os.environ, "APPDATA": TMP, "PCREMOTE_TEST_PORT": str(PORT), "PCREMOTE_TEST_PATTERN": "1"})
+proc = subprocess.Popen([EXE], env={**os.environ, "APPDATA": TMP, "PAIRUP_TEST_PORT": str(PORT), "PAIRUP_TEST_PATTERN": "1"})
 try:
     time.sleep(3)
     print(f"memory at start: {memory()} MB")

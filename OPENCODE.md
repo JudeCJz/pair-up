@@ -1,4 +1,4 @@
-# PC Remote: handoff notes for Claude / any coding agent
+# Pair Up: handoff notes for Claude / any coding agent
 
 Read this before touching the repo. Started by the OpenCode session that took over from Claude
 on 2026-12-19 and shipped v1.3.0; updated by Claude on 2026-12-20 for v1.3.1 (widget rework),
@@ -6,13 +6,13 @@ v1.4.0 and v1.4.1.
 
 ## What this is
 
-Clean rework of the user's old Monect PC Remote app (the decompiled source sits in
-`../Remote_PC.zip`, do not ship it). Two halves in one repo, GitHub `JudeCJz/pc-remote`:
+Clean rework of the user's old Monect Pair Up app (the decompiled source sits in
+`../Remote_PC.zip`, do not ship it). Two halves in one repo, GitHub `JudeCJz/pair-up`:
 
 | Part | Folder | Stack | Output |
 |---|---|---|---|
 | Phone app | `android/` | Kotlin + Jetpack Compose, minSdk 26, target/compile 36, JDK 17, R8 shrinking on | `android/app/build/outputs/apk/release/app-release.apk` (~1.5 MB) |
-| Windows tray companion | `desktop/` | Rust, plain Win32, no GUI framework | `desktop/target/release/PCRemote.exe` (~0.6 MB) |
+| Windows tray companion | `desktop/` | Rust, plain Win32, no GUI framework | `desktop/target/release/PairUp.exe` (~0.6 MB) |
 
 User preferences: minimal, low-resource, clean; JNToolz card style (pure black background, dark
 cards with thin borders, one red accent, Nothing's fonts); no emojis; flat UI; user does phone
@@ -20,7 +20,7 @@ testing themselves, the agent builds and publishes.
 
 ## Current state (after v1.4.1)
 
-- **Published:** v1.4.2 (2026-12-20), tag `v1.4.2`, assets `PCRemote.apk` then `PCRemote.exe`.
+- **Published:** v1.4.2 (2026-12-20), tag `v1.4.2`, assets `PairUp.apk` then `PairUp.exe`.
   v1.4.2 (see "Changes in 1.4.2" below) came straight after 1.4.1 the same day.
   v1.4.0 (2026-12-20, commit fbce38d), v1.3.1, v1.3.0 (the v2 security release) before it.
   `release/` holds the same two files and is tracked in git.
@@ -31,6 +31,23 @@ testing themselves, the agent builds and publishes.
 - **Tests:** 35 Rust unit tests in the desktop crate (`cd desktop; cargo test --release`), all pass
   on 1.4.1. The Android side compiles and lints clean but has never been run on a phone by an agent.
   The user tests on the phone.
+
+## Changes in 1.9.0 (2026-12-23)
+
+- **Input** (`ordered.rs`, `InputQueue.kt`): UDP 0x16 carries totals and numbered events, nothing gets lost or out of order.
+  Input runs on its own threads on both sides; media, stats and volume moved to `worker.rs`.
+- **Ways to the PC** (`Connection.kt`, `direct.rs`, `DirectLink.kt`, `Stun.kt`): local, direct (hole punching), relay on standby.
+  Streams follow the way (`Streams.leaveLan`, `comeHome`).
+- **Trackpad gestures, glide, tap that doesn't move the pointer** (`TouchpadScreen.kt`), bigger pointer in air mode
+  (`bigcursor.rs`), laser circle remembers its place, screen view: hold = drag, two-finger tap = right click.
+- **Main tabs** (`MainTabs.kt`): any page can be a tab (`Prefs.mainTabs`), the rest is in More. Every page has its own `PageBar`.
+- **Search** goes on in the PC's files (`find.rs`, kind 37) when nothing in the app matches, and sits in the floating bar when there is one. More: tiles or list.
+- **Widgets**: Air pointer, touchpad, keyboard, screen, files or one folder (`AirWidget.kt`, `PageWidgets.kt`).
+- **Renamed to Pair Up**: new Android id `com.pairup.app`, new exe, service, config folder and QR scheme. No migration code.
+- **First setup** on both sides, same Wi-Fi only (`desktop/src/setup.rs`, `ConnectScreen.kt`); internet is an option on its last page.
+- **One PC button** in the top bar: its color is the connection, its sheet has Disconnect and the power controls.
+- The tray takes the relay address from the clipboard. README: setup for others, own relay.
+- `tests/input.py` checks input on bad links. `tests/e2e.py <exe> <relay> [check ...]` runs single checks.
 
 ## Changes in 1.8.0 (2026-12-22)
 
@@ -51,7 +68,7 @@ testing themselves, the agent builds and publishes.
   through; short queue, so input stays quick. Full pictures only on request. PC says ALIVE every second, the phone
   reconnects after 7 s of silence. Dock: automatic quality or saving data (up to 540p).
 - Display tab preview is a 30 KB JPEG (kind 31) instead of a full screenshot. Relay reconnects sooner on both sides.
-- `desktop/tests/badnet.py`: screen view on simulated bad links. `PCREMOTE_TEST_PATTERN` = made-up pictures, tests never
+- `desktop/tests/badnet.py`: screen view on simulated bad links. `PAIRUP_TEST_PATTERN` = made-up pictures, tests never
   draw on the user's screen.
 
 ## Changes in 1.6.0 (2026-12-22)
@@ -69,10 +86,10 @@ testing themselves, the agent builds and publishes.
 - **Terminal** (`desktop/src/term.rs` ConPTY, `TermScreen.kt` VT parser with unit tests, `TerminalScreen.kt`).
 - **Laser pointer** (`laser.rs`, `LaserPointer.kt` on the Slides page): gyroscope aiming, UDP `0x15`.
 - **Notifications to PC** (`notify/`): NotificationListenerService, UDP `0x60`, LAN or relay, app closed too.
-- **Webcam** (`webcam.rs`, `desktop/vcam/`): Windows 11 virtual camera. `assets/PCRemoteCam.dll` is embedded in the exe;
+- **Webcam** (`webcam.rs`, `desktop/vcam/`): Windows 11 virtual camera. `assets/PairUpCam.dll` is embedded in the exe;
   rebuild it with `build-cam.ps1` after touching `vcam/`. Needs the elevated copy (lock screen control) once to register.
 - **Updates** (`update.rs`, `data/Updater.kt`): both read the latest release of this repo (public since 1.5.0). Each release
-  needs `PCRemote.apk` and `PCRemote.exe`.
+  needs `PairUp.apk` and `PairUp.exe`.
 - **Latency:** decoded pictures are shown at once (not with the next frame), encoder never holds a frame back, video flow
   control + adaptive bitrate, relay loop waits on sockets instead of polling, Wi-Fi low-latency lock while connected.
 - **Relay fixes:** streams the PC ends are now closed for the phone, bulk data is held back instead of queued in memory,
@@ -111,11 +128,11 @@ testing themselves, the agent builds and publishes.
   SharedPreferences `gamepad_profiles` (`data/GamepadProfiles.kt`), positions as fractions of the pad.
 - Wake-on-LAN (MAC in PONG), fingerprint app lock, USB tethering link, encryption end to end, QR pairing.
 - **Lock screen control** (tray: "Set up lock screen control…", admin once): SYSTEM service
-  `PCRemoteUnlock` in Program Files; touchpad / keyboard on the lock screen; one-tap Unlock types
+  `PairUpUnlock` in Program Files; touchpad / keyboard on the lock screen; one-tap Unlock types
   Enter, the saved PIN/password, Enter. **1.4.1:** also on the sign-in screen after a restart (the
   service runs a restricted `--signin-receiver` while nobody is signed in, with the phones every
   Windows user paired; no pairing/files/camera/screen there; caps bit 128 tells the phone), and it
-  starts the user's PC Remote right at sign-in (`--autostart`). Users of 1.4.0 must click
+  starts the user's Pair Up right at sign-in (`--autostart`). Users of 1.4.0 must click
   "Update lock screen control…" once so the service copy and its firewall rule are refreshed.
   **1.4.2:** the tray app always runs as administrator: the service starts the Program Files copy with
   the user's linked token (no UAC prompt); a normal-rights start asks it over the pipe (`'L'`) and
@@ -152,7 +169,7 @@ testing themselves, the agent builds and publishes.
 
 ```powershell
 # PC
-cd desktop; cargo build --release --manifest-path Cargo.toml   # or: cargo build --release
+cd desktop; .\build-release.ps1   # for a release: keeps your user folder out of the exe (-Cam: camera DLL too). Else: cargo build --release
 # Phone
 cd android; .\gradlew.bat assembleRelease --console=plain
 ```
@@ -164,17 +181,17 @@ Both were verified building clean for v1.4.1 (only two old Compose deprecation w
 1. Bump `versionCode` / `versionName` in `android/app/build.gradle.kts` and `version` in `desktop/Cargo.toml`.
 2. Build both (commands above).
 3. Copy artifacts into `release/`:
-   - `android/app/build/outputs/apk/release/app-release.apk` -> `release/PCRemote.apk`
-   - `desktop/target/release/PCRemote.exe` -> `release/PCRemote.exe`
+   - `android/app/build/outputs/apk/release/app-release.apk` -> `release/PairUp.apk`
+   - `desktop/target/release/PairUp.exe` -> `release/PairUp.exe`
 4. Update `README.md` and `PROTOCOL.md` if behaviour changed.
 5. Commit and push `main`.
-6. `gh release create vX.Y.Z -R JudeCJz/pc-remote --title "PC Remote X.Y.Z" --notes "..."` and upload
+6. `gh release create vX.Y.Z -R JudeCJz/pair-up --title "Pair Up X.Y.Z" --notes "..."` and upload
    **APK first, then the exe** (user's rule).
 7. Run `desktop/install.ps1` on the laptop (the user wants the new PC side installed every release) (copies exe to
-   `%LOCALAPPDATA%\Programs\PCRemote`, recreates firewall rules for UDP+TCP 47800, starts it). The
+   `%LOCALAPPDATA%\Programs\PairUp`, recreates firewall rules for UDP+TCP 47800, starts it). The
    user does the phone install and pairing test.
 
-Check: `gh release view vX.Y.Z -R JudeCJz/pc-remote --json assets` (asset names `PCRemote.apk`, `PCRemote.exe`,
+Check: `gh release view vX.Y.Z -R JudeCJz/pair-up --json assets` (asset names `PairUp.apk`, `PairUp.exe`,
 APK uploaded first).
 
 ## Gotchas
@@ -182,7 +199,7 @@ APK uploaded first).
 - The release APK is signed with the **debug key** (see comment in `build.gradle.kts`). Same key
   every build, so in-place upgrades work, but it is not a Play Store key.
 - The APK is large-ish for its feature set only because of Compose and Nothing fonts; R8 is on.
-- Desktop config lives at `%APPDATA%\PCRemote\config.txt`: PIN, toggles, and per-phone id + key.
+- Desktop config lives at `%APPDATA%\PairUp\config.txt`: PIN, toggles, and per-phone id + key.
   "Forget all paired phones" and "Change PIN" are in the tray menu. Old v1 phones show as
   unknown ids and get UNAUTHORIZED (pair again).
 - TCP stream frames are bound to direction and kind via AAD `[direction, kind]`; do not reuse a

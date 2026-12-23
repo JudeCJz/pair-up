@@ -4,14 +4,14 @@ plugins {
 }
 
 android {
-  namespace = "com.pcremote.app"
+  namespace = "com.pairup.app"
   compileSdk = 36
   defaultConfig {
-    applicationId = "com.pcremote.app"
+    applicationId = "com.pairup.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 200
-    versionName = "1.8.0"
+    versionCode = 201
+    versionName = "1.9.0"
   }
 
   buildTypes {

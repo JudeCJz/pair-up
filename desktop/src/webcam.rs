@@ -1,9 +1,9 @@
 //! Phone as webcam (PROJECT stream, mode 4): the phone's camera pictures become a real Windows
-//! camera, "PC Remote Phone Camera", that Zoom, Teams, browsers and OBS can pick.
+//! camera, "Pair Up Phone Camera", that Zoom, Teams, browsers and OBS can pick.
 //!
-//! Windows 11 only (MFCreateVirtualCamera). The picture source is PCRemoteCam.dll (desktop/vcam,
+//! Windows 11 only (MFCreateVirtualCamera). The picture source is PairUpCam.dll (desktop/vcam,
 //! embedded here): the Windows camera service loads it, so it must sit in Program Files and be
-//! registered for the whole PC. That needs administrator rights, which PC Remote has once lock
+//! registered for the whole PC. That needs administrator rights, which Pair Up has once lock
 //! screen control is set up; it then happens by itself on the first use.
 //!
 //! The camera exists only while the phone is sending. Pictures go to the DLL through shared
@@ -23,9 +23,9 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows_sys::Win32::System::Registry::*;
 
-static DLL: &[u8] = include_bytes!("../assets/PCRemoteCam.dll");
-const DLL_NAME: &str = "PCRemoteCam.dll";
-const NAME: &str = "PC Remote Phone Camera";
+static DLL: &[u8] = include_bytes!("../assets/PairUpCam.dll");
+const DLL_NAME: &str = "PairUpCam.dll";
+const NAME: &str = "Pair Up Phone Camera";
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 struct Guard;
@@ -74,7 +74,7 @@ fn ensure_installed() -> Result<(), String> {
         return Ok(());
     }
     if !crate::tray::is_admin() {
-        return Err("PC Remote must run as administrator once for this: on the PC, right-click its tray icon, \
+        return Err("Pair Up must run as administrator once for this: on the PC, right-click its tray icon, \
                     Settings, \"Set up lock screen control\"."
             .into());
     }
@@ -112,7 +112,7 @@ fn clean_old() {
     let Some(dir) = dll_path().and_then(|p| p.parent().map(|d| d.to_path_buf())) else { return };
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let n = e.file_name().to_string_lossy().to_string();
-        if n.starts_with("PCRemoteCam.") && n.ends_with(".old") {
+        if n.starts_with("PairUpCam.") && n.ends_with(".old") {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -139,7 +139,7 @@ type CreateFn = unsafe extern "system" fn(
 ) -> HRESULT;
 
 /// Looked up at run time: on Windows 10 the function doesn't exist, and a normal import would
-/// keep PC Remote from starting at all.
+/// keep Pair Up from starting at all.
 fn create_fn() -> Option<CreateFn> {
     unsafe {
         let m = LoadLibraryExW(w("mfsensorgroup.dll").as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -252,7 +252,7 @@ pub fn serve(mut s: Secure, factory: &IWICImagingFactory) -> std::io::Result<()>
         return refuse(&mut s, "Couldn't start the webcam on the PC");
     };
     if !out.global {
-        return refuse(&mut s, "PC Remote must run as administrator for the webcam (set up lock screen control)");
+        return refuse(&mut s, "Pair Up must run as administrator for the webcam (set up lock screen control)");
     }
     let mut canvas = vec![0u8; W * H * 4];
     // Black until the first picture, so an app that is already waiting sees a working camera.

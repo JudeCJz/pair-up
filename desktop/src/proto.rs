@@ -7,14 +7,14 @@
 
 pub const PORT: u16 = 47800;
 /// [PORT], or in debug builds the one a test instance was given: it can run next to the
-/// installed PC Remote without touching it (see tests/e2e.py).
+/// installed Pair Up without touching it (see tests/e2e.py).
 pub fn port() -> u16 {
     test_port().unwrap_or(PORT)
 }
 
 pub fn test_port() -> Option<u16> {
     if cfg!(debug_assertions) {
-        std::env::var("PCREMOTE_TEST_PORT").ok()?.parse().ok()
+        std::env::var("PAIRUP_TEST_PORT").ok()?.parse().ok()
     } else {
         None
     }
@@ -48,6 +48,12 @@ pub const ABS_MOVE: u8 = 0x13;
 pub const TOUCH: u8 = 0x14;
 /// Laser pointer circle (see laser.rs), latest wins.
 pub const LASER: u8 = 0x15;
+/// v1.9: moves, scrolling, clicks and keys that survive lost packets (see ordered.rs), and the answer.
+pub const INPUT: u8 = 0x16;
+pub const INPUT_ACK: u8 = 0x17;
+/// v1.9: addresses for a direct way over the internet (see direct.rs).
+pub const DIRECT: u8 = 0x18;
+pub const DIRECT_REPLY: u8 = 0x19;
 pub const KEY: u8 = 0x20;
 pub const TEXT: u8 = 0x21;
 pub const COMBO: u8 = 0x22;
@@ -76,6 +82,13 @@ pub const CAP_FILE_BROWSE: u8 = 8;
 pub const CAP_CAMERA: u8 = 16;
 pub const CAP_TASKS: u8 = 32;
 pub const CAP_SIGNIN: u8 = 128;
+
+/// v1.9, second byte group of PING: bit 0 = the phone reads the feature byte at the end of PONG,
+/// bit 1 = it is steering the pointer through the air.
+pub const PING_FEATURES: u8 = 1;
+pub const PING_AIR: u8 = 2;
+pub const FEAT_INPUT: u8 = 1;
+pub const FEAT_DIRECT: u8 = 2;
 
 // TCP streams (same port). Hello: "PR" 2 kind id u64 | seal(aad = those 12 bytes, "hello").
 // Then every message both ways is one frame: len u32 | seal(aad = [direction, kind], data).
@@ -139,6 +152,8 @@ pub const STREAM_OUTBOX: u8 = 34;
 /// v1.8: this PC's microphone to the phone, the phone's voice to this PC's speakers. See voice.rs.
 pub const STREAM_MIC: u8 = 35;
 pub const STREAM_SPEAK: u8 = 36;
+/// v1.9: find files by name in a folder and below (see find.rs).
+pub const STREAM_FIND: u8 = 37;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

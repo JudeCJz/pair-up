@@ -1,6 +1,6 @@
-# PC Remote feature scan: what else could be added
+# Pair Up feature scan: what else could be added
 
-Research date: 2026-12-21. Baseline: PC Remote 1.4.16 (`android/` + `desktop/`).
+Research date: 2026-12-21. Baseline: Pair Up 1.4.16 (`android/` + `desktop/`).
 Method: feature inventories of competitor apps, cross-device suites, remote-desktop tools,
 Windows/Android platform docs, and the strings of the old Monect APK in `../Remote_PC.zip`.
 Nothing here is implemented; this is a menu to pick from.
@@ -12,7 +12,7 @@ footprint, clean flat UI, no emojis.
 
 ---
 
-## 1. What PC Remote already has (do not re-propose)
+## 1. What Pair Up already has (do not re-propose)
 
 Added in v1.5.0: remote terminal (F1), air laser pointer (H3), phone notifications on the PC (E1), phone as webcam
 (B16), automatic updates (I11), adaptive bitrate (B2).
@@ -38,7 +38,7 @@ Already on the wire but unused: `MEDIA_INFO` / `MEDIA_INFO_REPLY` (volume, muted
 title, artist) - `Connection.media` is filled but no screen shows it since the old Now
 playing widget was removed.
 
-PC Remote-specific gaps worth calling out: single saved PC (`Prefs.pc`), no app shortcuts,
+Pair Up-specific gaps worth calling out: single saved PC (`Prefs.pc`), no app shortcuts,
 no Quick Settings tiles, no notification listener, no text chat, no terminal, no
 multi-monitor, no display controls, macros cannot run commands/apps/actions.
 
@@ -85,7 +85,7 @@ Items marked "core fit" are recommended; "optional" is useful for some people;
 
 - **A1 Desktop keyboard layouts** - QWERTY, QWERTZ, AZERTY, Dvorak, Colemak, etc. (Monect has 16). Sends the matching Windows VK per key. [Monect] Effort M. Core fit: laptop users abroad.
 - **A2 Emoji / Unicode picker** - insert any character or symbol; `TEXT` already carries Unicode. [Monect, Remote Mouse] S. Core fit.
-- **A3 Visible modifier state strip** - shows which of Ctrl/Alt/Shift/Win are latched while composing. [Remote Mouse, tanzsoft PC Remote] S. Core fit.
+- **A3 Visible modifier state strip** - shows which of Ctrl/Alt/Shift/Win are latched while composing. [Remote Mouse, tanzsoft Pair Up] S. Core fit.
 - **A4 Draft keyboard / keyboard buffer** - compose with prediction/IME, then send in one batch. [Remote Mouse, Control My PC] S. Optional.
 - **A5 Hardware volume keys -> PC volume** while the app is open (or remap any hardware key to a PC action). [Remote Mouse, tanzsoft] S. Core fit.
 - **A6 Left-handed mode** - mirrors touchpad / buttons / dock. [Remote Mouse, Remote PC, Control My PC] S. Core fit.
@@ -145,7 +145,7 @@ Items marked "core fit" are recommended; "optional" is useful for some people;
 - **D2 Live PC clipboard watcher** - `AddClipboardFormatListener` (`WM_CLIPBOARDUPDATE`) pushes new PC copies straight into the phone's clipboard history (today the phone only pulls a list). Add a "pause sync" switch and honour sensitive content. [KDE Connect, Windows clipboard history] S-M. Core fit.
 - **D3 Manual push/pull clipboard + auto-sync direction** - already has buttons; add auto-sync toggle (on copy on phone -> send; on PC copy -> notify phone). [GSConnect] S. Core fit.
 - **D4 Share-sheet text/URL to PC** - `ShareActivity` handles files; extend to text and links ("Open on PC" opens the URL in the PC browser, "Send text" puts it on the PC clipboard). [KDE Connect Share, GSConnect URI handlers] S. Core fit.
-- **D5 Explorer context menu "Send to phone"** - right-click a file in Windows -> Send to phone (registry shell verb or MSIX sparse package calling `PCRemote.exe --send`). [GSConnect, Join] M. Core fit.
+- **D5 Explorer context menu "Send to phone"** - right-click a file in Windows -> Send to phone (registry shell verb or MSIX sparse package calling `PairUp.exe --send`). [GSConnect, Join] M. Core fit.
 - **D6 Transfer queue** - concurrent transfers, progress/speed/ETA, pause-resume-cancel, retry, history list on both sides. [TeamViewer, LocalSend, Intel Unison] M. Core fit.
 - **D7 Drop target on the tray/PC window** - drag files onto the tray icon or a small drop window to push them to the phone **or** the phone serves a LAN link (QR) for browser download. [LocalSend] M. Optional.
 - **D8 File browser power features** - multi-select on the PC side (download, delete, move), new folder, copy/move, PC-wide search, breadcrumb jumps. [Unified Remote File Manager, O+ Connect] M. Core fit.
@@ -197,7 +197,7 @@ Items marked "core fit" are recommended; "optional" is useful for some people;
 - **G3 Approve connection on the PC** - optional tray prompt "Phone X wants to connect" (first time or always). [RustDesk approve mode, AnyDesk accept window] S-M. Optional.
 - **G4 Biometric re-confirm for dangerous actions** - fingerprint before shutdown, delete, end task, running a shell command. [Android BiometricPrompt] S. Core fit.
 - **G5 Connection indicator** - tray tooltip/icon state plus optional small on-screen "phone connected" frame; phone shows which PC and for how long. [AnyDesk screen frame, MeshCentral privacy bar] S. Core fit.
-- **G6 Session log** - CSV/JSON of connections and power actions in `%APPDATA%\PCRemote`. [RustDesk, MeshCentral] S. Optional.
+- **G6 Session log** - CSV/JSON of connections and power actions in `%APPDATA%\PairUp`. [RustDesk, MeshCentral] S. Optional.
 - **G7 Panic stop on the PC** - tray menu + optional hotkey "Disconnect all phones / pause remote control". [tanzsoft kill switch] S. Core fit.
 - **G8 Auto-disconnect after N minutes idle / when phone leaves a chosen Wi-Fi**. [RustDesk, KDE trusted networks] S-M. Optional.
 
@@ -212,15 +212,15 @@ Items marked "core fit" are recommended; "optional" is useful for some people;
 ### I. Connectivity, platform integration, polish
 
 - **I1 Multi-PC address book** - save several PCs (name, host, relay id, key, MAC), show online/offline, one-tap switch, auto-connect to last used; pair flow for each. Currently `Prefs.pc` holds one. [KDE Connect, AirDroid, O+ Connect] M. Core fit if more than one PC.
-- **I2 Manual IP / mDNS discovery** - connect by typing an IP or `host:47800` when broadcast is blocked; mDNS/`_pcremote._tcp` advertisement; QR code containing `ip1,ip2` already exists. [LocalSend manual IP, RustDesk LAN discovery] S. Core fit.
-- **I3 Quick Settings tiles** - "PC Remote" status/connect tile and a configurable "run macro/action" tile (`TileService`). [Join, KDE Connect Android 14] S. Core fit.
+- **I2 Manual IP / mDNS discovery** - connect by typing an IP or `host:47800` when broadcast is blocked; mDNS/`_pairup._tcp` advertisement; QR code containing `ip1,ip2` already exists. [LocalSend manual IP, RustDesk LAN discovery] S. Core fit.
+- **I3 Quick Settings tiles** - "Pair Up" status/connect tile and a configurable "run macro/action" tile (`TileService`). [Join, KDE Connect Android 14] S. Core fit.
 - **I4 Launcher shortcuts** - long-press the app icon: Connect, Lock PC, Screenshot to phone, Clipboard, Deck. Static + dynamic shortcuts. [Android shortcuts, Join] S. Core fit.
 - **I5 Share target for text/links** (see D4) and "send clipboard" from the share sheet. S. Core fit.
 - **I6 Persistent status notification with quick actions** (see E9). S. Core fit.
 - **I7 Wear OS tile** - connect / lock / status on a smartwatch. [Unified Remote Wear, Remote Mouse Watch] M. Optional.
-- **I8 Automation intents / Tasker API** - documented broadcast intents like `com.pcremote.app.action.RUN` with a macro/action id so Tasker/Macrodroid/Automate can fire actions; optional inbound webhooks. [Join Tasker API, Unified Remote] S-M. Optional.
+- **I8 Automation intents / Tasker API** - documented broadcast intents like `com.pairup.app.action.RUN` with a macro/action id so Tasker/Macrodroid/Automate can fire actions; optional inbound webhooks. [Join Tasker API, Unified Remote] S-M. Optional.
 - **I9 NFC tags** - write an NFC tag to run a macro ("desk" = lock, "bedroom" = sleep); tag UID -> action mapping. [Unified Remote NFC, KDE] S-M. Optional.
-- **I10 Bluetooth HID fallback** - phone acts as a BT keyboard/mouse/gamepad without the PC app (no screen/files/power). [Mobile Mouse, tanzsoft PC Remote] M. Optional.
+- **I10 Bluetooth HID fallback** - phone acts as a BT keyboard/mouse/gamepad without the PC app (no screen/files/power). [Mobile Mouse, tanzsoft Pair Up] M. Optional.
 - **I11 Auto-update check** - desktop tray checks GitHub `latest` release at startup (throttled), shows "Update available" in tray + optional phone banner; "Update" downloads to temp and swaps via the existing installer. [RustDesk auto-update, MeshCentral] M. Core fit; known rough edge.
 - **I12 Diagnostics export** - "Copy diagnostics" from Settings (version, last error, connection type, relay on/off) for bug reports. S. Core fit.
 - **I13 Changelog / What's new** dialog after update. S. Core fit.
@@ -260,8 +260,8 @@ Items marked "core fit" are recommended; "optional" is useful for some people;
   `data/Macros.kt`; adding step kinds is a small, contained change. The desktop executes
   macro steps through the existing `KEY`/`COMBO`/`TEXT`/`WAIT` packets; new step kinds
   need one command packet + a reply.
-- **Prefs**: one PC in `pcremote` SharedPreferences; the address book needs a JSON list
-  migration plus ConnectScreen changes. Desktop config is `%APPDATA%\PCRemote\config.txt`.
+- **Prefs**: one PC in `pairup` SharedPreferences; the address book needs a JSON list
+  migration plus ConnectScreen changes. Desktop config is `%APPDATA%\PairUp\config.txt`.
 - **Desktop side libraries**: the `windows` crate is already a dependency (WinRT SMTC,
   WASAPI, etc. are available). Per-app volume: `IAudioSessionManager2`. Clipboard watch:
   `AddClipboardFormatListener`. DDC/CI: `GetPhysicalMonitorsFromHMONITOR` +
@@ -272,7 +272,7 @@ Items marked "core fit" are recommended; "optional" is useful for some people;
   `FOREGROUND_SERVICE_CONNECTED_DEVICE` or similar for persistent service, `QUERY_ALL_PACKAGES`
   not needed. App shortcuts + tiles are manifest-only, no permission.
 - **Phone-as-webcam / mic / second screen** all need a signed Windows component installed
-  once with admin, the same pattern as the existing `PCRemoteUnlock` Program Files copy and
+  once with admin, the same pattern as the existing `PairUpUnlock` Program Files copy and
   the tray's "Set up lock screen control..." flow.
 
 ---
@@ -304,10 +304,10 @@ B17 second display, C8 phone-as-mic, H5 live slide notes, I10 BT HID fallback.
 ## 6. Sources (main ones)
 
 Direct competitors: monect.com (and its support pages: Layout, Controller, Script), Monect
-PC Remote on the Play Store and App Store, unifiedremote.com/features and /remotes/all,
+Pair Up on the Play Store and App Store, unifiedremote.com/features and /remotes/all,
 remotemouse.net / remotemouse.app guides, wifimouse.necta.us, mobilemouse.com, pclink.app,
-airdroid.com (Personal, Cast, Remote Support), tanzsoft PC Remote on Google Play,
-Play Store listings for Remote PC (kv3c273), Control My PC, PalmDesk, Phone PC Remote;
+airdroid.com (Personal, Cast, Remote Support), tanzsoft Pair Up on Google Play,
+Play Store listings for Remote PC (kv3c273), Control My PC, PalmDesk, Phone Pair Up;
 deskflow.org, symless.com/synergy, inputdirector.com, sharemouse.com; TwinDesk, NectarLink,
 Helm (recent GitHub/landing projects).
 

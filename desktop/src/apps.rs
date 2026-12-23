@@ -67,7 +67,7 @@ fn put(out: &mut Vec<u8>, s: &str) {
 }
 
 /// Opens through the running Explorer, so the app gets the user's normal rights even when
-/// PC Remote runs as administrator.
+/// Pair Up runs as administrator.
 fn open(id: &str) -> bool {
     // Only what the list offers: nothing else reaches Explorer's command line.
     list().iter().any(|a| a.id == id) && std::process::Command::new("explorer.exe").arg(format!("shell:AppsFolder\\{id}")).spawn().is_ok()

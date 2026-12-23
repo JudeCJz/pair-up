@@ -1,14 +1,17 @@
 #![windows_subsystem = "windows"]
-//! PC Remote desktop companion: a tiny tray app that receives input from the phone.
+//! Pair Up desktop companion: a tiny tray app that receives input from the phone.
 
 mod apps;
 mod audio;
+mod bigcursor;
 mod camera;
 mod clip;
 mod config;
 mod crypto;
+mod direct;
 mod draw;
 mod files;
+mod find;
 mod gamepad;
 mod input;
 mod laser;
@@ -16,6 +19,7 @@ mod lockclient;
 mod lockinput;
 mod media;
 mod mixer;
+mod ordered;
 mod pace;
 mod projector;
 mod proto;
@@ -23,6 +27,7 @@ mod qr;
 mod relay;
 mod screen;
 mod server;
+mod setup;
 mod stats;
 mod stream;
 mod tasks;
@@ -35,6 +40,7 @@ mod update;
 mod voice;
 mod webcam;
 mod winlist;
+mod worker;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -120,7 +126,7 @@ fn main() {
             _ => {}
         }
     }
-    // With lock screen control set up, PC Remote runs as administrator via the service. A
+    // With lock screen control set up, Pair Up runs as administrator via the service. A
     // normal-rights start (Start menu, Run key, installer) asks the service for the elevated
     // Program Files copy and leaves. Only when that copy is this same version.
     let from_service = std::env::args().any(|a| a == unlock::ARG_FROM_SERVICE);
@@ -155,14 +161,11 @@ fn main() {
     if proto::test_port().is_some() {
         // Leaves this PC's startup settings alone.
     } else if first_run {
-        tray::set_autostart(true);
-        shared.lock().unwrap().balloons.push((
-            "PC Remote is running".into(),
-            "Click here to see the pairing PIN. It starts with Windows (change this in its tray menu).".into(),
-        ));
+        tray::set_autostart(true); // and the setup opens (Config::load)
     } else if tray::autostart_enabled() && !tray::running_from_service_copy() {
         tray::set_autostart(true); // keep the path current if the exe moved
     }
+    bigcursor::repair();
     clip::start_watcher();
     tray::run(shared, |hwnd| UI_HWND.store(hwnd, Ordering::Release));
 }

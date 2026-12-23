@@ -320,7 +320,7 @@ fn w_str(s: &str) -> Vec<u16> {
 fn window_thread(canvas: Arc<Mutex<Canvas>>, x: i32, y: i32, w: i32, h: i32, ready: std::sync::mpsc::Sender<usize>) {
     unsafe {
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = w_str("PCRemoteDraw");
+        let class = w_str("PairUpDraw");
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(wndproc),
@@ -337,7 +337,7 @@ fn window_thread(canvas: Arc<Mutex<Canvas>>, x: i32, y: i32, w: i32, h: i32, rea
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             class.as_ptr(),
-            w_str("PC Remote drawing").as_ptr(),
+            w_str("Pair Up drawing").as_ptr(),
             WS_POPUP,
             x,
             y,

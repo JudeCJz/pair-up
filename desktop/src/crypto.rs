@@ -1,7 +1,7 @@
 //! Encryption for everything after pairing.
 //!
 //! Pairing: phone and PC each make a one-time P-256 key pair and swap public keys (ECDH), so the
-//! shared key never travels over the network. key = SHA-256(shared secret || "pcremote v2").
+//! shared key never travels over the network. key = SHA-256(shared secret || "pairup v2").
 //! Every later packet / stream frame is AES-256-GCM: confidential AND tamper-evident.
 
 use aes_gcm::aead::{Aead, Payload};
@@ -63,7 +63,7 @@ impl Ephemeral {
         let ss = p256::ecdh::diffie_hellman(self.secret.to_nonzero_scalar(), pk.as_affine());
         let mut h = Sha256::new();
         h.update(ss.raw_secret_bytes());
-        h.update(b"pcremote v2");
+        h.update(b"pairup v2");
         Some(h.finalize().into())
     }
 }

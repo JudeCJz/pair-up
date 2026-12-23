@@ -1,7 +1,7 @@
 //! Tray side of lock screen control (the service side is unlock.rs).
 //!
 //! While this Windows session is locked, mouse and keyboard input from the phone can't be sent
-//! with SendInput from here; it goes to the PCRemoteUnlock service instead, which hands it to
+//! with SendInput from here; it goes to the PairUpUnlock service instead, which hands it to
 //! its helper on the lock screen. When the session isn't locked nothing changes.
 
 use crate::lockinput::{encode, Ev};
@@ -138,7 +138,7 @@ impl Drop for Pipe {
     }
 }
 
-/// Opens the service pipe and makes sure the PCRemoteUnlock service is the one serving it
+/// Opens the service pipe and makes sure the PairUpUnlock service is the one serving it
 /// (another program could have created a pipe with the same name). Err = UNLOCK status.
 fn connect(overlapped: bool) -> Result<Pipe, u8> {
     let name = unlock::w(unlock::PIPE_NAME);
@@ -234,7 +234,7 @@ pub fn unlock(secret: &[u8]) -> u8 {
     }
 }
 
-/// v1.4.1: asks the service to start PC Remote as administrator (from Program Files) in this
+/// v1.4.1: asks the service to start Pair Up as administrator (from Program Files) in this
 /// session. True when it did: this normal-rights copy should then exit.
 pub fn start_elevated() -> bool {
     let Ok(p) = connect(true) else { return false };

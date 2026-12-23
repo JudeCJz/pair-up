@@ -18,8 +18,8 @@ const WM_NOTIFY_BASE: u32 = WM_APP + 10;
 const ID_STATUS: usize = 1;
 const ID_PAIR: usize = 2;
 const ID_GAMEPAD: usize = 3;
-const ID_AUTOSTART: usize = 4;
-const ID_POWER: usize = 5;
+pub const ID_AUTOSTART: usize = 4;
+pub const ID_POWER: usize = 5;
 const ID_NEW_PIN: usize = 6;
 const ID_FORGET: usize = 7;
 const ID_QUIT: usize = 8;
@@ -28,19 +28,20 @@ const ID_ADMIN: usize = 10;
 const ID_SEND_FILE: usize = 11;
 const ID_OPEN_RECEIVED: usize = 12;
 const ID_QR: usize = 13;
-const ID_FILES_ALLOWED: usize = 14;
-const ID_LOCKSCREEN: usize = 16;
-const ID_LOCKSCREEN_REMOVE: usize = 17;
-const ID_RELAY: usize = 18;
-const ID_NOTIFY: usize = 19;
+pub const ID_FILES_ALLOWED: usize = 14;
+pub const ID_LOCKSCREEN: usize = 16;
+pub const ID_LOCKSCREEN_REMOVE: usize = 17;
+pub const ID_RELAY: usize = 18;
+pub const ID_NOTIFY: usize = 19;
 const ID_AUTO_UPDATE: usize = 20;
 const ID_UPDATE_NOW: usize = 21;
-const ID_MIC: usize = 22;
+pub const ID_MIC: usize = 22;
+const ID_SETUP: usize = 23;
 
 pub const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Where Task Manager's Startup tab records "Disabled" for Run entries.
 pub const APPROVED_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
-pub const RUN_VALUE: &str = "PCRemote";
+pub const RUN_VALUE: &str = "PairUp";
 /// Started by Windows at sign-in (Run key) or by the lock screen service right after sign-in.
 /// Both can happen; the later copy exits quietly instead of saying "already running".
 pub const ARG_AUTOSTART: &str = "--autostart";
@@ -83,7 +84,7 @@ pub fn post(hwnd: usize, what: u32) {
     }
 }
 
-/// Closes PC Remote from any thread (an update is about to replace it).
+/// Closes Pair Up from any thread (an update is about to replace it).
 pub fn quit() {
     unsafe {
         PostMessageW(crate::ui_hwnd() as HWND, WM_CLOSE, 0, 0);
@@ -94,7 +95,7 @@ fn message(hwnd: HWND, title: &str, text: &str, flags: u32) -> i32 {
     unsafe { MessageBoxW(hwnd, w(text).as_ptr(), w(title).as_ptr(), flags | MB_SETFOREGROUND) }
 }
 
-const INSTANCE_MUTEX: &str = "Local\\PCRemoteDesktopCompanion";
+const INSTANCE_MUTEX: &str = "Local\\PairUpDesktopCompanion";
 
 /// Another copy (normal or administrator) is running in this session.
 pub fn already_running() -> bool {
@@ -137,8 +138,8 @@ pub fn single_instance() -> bool {
         }
         message(
             std::ptr::null_mut(),
-            "PC Remote",
-            "PC Remote is already running.\n\nLook for its icon in the system tray, next to the clock. \
+            "Pair Up",
+            "Pair Up is already running.\n\nLook for its icon in the system tray, next to the clock. \
              You may need to click the ^ arrow to see it.",
             MB_ICONINFORMATION,
         );
@@ -171,7 +172,7 @@ fn disabled_in_task_manager() -> bool {
     rc == ERROR_SUCCESS && approved_bytes_say_disabled(&buf[..(size as usize).min(buf.len())])
 }
 
-/// True when PC Remote will really start with Windows: the Run entry exists and Task Manager
+/// True when Pair Up will really start with Windows: the Run entry exists and Task Manager
 /// hasn't disabled it.
 pub fn autostart_enabled() -> bool {
     let mut size = 0u32;
@@ -228,7 +229,7 @@ pub fn autostart_exe() -> Option<std::path::PathBuf> {
             }
         }
     }
-    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("PCRemote").join("PCRemote.exe");
+    let local = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Programs").join("PairUp").join("PairUp.exe");
     local.is_file().then_some(local)
 }
 
@@ -395,7 +396,7 @@ pub fn is_usb_tether(desc: &str) -> bool {
 /// Private IPv4 addresses of every connected adapter, e.g. "192.168.1.20 (Wi-Fi)" or
 /// "192.168.42.10 (Ethernet 3, USB cable)". The first word must stay the bare address
 /// (the QR code takes it from there).
-fn local_ips() -> Vec<String> {
+pub fn local_ips() -> Vec<String> {
     let mut out = Vec::new();
     for ad in adapters() {
         let usb = if is_usb_tether(&ad.desc) { ", USB cable" } else { "" };
@@ -512,14 +513,26 @@ pub fn is_admin() -> bool {
 /// local subnet. Also removes Windows-made rules for this exe: pressing Cancel on the Windows
 /// firewall prompt leaves a Block rule behind, and Block beats Allow.
 fn fix_firewall(hwnd: HWND) {
-    // The user's own copy (not the Program Files one, which has its own PCRemoteUnlock rules).
-    let Some(exe) = autostart_exe().or_else(|| std::env::current_exe().ok()) else { return };
+    if allow_phone(hwnd) {
+        message(
+            hwnd,
+            "Pair Up",
+            "Firewall rule added. The phone can now reach this PC on your local network.",
+            MB_ICONINFORMATION,
+        );
+    }
+}
+
+/// The part without words. True when Windows let it run.
+pub fn allow_phone(hwnd: HWND) -> bool {
+    // The user's own copy (not the Program Files one, which has its own PairUpUnlock rules).
+    let Some(exe) = autostart_exe().or_else(|| std::env::current_exe().ok()) else { return false };
     let script = format!(
         "$exe = '{0}'; \
-         Get-NetFirewallRule -DisplayName 'PC Remote*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         Get-NetFirewallRule -DisplayName 'Pair Up*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
          Get-NetFirewallApplicationFilter | Where-Object {{ $_.Program -eq $exe }} | Get-NetFirewallRule | \
          Where-Object {{ $_.Direction -eq 'Inbound' }} | Remove-NetFirewallRule; \
-         foreach ($p in 'UDP','TCP') {{ New-NetFirewallRule -DisplayName \"PC Remote ($p)\" -Direction Inbound \
+         foreach ($p in 'UDP','TCP') {{ New-NetFirewallRule -DisplayName \"Pair Up ($p)\" -Direction Inbound \
          -Program $exe -Protocol $p -LocalPort 47800 -RemoteAddress LocalSubnet -Profile Any -Action Allow | Out-Null }}",
         exe.display().to_string().replace('\'', "''")
     );
@@ -530,13 +543,21 @@ fn fix_firewall(hwnd: HWND) {
             as isize
     } > 32;
     if ok {
-        message(
-            hwnd,
-            "PC Remote",
-            "Firewall rule added. The phone can now reach this PC on your local network.",
-            MB_ICONINFORMATION,
-        );
+        crate::setup::asked();
     }
+    ok
+}
+
+/// Carries out a menu command for the setup window.
+pub fn command(cmd: usize) {
+    on_command(crate::ui_hwnd() as HWND, cmd);
+}
+
+static CLOSING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Pair Up is about to end or restart.
+pub fn closing() -> bool {
+    CLOSING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn base64(data: &[u8]) -> String {
@@ -603,28 +624,28 @@ fn run_elevated(hwnd: HWND, arg: &str) -> Option<u32> {
 fn setup_lockscreen(hwnd: HWND) {
     let text = "Lock screen control lets your paired phones use the touchpad, mouse buttons and keyboard \
                 on the Windows lock screen and sign-in screen.\n\n\
-                PC Remote then always runs as administrator, without asking each time, so the phone can also \
+                Pair Up then always runs as administrator, without asking each time, so the phone can also \
                 control admin windows (Task Manager, installers, some games).\n\n\
-                How it works: a small Windows service (PCRemoteUnlock) is installed in Program Files. It does \
+                How it works: a small Windows service (PairUpUnlock) is installed in Program Files. It does \
                 nothing while you're signed in and the PC is unlocked, and it only ever sends input to the lock \
                 and sign-in screens.\n\n\
                 Set it up now? Windows will ask for permission.";
-    if message(hwnd, "PC Remote: lock screen control", text, MB_YESNO | MB_ICONQUESTION) != IDYES {
+    if message(hwnd, "Pair Up: lock screen control", text, MB_YESNO | MB_ICONQUESTION) != IDYES {
         return;
     }
     let Some(code) = run_elevated(hwnd, crate::unlock::ARG_INSTALL) else { return };
     let (msg, icon) = match code {
         crate::unlock::EXIT_OK => (
             "Lock screen control is ready. Lock the PC (Windows key + L) and use the phone's touchpad or keyboard. \
-             After a restart it works on the sign-in screen too, and PC Remote now runs as administrator."
+             After a restart it works on the sign-in screen too, and Pair Up now runs as administrator."
                 .to_string(),
             MB_ICONINFORMATION,
         ),
-        crate::unlock::EXIT_COPY => ("Couldn't copy PC Remote into Program Files. Try again.".to_string(), MB_ICONWARNING),
+        crate::unlock::EXIT_COPY => ("Couldn't copy Pair Up into Program Files. Try again.".to_string(), MB_ICONWARNING),
         crate::unlock::EXIT_NO_ADMIN => ("Setting this up needs administrator rights.".to_string(), MB_ICONWARNING),
         c => (format!("Couldn't set up the lock screen service (code {c})."), MB_ICONWARNING),
     };
-    message(hwnd, "PC Remote", &msg, icon);
+    message(hwnd, "Pair Up", &msg, icon);
     if code == crate::unlock::EXIT_OK && !is_admin() && crate::unlock::copy_is_current() && crate::lockclient::start_elevated() {
         unsafe {
             DestroyWindow(hwnd);
@@ -634,15 +655,15 @@ fn setup_lockscreen(hwnd: HWND) {
 
 fn remove_lockscreen(hwnd: HWND) {
     let text = "Remove lock screen control?\n\nPhones will no longer work on the lock screen. Windows will ask for permission.";
-    if message(hwnd, "PC Remote", text, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
+    if message(hwnd, "Pair Up", text, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES {
         return;
     }
     match run_elevated(hwnd, crate::unlock::ARG_REMOVE) {
         Some(crate::unlock::EXIT_OK) => {
-            message(hwnd, "PC Remote", "Lock screen control was removed.", MB_ICONINFORMATION);
+            message(hwnd, "Pair Up", "Lock screen control was removed.", MB_ICONINFORMATION);
         }
         Some(c) => {
-            message(hwnd, "PC Remote", &format!("Couldn't remove the lock screen service (code {c})."), MB_ICONWARNING);
+            message(hwnd, "Pair Up", &format!("Couldn't remove the lock screen service (code {c})."), MB_ICONWARNING);
         }
         None => {}
     }
@@ -667,13 +688,13 @@ fn tray_update(hwnd: HWND, add: bool) {
         let (icon, tip, balloons, notes, error) = {
             let mut sh = ui.shared.lock().unwrap();
             let (icon, tip) = if sh.error.is_some() {
-                (ui.icon_error, "PC Remote: not working (click for details)".to_string())
+                (ui.icon_error, "Pair Up: not working (click for details)".to_string())
             } else if sh.connected.is_empty() {
-                (ui.icon_idle, format!("PC Remote: waiting for phone\nPIN {}", sh.cfg.pin))
+                (ui.icon_idle, format!("Pair Up: waiting for phone\nPIN {}", sh.cfg.pin))
             } else {
                 let tip = match crate::voice::status() {
-                    Some(v) => format!("PC Remote: {v}"),
-                    None => format!("PC Remote: connected to {}", sh.connected.join(", ")),
+                    Some(v) => format!("Pair Up: {v}"),
+                    None => format!("Pair Up: connected to {}", sh.connected.join(", ")),
                 };
                 (ui.icon_connected, tip)
             };
@@ -708,7 +729,7 @@ fn tray_update(hwnd: HWND, add: bool) {
         }
     });
     if let Some(e) = first_error {
-        message(hwnd, "PC Remote", &e, MB_ICONWARNING);
+        message(hwnd, "Pair Up", &e, MB_ICONWARNING);
     }
 }
 
@@ -723,7 +744,7 @@ fn show_pairing(hwnd: HWND) {
         (sh.cfg.pin.clone(), sh.error.clone(), sh.connected.clone())
     };
     if let Some(e) = error {
-        message(hwnd, "PC Remote", &e, MB_ICONWARNING);
+        message(hwnd, "Pair Up", &e, MB_ICONWARNING);
         return;
     }
     let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
@@ -744,7 +765,7 @@ fn show_pairing(hwnd: HWND) {
         "Pairing PIN:   {spaced}\n\n\
          To connect a phone:\n\
          1.  Connect the phone to the same Wi-Fi as this PC.\n\
-         2.  Open PC Remote on the phone and tap \"{pc}\".\n\
+         2.  Open Pair Up on the phone and tap \"{pc}\".\n\
          3.  Enter the PIN above. You only need to do this once.\n\n\
          {manual}\n\n\
          No Wi-Fi? Connect the phone with a USB cable and turn on USB tethering on the phone \
@@ -755,7 +776,7 @@ fn show_pairing(hwnd: HWND) {
          Public, you can also change it to Private: Settings > Network & internet > Wi-Fi > your network.\n\n\
          {status}"
     );
-    message(hwnd, "PC Remote: pair a phone", &text, MB_ICONINFORMATION);
+    message(hwnd, "Pair Up: pair a phone", &text, MB_ICONINFORMATION);
 }
 
 fn show_menu(hwnd: HWND) {
@@ -825,6 +846,7 @@ fn show_menu(hwnd: HWND) {
         };
         add(sub, MF_STRING | if relay_enabled { MF_CHECKED } else { 0 }, ID_RELAY, &relay_label);
         add(sub, MF_SEPARATOR, 0, "");
+        add(sub, MF_STRING, ID_SETUP, "Open setup…");
         add(sub, MF_STRING, ID_NEW_PIN, "Change PIN");
         add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget paired phones…");
         add(sub, MF_SEPARATOR, 0, "");
@@ -868,15 +890,16 @@ fn on_command(hwnd: HWND, cmd: usize) {
             let text = "The gamepad needs the free ViGEmBus driver on this PC.\n\n\
                         Open the download page now? Under \"Assets\", download the file that starts with \
                         \"ViGEmBus_\" and ends in \".exe\", then run it. The gamepad starts working \
-                        without restarting PC Remote.";
-            if message(hwnd, "PC Remote: gamepad driver", text, MB_YESNO | MB_ICONQUESTION) == IDYES {
+                        without restarting Pair Up.";
+            if message(hwnd, "Pair Up: gamepad driver", text, MB_YESNO | MB_ICONQUESTION) == IDYES {
                 unsafe {
                     ShellExecuteW(hwnd, w("open").as_ptr(), w(VIGEM_URL).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
                 }
             }
         }
         ID_FIREWALL => fix_firewall(hwnd),
-        ID_QR => crate::qr::show(hwnd, sh.clone(), local_ips()),
+        ID_SETUP => crate::setup::show(app_icon(32), sh.clone()),
+        ID_QR => crate::qr::show(hwnd, sh.clone()),
         ID_FILES_ALLOWED => {
             let mut s = sh.lock().unwrap();
             s.cfg.files_allowed = !s.cfg.files_allowed;
@@ -899,28 +922,43 @@ fn on_command(hwnd: HWND, cmd: usize) {
         }
         ID_UPDATE_NOW => crate::update::check_now(sh.clone()),
         ID_RELAY => {
-            let (next, url, rid) = {
+            let (next, url) = {
                 let mut s = sh.lock().unwrap();
                 s.cfg.relay_enabled = !s.cfg.relay_enabled;
                 s.cfg.relay_url = config::normalize_relay_url(&s.cfg.relay_url);
                 s.cfg.save();
-                (s.cfg.relay_enabled, s.cfg.relay_url.clone(), s.cfg.relay_id.clone())
+                (s.cfg.relay_enabled, s.cfg.relay_url.clone())
+            };
+            let copied = crate::clip::get().and_then(|t| config::relay_address(&t)).filter(|c| *c != url);
+            let taken = next
+                && copied.as_ref().is_some_and(|c| {
+                    message(hwnd, "Pair Up: Internet control", &format!("Use the address you copied as your relay?\n\n{c}"), MB_ICONQUESTION | MB_YESNO) == IDYES
+                });
+            let (url, rid) = {
+                let mut s = sh.lock().unwrap();
+                if let (true, Some(c)) = (taken, copied) {
+                    s.cfg.relay_url = c;
+                    s.cfg.save();
+                }
+                (s.cfg.relay_url.clone(), s.cfg.relay_id.clone())
             };
             if next && url.is_empty() {
                 message(
                     hwnd,
-                    "PC Remote: Internet control",
-                    &format!(
-                        "Internet control is enabled (Room ID: {rid}), but no relay URL is set yet.\n\n\
-                         1. Deploy the Cloudflare Worker in the repo's relay/ folder (npx wrangler deploy).\n\
-                         2. Set relay_url=wss://your-worker.workers.dev in %APPDATA%\\PCRemote\\config.txt and restart PC Remote."
-                    ),
+                    "Pair Up: Internet control",
+                    "To use Pair Up away from home you need your own free relay. The guide is on the project page under \
+                     \"Use it over the internet\".\n\nWhen you have its address (https://...workers.dev), copy it, then choose \
+                     \"Allow internet control\" here again.",
                     MB_ICONINFORMATION,
                 );
+                // Without an address there is nothing to allow yet.
+                let mut s = sh.lock().unwrap();
+                s.cfg.relay_enabled = false;
+                s.cfg.save();
             } else if next {
                 message(
                     hwnd,
-                    "PC Remote: Internet control",
+                    "Pair Up: Internet control",
                     &format!("Internet control is enabled.\n\nRoom ID: {rid}\nRelay URL: {url}"),
                     MB_ICONINFORMATION,
                 );
@@ -936,9 +974,9 @@ fn on_command(hwnd: HWND, cmd: usize) {
                 sh.lock().unwrap().outbox.extend(picked);
                 message(
                     hwnd,
-                    "PC Remote",
+                    "Pair Up",
                     &format!(
-                        "{n} file(s) ready. Open PC Remote on the phone: they download automatically into the \
+                        "{n} file(s) ready. Open Pair Up on the phone: they download automatically into the \
                          phone's Downloads folder."
                     ),
                     MB_ICONINFORMATION,
@@ -954,7 +992,7 @@ fn on_command(hwnd: HWND, cmd: usize) {
             }
             message(
                 hwnd,
-                "PC Remote",
+                "Pair Up",
                 "Couldn't restart as administrator. This Windows account may not be an administrator.",
                 MB_ICONWARNING,
             );
@@ -962,10 +1000,10 @@ fn on_command(hwnd: HWND, cmd: usize) {
         ID_ADMIN => {
             let text = "Windows ignores input from apps that aren't administrators in admin windows: \
                         Task Manager, \"Do you want to allow changes?\" prompts and some games.\n\n\
-                        Restart PC Remote as administrator now? Windows will ask for permission.\n\n\
+                        Restart Pair Up as administrator now? Windows will ask for permission.\n\n\
                         To always run as administrator without being asked, choose \"Set up lock screen \
                         control…\" (or \"Update…\") in this menu once.";
-            if message(hwnd, "PC Remote", text, MB_YESNO | MB_ICONQUESTION) == IDYES {
+            if message(hwnd, "Pair Up", text, MB_YESNO | MB_ICONQUESTION) == IDYES {
                 restart_as_admin(hwnd);
                 return;
             }
@@ -985,14 +1023,14 @@ fn on_command(hwnd: HWND, cmd: usize) {
             };
             message(
                 hwnd,
-                "PC Remote",
+                "Pair Up",
                 &format!("New PIN: {pin}\n\nPhones that are already paired stay connected."),
                 MB_ICONINFORMATION,
             );
         }
         ID_FORGET => {
             let text = "Forget all paired phones?\n\nThey will be disconnected and will need the PIN to connect again.";
-            if message(hwnd, "PC Remote", text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
+            if message(hwnd, "Pair Up", text, MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) == IDYES {
                 let mut s = sh.lock().unwrap();
                 s.cfg.devices.clear();
                 s.cfg.save();
@@ -1042,6 +1080,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let n = nid(hwnd);
             unsafe {
                 Shell_NotifyIconW(NIM_DELETE, &n);
+                CLOSING.store(true, std::sync::atomic::Ordering::Relaxed);
                 PostQuitMessage(0);
             }
             0
@@ -1054,7 +1093,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let inst = GetModuleHandleW(std::ptr::null());
-        let class = w("PCRemoteTray");
+        let class = w("PairUpTray");
         let wc = WNDCLASSW {
             style: 0,
             lpfnWndProc: Some(wndproc),
@@ -1084,7 +1123,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
         let hwnd = CreateWindowExW(
             0,
             class.as_ptr(),
-            w("PC Remote").as_ptr(),
+            w("Pair Up").as_ptr(),
             0,
             0,
             0,
@@ -1114,6 +1153,10 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
         let streams = shared.clone();
         let _ = std::thread::Builder::new().name("streams".into()).spawn(move || crate::stream::run(streams));
         crate::update::start(shared.clone());
+        // First start, or it was open when Pair Up restarted.
+        if crate::proto::test_port().is_none() && shared.lock().unwrap().cfg.setup != crate::setup::DONE {
+            crate::setup::show(app_icon(32), shared.clone());
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
@@ -1121,6 +1164,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
             DispatchMessageW(&msg);
         }
     }
+    crate::bigcursor::set(false);
     // Release anything the phone was holding before we exit.
     std::process::exit(0);
 }
@@ -1162,7 +1206,7 @@ mod tests {
     }
     #[test]
     fn autostart_helpers() {
-        assert_eq!(super::run_command(std::path::Path::new(r"C:\Program Files\PC Remote\PCRemote.exe")), r#""C:\Program Files\PC Remote\PCRemote.exe" --autostart"#);
+        assert_eq!(super::run_command(std::path::Path::new(r"C:\Program Files\Pair Up\PairUp.exe")), r#""C:\Program Files\Pair Up\PairUp.exe" --autostart"#);
         assert!(super::approved_bytes_say_disabled(&[3, 0, 0, 0]));
         assert!(!super::approved_bytes_say_disabled(&[2, 0, 0, 0]));
         assert!(!super::approved_bytes_say_disabled(&[]));

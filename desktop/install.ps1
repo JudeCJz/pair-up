@@ -1,5 +1,5 @@
-# Installs the PC Remote desktop companion for the current user.
-#   - copies PCRemote.exe to %LOCALAPPDATA%\Programs\PCRemote
+# Installs the Pair Up desktop companion for the current user.
+#   - copies PairUp.exe to %LOCALAPPDATA%\Programs\PairUp
 #   - adds a Start menu shortcut
 #   - adds firewall rules (asks for admin once): UDP + TCP 47800, every network profile (also
 #     Public, which is what a phone's USB tethering link is) but only from the local subnet;
@@ -7,38 +7,38 @@
 #   - if lock screen control is set up, updates its Program Files copy too (same admin prompt)
 #   - starts it (it also starts with Windows; toggle that in its tray menu). With lock screen
 #     control set up it then runs as administrator, started by the service without a prompt.
-param([string]$Exe = (Join-Path $PSScriptRoot 'target\release\PCRemote.exe'))
+param([string]$Exe = (Join-Path $PSScriptRoot 'target\release\PairUp.exe'))
 
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path $Exe)) { throw "Build first: cargo build --release  (missing $Exe)" }
 
-$dir = Join-Path $env:LOCALAPPDATA 'Programs\PCRemote'
-$dest = Join-Path $dir 'PCRemote.exe'
+$dir = Join-Path $env:LOCALAPPDATA 'Programs\PairUp'
+$dest = Join-Path $dir 'PairUp.exe'
 
-Get-Process PCRemote -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process PairUp -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 New-Item -ItemType Directory -Force $dir | Out-Null
 Copy-Item $Exe $dest -Force
 
-$lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'PC Remote.lnk'
+$lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Pair Up.lnk'
 $sh = New-Object -ComObject WScript.Shell
 $s = $sh.CreateShortcut($lnk)
 $s.TargetPath = $dest
 $s.WorkingDirectory = $dir
-$s.Description = 'PC Remote: control this PC from your phone'
+$s.Description = 'Pair Up: control this PC from your phone'
 $s.Save()
 
 $fw = @"
-Get-NetFirewallRule -DisplayName 'PC Remote*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-Get-NetFirewallApplicationFilter | Where-Object { `$_.Program -like '*pcremote\desktop\target*' -or `$_.Program -eq '$dest' } | Get-NetFirewallRule | Where-Object { `$_.Direction -eq 'Inbound' } | Remove-NetFirewallRule
+Get-NetFirewallRule -DisplayName 'Pair Up*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+Get-NetFirewallApplicationFilter | Where-Object { `$_.Program -like '*pairup\desktop\target*' -or `$_.Program -eq '$dest' } | Get-NetFirewallRule | Where-Object { `$_.Direction -eq 'Inbound' } | Remove-NetFirewallRule
 foreach (`$p in 'UDP','TCP') {
-  New-NetFirewallRule -DisplayName "PC Remote (`$p)" -Description 'Lets the PC Remote phone app reach this PC (port 47800, local network only).' ``
+  New-NetFirewallRule -DisplayName "Pair Up (`$p)" -Description 'Lets the Pair Up phone app reach this PC (port 47800, local network only).' ``
     -Direction Inbound -Program '$dest' -Protocol `$p -LocalPort 47800 -RemoteAddress LocalSubnet ``
     -Profile Any -Action Allow | Out-Null
 }
-# Lock screen control already set up: bring its Program Files copy (which also runs PC Remote as
+# Lock screen control already set up: bring its Program Files copy (which also runs Pair Up as
 # administrator) up to this version too.
-if (Get-Service PCRemoteUnlock -ErrorAction SilentlyContinue) {
+if (Get-Service PairUpUnlock -ErrorAction SilentlyContinue) {
   Start-Process -FilePath '$dest' -ArgumentList '--lockscreen-install' -Wait
 }
 "@

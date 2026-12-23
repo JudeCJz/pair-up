@@ -1,5 +1,5 @@
 //! Laptop camera photo: grabs one frame from the first webcam with Media Foundation, saves a
-//! PNG in Pictures\PC Remote on this PC, and returns the PNG so the phone can save it too.
+//! PNG in Pictures\Pair Up on this PC, and returns the PNG so the phone can save it too.
 //!
 //! The capture runs on its own short-lived thread with a deadline: a camera driver that never
 //! delivers a frame must not hang the TCP stream thread forever.
@@ -47,7 +47,7 @@ pub fn capture_png_timeout(deadline: Duration) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Captures one photo, saves it under `%USERPROFILE%\Pictures\PC Remote`, and returns the PNG.
+/// Captures one photo, saves it under `%USERPROFILE%\Pictures\Pair Up`, and returns the PNG.
 /// Blocks; call [capture_png_timeout] from the network code.
 fn capture_png() -> Result<Vec<u8>, String> {
     // COM and Media Foundation are set up and torn down on this (camera-only) thread.
@@ -430,7 +430,7 @@ fn yuy2_to_rgb(data: &[u8], w: usize, h: usize, pitch: usize) -> Option<Vec<u8>>
 
 fn picture_dir() -> Option<PathBuf> {
     let home = std::env::var_os("USERPROFILE")?;
-    Some(PathBuf::from(home).join("Pictures").join("PC Remote"))
+    Some(PathBuf::from(home).join("Pictures").join("Pair Up"))
 }
 
 /// Local "YYYY-MM-DD HH.MM.SS" (the PC's clock, so it matches File Explorer).
@@ -443,7 +443,7 @@ fn stamp() -> String {
 fn save_pc(png: &[u8]) -> std::io::Result<PathBuf> {
     let dir = picture_dir().ok_or_else(|| std::io::Error::other("no Pictures folder"))?;
     std::fs::create_dir_all(&dir)?;
-    let base = format!("PC Remote Photo {}", stamp());
+    let base = format!("Pair Up Photo {}", stamp());
     // Two photos in the same second get " (2)" instead of overwriting the first.
     let path = std::iter::once(dir.join(format!("{base}.png")))
         .chain((2..100).map(|i| dir.join(format!("{base} ({i}).png"))))

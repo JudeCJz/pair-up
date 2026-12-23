@@ -1,10 +1,10 @@
 """How the screen view behaves on bad internet: a local stand-in for the relay with a speed limit,
 delay, jitter and stalls, and a phone that measures what arrives.
 
-    v/Scripts/python tests/badnet.py target/debug/PCRemote.exe [case ...]
+    v/Scripts/python tests/badnet.py target/debug/PairUp.exe [case ...]
 
 Needs the packages of e2e.py. The PC app sends made-up moving pictures
-(PCREMOTE_TEST_PATTERN), nothing is drawn on the screen.
+(PAIRUP_TEST_PATTERN), nothing is drawn on the screen.
 """
 import base64, ctypes, hashlib, os, queue, random, secrets, shutil, socket, struct, subprocess, sys, tempfile, threading, time
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 EXE = os.path.abspath(sys.argv[1])
 PORT, RPORT = 47991, 47992
 ID, KEY = secrets.randbits(63) | 1, secrets.token_bytes(32)
-TMP = tempfile.mkdtemp(prefix="pcremote-bad-")
+TMP = tempfile.mkdtemp(prefix="pairup-bad-")
 aes = AESGCM(KEY)
 HDR = b"PR\x02\xe0" + struct.pack("<Q", ID)
 
@@ -157,11 +157,11 @@ class Link:
 
 def run(name, case, secs):
     link = Link(case)
-    cfg = os.path.join(TMP, "PCRemote")
+    cfg = os.path.join(TMP, "PairUp")
     os.makedirs(cfg, exist_ok=True)
     with open(os.path.join(cfg, "config.txt"), "w") as f:
         f.write(f"pin=1234\npower=0\nfiles=1\ncamera=0\nautoupdate=0\nrelay=1\nrelay_id=testroom1\nrelay_url=ws://127.0.0.1:{RPORT}\ndevice={ID:016x}|{KEY.hex()}|Bad\n")
-    p = subprocess.Popen([EXE], env={**os.environ, "APPDATA": TMP, "PCREMOTE_TEST_PORT": str(PORT), "PCREMOTE_TEST_PATTERN": "1"})
+    p = subprocess.Popen([EXE], env={**os.environ, "APPDATA": TMP, "PAIRUP_TEST_PORT": str(PORT), "PAIRUP_TEST_PATTERN": "1"})
     stop = threading.Event()
     seq = [int(time.time() * 1000) & 0x7FFFFFFF]
 
