@@ -1,0 +1,440 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PC Remote: your PC in your pocket</title>
+<meta name="description" content="Control a Windows PC from an Android phone, over Wi-Fi or the internet. Touchpad, keyboard, live screen, files, gamepad, slides. Free, private, no account.">
+<meta name="theme-color" content="#1a1b1e">
+<link rel="icon" href="icon.png">
+<style>
+:root{
+  --base:#1a1b1e;--card:#1f2126;--raised:#25282e;--pressed:#141518;--line:#2b2e36;
+  --light:#2b2e36;--dark:#0e0f12;--ink:#f2f3f5;--muted:#a0a4ab;--red:#ff2e2e;
+  --up:-4px -4px 10px var(--light),6px 6px 14px var(--dark);
+  --up-s:-2px -2px 5px var(--light),3px 3px 8px var(--dark);
+  --in:inset 3px 3px 8px var(--dark),inset -2px -2px 5px var(--light);
+  --mono:ui-monospace,"Cascadia Mono","Roboto Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0}
+html{scroll-behavior:smooth;background:var(--base)}
+body{color:var(--ink);font:17px/1.6 system-ui,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+a{color:inherit}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
+:focus-visible{outline:2px solid var(--red);outline-offset:3px}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+h1,h2{line-height:1.12;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:clamp(2.3rem,5.2vw,3.7rem);font-weight:700}
+h2{font-size:clamp(1.6rem,3.2vw,2.2rem);font-weight:650}
+p{text-wrap:pretty}
+.muted{color:var(--muted)}
+.key{border-radius:14px;background:var(--card);box-shadow:var(--up-s);transition:box-shadow .09s,background .09s,color .09s;user-select:none;touch-action:manipulation}
+.key:hover{background:var(--raised)}
+.key:active,.key.on{background:var(--pressed);box-shadow:var(--in)}
+.key.on{color:var(--red)}
+header{display:flex;align-items:center;gap:12px;padding:20px 0}
+header img{width:34px;height:34px;border-radius:9px}
+header b{font:700 15px var(--mono);letter-spacing:.06em}
+header nav{margin-left:auto;display:flex;gap:10px;align-items:center}
+header nav a{text-decoration:none;padding:8px 14px;color:var(--muted);font-size:15px}
+header nav a:hover{color:var(--ink)}
+.round{width:42px;height:42px;display:grid;place-items:center;border-radius:12px}
+.intro{padding:28px 0 32px;max-width:900px}
+.intro p{font-size:1.15rem;margin:18px 0 28px;color:var(--muted);max-width:56ch}
+.cta{display:flex;flex-wrap:wrap;gap:14px}
+.cta a{display:inline-flex;align-items:center;gap:10px;text-decoration:none;padding:13px 20px;font-weight:600}
+.cta a.main{background:var(--red);color:#1a0404;box-shadow:var(--up-s)}
+.cta a.main:hover{background:#ff4a4a}
+.cta a.main:active{box-shadow:inset 3px 3px 8px #a30f0f;background:#e92323}
+.try{display:grid;grid-template-columns:minmax(0,1fr) 316px;gap:44px;align-items:center;padding:12px 0 84px}
+.pc{position:relative;aspect-ratio:16/10;border-radius:18px;background:var(--pressed);box-shadow:var(--in);overflow:hidden;font-size:14px}
+.pc .icons{position:absolute;left:16px;top:16px;display:grid;gap:10px}
+.pc .app{width:64px;padding:8px 2px;border-radius:10px;text-align:center;font-size:12px;color:var(--muted);display:grid;justify-items:center;gap:4px}
+.pc .app.hover,.pc .x.hover{background:rgba(255,255,255,.08);color:var(--ink)}
+.win{position:absolute;border-radius:12px;background:var(--card);box-shadow:0 14px 34px rgba(0,0,0,.45);border:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden}
+.win[hidden]{display:none}
+.bar{display:flex;align-items:center;padding:7px 8px 7px 14px;color:var(--muted);font-size:13px;border-bottom:1px solid var(--line)}
+.x{margin-left:auto;width:26px;height:24px;display:grid;place-items:center;border-radius:7px}
+.x svg{width:14px;height:14px}
+#notes{left:21%;top:12%;width:56%;height:56%}
+#text{padding:12px 14px;white-space:pre-wrap;overflow:hidden;line-height:1.5;flex:1;overflow-wrap:anywhere}
+#text::after{content:"";display:inline-block;width:2px;height:1.05em;background:var(--red);vertical-align:-3px;animation:blink 1.1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+#show{left:34%;top:22%;width:58%;height:64%}
+#slide{flex:1;display:grid;place-content:center;text-align:center;padding:18px;gap:6px}
+#slide b{font-size:clamp(1.1rem,2.4vw,1.8rem);line-height:1.2}
+#cursor{position:absolute;left:0;top:0;width:22px;height:22px;filter:drop-shadow(0 1px 2px #000);transform-origin:0 0;z-index:5;pointer-events:none}
+#cursor path{transition:none}
+#laser{position:absolute;width:15%;aspect-ratio:1;border-radius:50%;background:rgba(255,46,46,.35);translate:-50% -50%;pointer-events:none;opacity:0;transition:opacity .15s;z-index:4}
+#laser.on{opacity:1}
+.click{position:absolute;width:26px;height:26px;margin:-13px;border-radius:50%;border:2px solid var(--red);animation:ring .4s ease-out forwards;pointer-events:none;z-index:4}
+@keyframes ring{from{transform:scale(.3)}to{transform:scale(1.3);opacity:0}}
+.phone{border-radius:38px;background:var(--base);box-shadow:-6px -6px 16px var(--light),10px 10px 28px var(--dark);padding:18px 14px 12px;display:flex;flex-direction:column;gap:12px;height:560px}
+.ptop{display:flex;align-items:center;justify-content:space-between;font:700 13px var(--mono);letter-spacing:.05em;padding:2px 8px}
+.dot{width:9px;height:9px;border-radius:50%;background:#35c46a}
+.page{flex:1;display:none;flex-direction:column;gap:12px;min-height:0}
+.page.on{display:flex}
+.pad{flex:1;border-radius:20px;background:var(--pressed);box-shadow:var(--in);touch-action:none;display:grid;place-content:center;text-align:center;color:var(--muted);font-size:14px;cursor:crosshair;user-select:none;padding:20px;line-height:1.45}
+.row{display:flex;gap:10px}
+.row .key{flex:1;min-height:46px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:14px}
+.kb{display:grid;gap:7px;margin-top:auto}
+.kb div{display:flex;gap:5px}
+.kb .key{flex:1;height:46px;border-radius:9px;font-size:15px;padding:0}
+.kb .w2{flex:1.7}.kb .w5{flex:6}
+.tabs{display:flex;gap:7px}
+.tabs .key{flex:1;height:48px;display:grid;place-content:center;justify-items:center;color:var(--muted);font-size:11px;line-height:1.2}
+.tabs .key.on{color:var(--red)}
+.tabs .key span{display:none}.tabs .key.on span{display:block;font-weight:600}
+section{padding:72px 0;border-top:1px solid var(--line)}
+section>p{color:var(--muted);max-width:62ch;margin-top:12px}
+.tools{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:48px;margin-top:36px;align-items:start}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.grid .key{aspect-ratio:1;display:grid;place-content:center;justify-items:center;gap:8px;font-size:13px;padding:4px;line-height:1.2}
+.grid svg.i{width:26px;height:26px;color:var(--red)}
+#about{min-height:250px;padding-top:6px}
+#about h3{font-size:1.5rem;margin-bottom:10px;letter-spacing:-.01em}
+#about ul{list-style:none;padding:0;margin-top:18px;display:grid;gap:11px}
+#about li{display:flex;gap:11px;align-items:flex-start}
+#about li svg{color:var(--red);width:18px;margin-top:4px}
+.facts{display:grid;grid-template-columns:repeat(3,1fr);gap:40px;margin-top:36px}
+.facts h3{font-size:1.08rem;margin-bottom:6px}
+.facts p{color:var(--muted);font-size:16px}
+.seg{display:inline-flex;gap:10px;margin:28px 0 8px}
+.seg .key{padding:11px 20px;display:flex;gap:9px;align-items:center;font-weight:600;font-size:15px}
+ol.steps{list-style:none;padding:0;counter-reset:s;max-width:760px}
+ol.steps[hidden]{display:none}
+ol.steps li{counter-increment:s;display:grid;grid-template-columns:44px 1fr;padding:20px 0;border-bottom:1px solid var(--line)}
+ol.steps li:last-child{border:0}
+ol.steps li::before{content:counter(s);font:700 1.3rem var(--mono);color:var(--red)}
+ol.steps b{display:block}
+ol.steps span{color:var(--muted)}
+code{font:.92em var(--mono);color:var(--ink);overflow-wrap:anywhere}
+footer{border-top:1px solid var(--line);padding:30px 0 50px;display:flex;flex-wrap:wrap;gap:10px 26px;color:var(--muted);font-size:15px}
+footer span{margin-right:auto}
+@media(max-width:920px){
+  .try{grid-template-columns:1fr;gap:26px;padding-bottom:60px}
+  .phone{height:500px;width:100%;max-width:400px;margin:0 auto}
+  .tools{grid-template-columns:1fr;gap:30px}
+  .facts{grid-template-columns:1fr;gap:24px}
+  #about{min-height:0}
+}
+@media(max-width:560px){
+  .wrap{padding:0 16px}
+  header nav a{display:none}
+  .intro{padding-top:24px}
+  .grid{gap:10px}.grid .key{font-size:11.5px}
+  .pc .app{width:52px;font-size:11px}
+  .seg{display:flex}.seg .key{flex:1;justify-content:center;padding:11px 8px}
+  section{padding:54px 0}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{animation:none!important;transition:none!important}.click{display:none}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-mouse" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></symbol>
+<symbol id="i-keyboard" viewBox="0 0 24 24"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M10 8h.01M12 12h.01M14 8h.01M16 12h.01M18 8h.01M6 8h.01M7 16h10M8 12h.01"/></symbol>
+<symbol id="i-monitor" viewBox="0 0 24 24"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8M12 17v4"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></symbol>
+<symbol id="i-pad" viewBox="0 0 24 24"><path d="M6 11h4M8 9v4M15 12h.01M18 10h.01"/><path d="M17.32 5H6.68a4 4 0 0 0-3.978 3.59C2.604 9.416 2 14.456 2 16a3 3 0 0 0 3 3c1 0 1.5-.5 2-1l1.414-1.414A2 2 0 0 1 9.828 16h4.344a2 2 0 0 1 1.414.586L17 18c.5.5 1 1 2 1a3 3 0 0 0 3-3c0-1.545-.604-6.584-.685-7.258A4 4 0 0 0 17.32 5z"/></symbol>
+<symbol id="i-slides" viewBox="0 0 24 24"><path d="M2 3h20M21 3v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V3M7 21l5-5 5 5"/></symbol>
+<symbol id="i-speaker" viewBox="0 0 24 24"><rect width="16" height="20" x="4" y="2" rx="2"/><path d="M12 6h.01"/><circle cx="12" cy="14" r="4"/><path d="M12 14h.01"/></symbol>
+<symbol id="i-mic" viewBox="0 0 24 24"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3ZM19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></symbol>
+<symbol id="i-clipboard" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></symbol>
+<symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+<symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></symbol>
+<symbol id="i-terminal" viewBox="0 0 24 24"><path d="m4 17 6-6-6-6M12 19h8"/></symbol>
+<symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M2 14h4M10 8h4M18 16h4"/></symbol>
+<symbol id="i-camera" viewBox="0 0 24 24"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
+<symbol id="i-power" viewBox="0 0 24 24"><path d="M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+<symbol id="i-widget" viewBox="0 0 24 24"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+<symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+<symbol id="i-note" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7ZM14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8"/></symbol>
+<symbol id="i-sound" viewBox="0 0 24 24"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM16 9a5 5 0 0 1 0 6M19.4 18.4a9 9 0 0 0 0-12.8"/></symbol>
+<symbol id="i-mute" viewBox="0 0 24 24"><path d="M11 4.7a.7.7 0 0 0-1.2-.5L6.4 7.6A1.4 1.4 0 0 1 5.4 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.4a1.4 1.4 0 0 1 1 .4l3.4 3.4a.7.7 0 0 0 1.2-.5zM22 9l-6 6M16 9l6 6"/></symbol>
+<symbol id="i-air" viewBox="0 0 24 24"><path d="M14 4.1 12 6M5.1 8l-2.9-.8M6 12l-1.9 2M7.2 2.2 8 5.1M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z"/></symbol>
+<symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 20h.01M2 8.82a15 15 0 0 1 20 0M5 12.86a10 10 0 0 1 14 0M8.5 16.43a5 5 0 0 1 7 0"/></symbol>
+<symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20M2 12h20"/></symbol>
+<symbol id="i-phone" viewBox="0 0 24 24"><rect width="14" height="20" x="5" y="2" rx="2"/><path d="M12 18h.01"/></symbol>
+</defs></svg>
+
+<div class="wrap">
+<header>
+  <img src="icon.png" alt=""><b>PC REMOTE</b>
+  <nav>
+    <a href="#tools">Features</a><a href="#setup">Set up</a><a href="https://github.com/JudeCJz/pc-remote">GitHub</a>
+    <button class="key round" id="mutebtn" aria-label="Tap sound" aria-pressed="true"><svg class="i"><use href="#i-sound"/></svg></button>
+  </nav>
+</header>
+
+<main>
+<div class="intro">
+  <h1>Your phone runs your PC. From the sofa or from another city.</h1>
+  <p>Touchpad, keyboard, live screen, files, gamepad and slides for Windows, in one small Android app. Free, encrypted, and without an account.</p>
+  <div class="cta">
+    <a class="key main" href="https://github.com/JudeCJz/pc-remote/releases/latest/download/PCRemote.apk"><svg class="i"><use href="#i-phone"/></svg>Get it for Android</a>
+    <a class="key" href="https://github.com/JudeCJz/pc-remote/releases/latest/download/PCRemote.exe"><svg class="i"><use href="#i-monitor"/></svg>Get it for Windows</a>
+  </div>
+</div>
+
+<div class="try">
+  <div class="pc" id="pc" role="img" aria-label="A made-up PC desktop that the phone next to it controls">
+    <div class="icons">
+      <div class="app" data-open="notes"><svg class="i"><use href="#i-note"/></svg>Notes</div>
+      <div class="app" data-open="show"><svg class="i"><use href="#i-slides"/></svg>Slides</div>
+    </div>
+    <div class="win" id="notes"><div class="bar">Notes<div class="x" data-close="notes"><svg class="i"><use href="#i-close"/></svg></div></div><div id="text">Drag on the phone's pad to move this pointer.
+Tap the pad to click.
+
+</div></div>
+    <div class="win" id="show" hidden><div class="bar">Slides<div class="x" data-close="show"><svg class="i"><use href="#i-close"/></svg></div></div><div id="slide"></div></div>
+    <div id="laser"></div>
+    <svg id="cursor" viewBox="0 0 22 22"><path d="M2 1.5v16l4.3-4 2.8 6.3 3-1.3-2.8-6.2 6-.4z" fill="#fff" stroke="#111" stroke-width="1.2" stroke-linejoin="round"/></svg>
+  </div>
+
+  <div class="phone" id="phone">
+    <div class="ptop"><span id="ptitle">TOUCHPAD</span><i class="dot"></i></div>
+    <div class="page on" data-page="touch">
+      <div class="pad" id="pad">Drag to move, tap to click</div>
+      <div class="row">
+        <button class="key" id="air"><svg class="i"><use href="#i-air"/></svg>Hold for air mouse</button>
+      </div>
+      <div class="row"><button class="key" id="lclick">Left click</button></div>
+    </div>
+    <div class="page" data-page="keys"><p class="muted" style="font-size:14px;padding:6px 8px">Type something. It lands in Notes on the PC.</p><div class="kb" id="kb"></div></div>
+    <div class="page" data-page="slides">
+      <div class="pad" id="lpad">Hold and move to point with the laser</div>
+      <div class="row"><button class="key" id="prev">Previous</button><button class="key" id="next">Next</button></div>
+    </div>
+    <div class="tabs" id="tabs">
+      <button class="key on" data-tab="touch" aria-label="Touchpad"><svg class="i"><use href="#i-mouse"/></svg><span>Touchpad</span></button>
+      <button class="key" data-tab="keys" aria-label="Keyboard"><svg class="i"><use href="#i-keyboard"/></svg><span>Keyboard</span></button>
+      <button class="key" data-tab="slides" aria-label="Slides"><svg class="i"><use href="#i-slides"/></svg><span>Slides</span></button>
+      <button class="key" data-tab="more" aria-label="More features"><svg class="i"><use href="#i-widget"/></svg><span>More</span></button>
+    </div>
+  </div>
+</div>
+
+<section id="tools">
+  <h2>Everything on one bar</h2>
+  <p>Up to six pages sit in the bottom bar, and you choose which. The rest waits in More. Press a key to see what it does.</p>
+  <div class="tools">
+    <div class="grid" id="grid"></div>
+    <div id="about" aria-live="polite"></div>
+  </div>
+</section>
+
+<section>
+  <h2>Made for bad connections</h2>
+  <div class="facts">
+    <div><h3>Nothing gets lost</h3><p>When Wi-Fi drops packets, the next one makes up for it. Clicks land where you tapped, keys arrive once and in order.</p></div>
+    <div><h3>It finds the way</h3><p>Wi-Fi at home, straight to your PC over the internet when the routers allow it, and your own relay when they don't. It switches by itself.</p></div>
+    <div><h3>Only you can read it</h3><p>Keys, screen, sound and files are encrypted from phone to PC. No account, no ads, no tracking. The relay is yours, too.</p></div>
+  </div>
+</section>
+
+<section id="setup">
+  <h2>Set it up</h2>
+  <div class="seg" role="group" aria-label="Where you want to use it">
+    <button class="key on" data-way="home" aria-pressed="true"><svg class="i"><use href="#i-wifi"/></svg>At home</button>
+    <button class="key" data-way="away" aria-pressed="false"><svg class="i"><use href="#i-globe"/></svg>Over the internet</button>
+  </div>
+  <ol class="steps" id="home">
+    <li><div><b>Run PC Remote on the PC</b><span>If Windows doesn't know the app, choose More info, then Run anyway. Allow the firewall question. An icon appears next to the clock.</span></div></li>
+    <li><div><b>Install the app on the phone</b><span>Open the APK and allow your browser to install apps. Android 8 or newer.</span></div></li>
+    <li><div><b>Pair once</b><span>Click the icon next to the clock, choose Pair with QR code, and scan it with the phone's camera. Phone and PC need to be in the same network.</span></div></li>
+  </ol>
+  <ol class="steps" id="away" hidden>
+    <li><div><b>Pair at home first</b><span>Follow the steps for home. Pairing always happens in your own network.</span></div></li>
+    <li><div><b>Make your own relay</b><span><a href="https://deploy.workers.cloudflare.com/?url=https://github.com/JudeCJz/pc-remote/tree/main/relay">Deploy it to Cloudflare</a> with a free account. It only passes on encrypted data it can't read.</span></div></li>
+    <li><div><b>Copy its address</b><span>Cloudflare shows it when it's done: <code>https://pcremote-relay.your-name.workers.dev</code></span></div></li>
+    <li><div><b>Allow internet control on the PC</b><span>Click the icon next to the clock, then Settings, then Allow internet control. It asks to use the address you copied.</span></div></li>
+    <li><div><b>Open the app once at home</b><span>It gets the address from the PC. From then on it works anywhere.</span></div></li>
+  </ol>
+</section>
+</main>
+
+<footer><span>PC Remote, for Windows and Android 8 or newer</span><a href="https://github.com/JudeCJz/pc-remote">Source code</a><a href="https://github.com/JudeCJz/pc-remote/releases">All versions</a><a href="https://github.com/JudeCJz/pc-remote/issues">Report a problem</a></footer>
+</div>
+
+<script>
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)]
+
+// The app's tap sound, a little different every time, as in the app.
+const Sound = {
+  on: true, ctx: null, buf: null,
+  async load() {
+    if (this.ctx) return
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)()
+    try { this.buf = await this.ctx.decodeAudioData(await (await fetch('click.wav')).arrayBuffer()) } catch { this.buf = null }
+  },
+  tap(pitch = 1) {
+    if (!this.on) return
+    const play = () => {
+      if (!this.buf) return
+      const s = this.ctx.createBufferSource(), g = this.ctx.createGain()
+      s.buffer = this.buf; s.playbackRate.value = pitch * (0.97 + Math.random() * 0.06); g.gain.value = 0.55
+      s.connect(g).connect(this.ctx.destination); s.start()
+    }
+    this.buf ? play() : this.load().then(play)
+  }
+}
+try { Sound.on = localStorage.getItem('tap') !== 'off' } catch {}
+const showSound = () => {
+  $('#mutebtn use').setAttribute('href', Sound.on ? '#i-sound' : '#i-mute')
+  $('#mutebtn').setAttribute('aria-pressed', Sound.on)
+}
+showSound()
+$('#mutebtn').onclick = () => { Sound.on = !Sound.on; try { localStorage.setItem('tap', Sound.on ? 'on' : 'off') } catch {} showSound(); Sound.tap() }
+document.addEventListener('pointerdown', e => {
+  const k = e.target.closest('.key')
+  if (k && k.id !== 'mutebtn') Sound.tap(k.dataset.tab || k.dataset.way ? 1.12 : k.closest('.kb') ? 1.04 : 1)
+})
+// Keys pressed with the real keyboard click too.
+document.addEventListener('keydown', e => { if (!e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest?.('.key')) Sound.tap() })
+
+// The PC
+const pc = $('#pc'), cursor = $('#cursor'), text = $('#text')
+let x = .52, y = .5, big = 1
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v))
+const place = () => { cursor.style.transform = `translate(${x * pc.clientWidth}px,${y * pc.clientHeight}px) scale(${big})` }
+const hit = () => {
+  const r = pc.getBoundingClientRect(), px = r.left + x * r.width, py = r.top + y * r.height
+  const inside = el => { const b = el.getBoundingClientRect(); return b.width && px >= b.left && px <= b.right && py >= b.top && py <= b.bottom }
+  const top = $$('.win').filter(w => !w.hidden && inside(w)).sort((a, b) => (b.style.zIndex || 0) - (a.style.zIndex || 0))[0]
+  return $$('.pc [data-open],.pc [data-close]').find(el => inside(el) && (top ? top.contains(el) : !el.closest('.win'))) || top || null
+}
+const move = (dx, dy) => {
+  x = clamp(x + dx / pc.clientWidth, 0, .985); y = clamp(y + dy / pc.clientHeight, 0, .97); place()
+  const h = hit(); $$('.pc .hover').forEach(e => e !== h && e.classList.remove('hover'))
+  if (h && !h.classList.contains('win')) h.classList.add('hover')
+}
+let z = 1
+const open = id => { const w = $('#' + id); w.hidden = false; w.style.zIndex = ++z > 3 ? (z = 3, $$('.win').forEach(o => o.style.zIndex = 1), 3) : z }
+const click = () => {
+  const ring = document.createElement('i'); ring.className = 'click'
+  ring.style.left = x * 100 + '%'; ring.style.top = y * 100 + '%'; pc.append(ring); setTimeout(() => ring.remove(), 450)
+  const h = hit(); if (!h) return
+  if (h.dataset.open) open(h.dataset.open)
+  else if (h.dataset.close) $('#' + h.dataset.close).hidden = true
+  else open(h.id)
+}
+place(); addEventListener('resize', place)
+
+// Touchpad: moves like the real one, and a tap doesn't move the pointer.
+let last = null, start = null, moved = false
+const pad = $('#pad')
+pad.onpointerdown = e => { pad.setPointerCapture(e.pointerId); last = start = [e.clientX, e.clientY, performance.now()]; moved = false }
+pad.onpointermove = e => {
+  if (!last) return
+  if (!moved && Math.hypot(e.clientX - start[0], e.clientY - start[1]) < 4) return
+  moved = true
+  const dx = e.clientX - last[0], dy = e.clientY - last[1], g = 1.6 + Math.min(1.6, Math.hypot(dx, dy) / 10)
+  move(dx * g, dy * g); last = [e.clientX, e.clientY]
+}
+pad.onpointerup = () => { if (last && !moved && performance.now() - start[2] < 350) { Sound.tap(); click() } last = null }
+pad.onpointercancel = () => { last = null }
+$('#lclick').onclick = click
+// Air mouse: hold the button and move; the pointer grows as it does on the PC.
+const air = $('#air'); let ap = null
+air.style.touchAction = 'none'
+air.addEventListener('pointerdown', e => { air.setPointerCapture(e.pointerId); ap = [e.clientX, e.clientY]; big = 1.7; air.classList.add('on'); place() })
+air.addEventListener('pointermove', e => { if (ap) { move((e.clientX - ap[0]) * 2.4, (e.clientY - ap[1]) * 2.4); ap = [e.clientX, e.clientY] } })
+const airEnd = () => { ap = null; big = 1; air.classList.remove('on'); place() }
+air.addEventListener('pointerup', airEnd); air.addEventListener('pointercancel', airEnd)
+
+// Keyboard
+let shift = false
+const kb = $('#kb')
+const rows = ['qwertyuiop', 'asdfghjkl', '^zxcvbnm<', '_']
+const type = c => {
+  if ($('#notes').hidden) open('notes')
+  let t = text.textContent
+  if (c === '<') t = t.slice(0, -1); else t = (t + (shift ? c.toUpperCase() : c)).slice(-420)
+  text.textContent = t; text.scrollTop = text.scrollHeight
+}
+rows.forEach(r => {
+  const d = document.createElement('div')
+  if (r[0] === '_') ['_', '\n'].forEach(c => d.append(btn(c))); else [...r].forEach(c => d.append(btn(c)))
+  kb.append(d)
+})
+function btn(c) {
+  const b = document.createElement('button'); b.type = 'button'
+  b.className = 'key' + (c === '^' || c === '<' || c === '\n' ? ' w2' : c === '_' ? ' w5' : '')
+  b.textContent = { '^': 'Shift', '<': 'Del', '_': 'Space', '\n': 'Enter' }[c] || c
+  if ('^<'.includes(c)) b.style.fontSize = '12.5px'
+  b.onclick = () => {
+    if (c === '^') { shift = !shift; b.classList.toggle('on', shift); return }
+    type(c === '_' ? ' ' : c)
+  }
+  return b
+}
+
+// Slides and laser
+const deck = [['Next slide, please', 'Turn slides from anywhere in the room'], ['Point at things', 'The laser follows your hand'], ['It remembers', 'The circle comes back where you left it']]
+let at = 0
+const slide = () => { $('#slide').innerHTML = `<b>${deck[at][0]}</b><span class="muted">${deck[at][1]}</span>` }
+slide()
+const turn = n => { open('show'); at = (at + n + deck.length) % deck.length; slide() }
+$('#prev').onclick = () => turn(-1); $('#next').onclick = () => turn(1)
+const lpad = $('#lpad'), laser = $('#laser'); let lx = .62, ly = .5, lp = null
+const lput = () => { laser.style.left = lx * 100 + '%'; laser.style.top = ly * 100 + '%' }
+lput()
+lpad.onpointerdown = e => { lpad.setPointerCapture(e.pointerId); open('show'); lp = [e.clientX, e.clientY]; laser.classList.add('on'); Sound.tap(.94) }
+lpad.onpointermove = e => { if (lp) { lx = clamp(lx + (e.clientX - lp[0]) / 260, 0, 1); ly = clamp(ly + (e.clientY - lp[1]) / 200, 0, 1); lp = [e.clientX, e.clientY]; lput() } }
+lpad.onpointerup = lpad.onpointercancel = () => { lp = null; laser.classList.remove('on') }
+
+// Phone tabs
+$('#tabs').onclick = e => {
+  const b = e.target.closest('[data-tab]'); if (!b) return
+  if (b.dataset.tab === 'more') { $('#tools').scrollIntoView(); return }
+  $$('#tabs .key').forEach(k => k.classList.toggle('on', k === b))
+  $$('.page').forEach(p => p.classList.toggle('on', p.dataset.page === b.dataset.tab))
+  $('#ptitle').textContent = b.getAttribute('aria-label').toUpperCase()
+  if (b.dataset.tab === 'slides') open('show')
+  if (b.dataset.tab === 'keys') open('notes')
+}
+
+// Features
+const tools = [
+  ['mouse', 'Touchpad', 'A real trackpad, not just a pointer.', ['Two fingers scroll, glide on and zoom', 'Three fingers switch apps or show the desktop', 'Air mouse: move the phone to move the pointer']],
+  ['keyboard', 'Keyboard', 'A full PC keyboard with function keys and shortcuts.', ['Hold Ctrl, Alt, Shift or Win as on a real one', 'F1 to F12, arrows and media keys', 'Works on the Windows lock screen']],
+  ['monitor', 'Display', 'See and use the PC\'s screen on the phone.', ['Adapts to slow connections by itself', 'Zoom in, hold to drag, two fingers to right-click', 'Several monitors, and drawing on the screen']],
+  ['folder', 'Files', 'Your PC\'s folders, wherever you are.', ['Search a folder and everything below it', 'Play videos and open pictures without a download', 'Transfers go on where they stopped']],
+  ['search', 'Search', 'One box for the whole thing.', ['Finds tools, settings, apps and open windows', 'Switches to the PC\'s files with one tap', 'Forgives typos']],
+  ['pad', 'Gamepad', 'An Xbox controller for PC games.', ['Up to four phones at once', 'Rumble and tilt steering', 'Needs the free ViGEmBus driver on the PC']],
+  ['slides', 'Slides', 'Give a talk without the laptop in front of you.', ['Next, previous and black screen', 'Point through the air with a laser circle', 'Volume keys turn slides']],
+  ['speaker', 'Speaker', 'The PC\'s sound comes out of the phone.', ['Good for headphones in bed', 'Can be made louder than the phone alone', 'One tap from the home screen']],
+  ['mic', 'Mic & voice', 'Hear the room at the PC, or talk into it.', ['Listen through the PC\'s microphone', 'Speak through its speakers', 'The PC always shows when it is on']],
+  ['camera', 'Webcam', 'The phone becomes a camera for your calls.', ['For Zoom, Teams, OBS and browsers', 'Front or back camera', 'Needs Windows 11']],
+  ['clipboard', 'Clipboard', 'Copy here, paste there.', ['Works both ways', 'Goes back through what you copied earlier']],
+  ['zap', 'Macros', 'Many steps, one button.', ['Keys, shortcuts, text and pauses', 'Run them in the app or from a widget']],
+  ['activity', 'Tasks', 'See what slows the PC down.', ['Processor and memory for each app', 'End the ones that hang']],
+  ['sliders', 'Mixer', 'Volume for each app on its own.', ['Mute one app and keep the music', 'Switch between speakers and headphones']],
+  ['terminal', 'Terminal', 'PowerShell or Command Prompt in your hand.', ['Sessions keep running when you leave', 'Save commands as buttons']],
+  ['power', 'Power', 'Lock, sleep, restart or shut down.', ['Unlock the PC from the phone', 'Wake it up again over the network', 'Risky actions ask first']],
+]
+const icon = n => `<svg class="i" aria-hidden="true"><use href="#i-${n}"/></svg>`
+const grid = $('#grid')
+tools.forEach(([ic, name], i) => {
+  const b = document.createElement('button'); b.type = 'button'; b.className = 'key'; b.innerHTML = icon(ic) + name
+  b.onclick = () => pick(i); grid.append(b)
+})
+const pick = i => {
+  const [, name, line, list] = tools[i]
+  $$('#grid .key').forEach((k, n) => { k.classList.toggle('on', n === i); k.setAttribute('aria-pressed', n === i) })
+  $('#about').innerHTML = `<h3>${name}</h3><p class="muted">${line}</p><ul>${list.map(l => `<li>${icon('check')}<span>${l}</span></li>`).join('')}</ul>`
+}
+pick(0)
+
+// Setup
+$$('[data-way]').forEach(b => b.onclick = () => {
+  $$('[data-way]').forEach(k => { const on = k === b; k.classList.toggle('on', on); k.setAttribute('aria-pressed', on); $('#' + k.dataset.way).hidden = !on })
+})
+</script>
+</body>
+</html>
