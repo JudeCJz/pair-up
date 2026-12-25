@@ -78,6 +78,7 @@ import com.pairup.app.ui.LeaveHandler
 import com.pairup.app.ui.PageBack
 import com.pairup.app.ui.PageTitle
 import com.pairup.app.ui.Jn
+import com.pairup.app.ui.Undo
 import com.pairup.app.ui.app
 import com.pairup.app.ui.rememberHaptic
 import kotlinx.coroutines.delay
@@ -100,7 +101,10 @@ fun TerminalScreen(onBack: () -> Unit) {
   var input by rememberSaveable { mutableStateOf("") }
   var fontSp by rememberSaveable { mutableIntStateOf(12) }
   val history = remember { ArrayList<String>() }
-  val sessions by Terminal.sessions.collectAsState()
+  val allSessions by Terminal.sessions.collectAsState()
+  val hidden by Terminal.hidden.collectAsState()
+  val sessions = allSessions.filter { it.id !in hidden }
+  var live by remember { mutableStateOf(app.prefs.termLive) }
   val current by Terminal.current.collectAsState()
   val scope = rememberCoroutineScope()
   var choosing by remember { mutableStateOf(false) }
@@ -114,7 +118,7 @@ fun TerminalScreen(onBack: () -> Unit) {
       while (true) {
         val ok = withContext(Dispatchers.IO) { Terminal.refresh(context) }
         if (ok && !checked) {
-          if (Terminal.state.value == Terminal.State.OFF) Terminal.sessions.value.lastOrNull()?.let { Terminal.open(context, it.id) }
+          if (Terminal.state.value == Terminal.State.OFF) Terminal.sessions.value.lastOrNull { it.id !in Terminal.hidden.value }?.let { Terminal.open(context, it.id) }
         }
         checked = true
         delay(4000)
@@ -125,18 +129,30 @@ fun TerminalScreen(onBack: () -> Unit) {
 
   fun start(shell: Int) { choosing = false; Terminal.open(context, 0, shell) }
 
+  /** Closing hides the tab at once and asks "Undo?"; the shell on the PC ends when the time is up. */
   fun end(id: Int) {
-    if (busy) return
-    busy = true
-    scope.launch {
-      if (id == current) Terminal.detach()
-      withContext(Dispatchers.IO) { Terminal.end(context, id) }
-      if (id == Terminal.current.value) {
-        Terminal.current.value = 0
-        Terminal.sessions.value.lastOrNull()?.let { Terminal.open(context, it.id) }
-      }
-      busy = false
+    val number = sessions.indexOfFirst { it.id == id } + 1
+    val wasCurrent = id == current
+    val appContext = context.applicationContext
+    Terminal.hidden.value = Terminal.hidden.value + id
+    if (wasCurrent) {
+      Terminal.detach()
+      Terminal.current.value = 0
+      sessions.lastOrNull { it.id != id }?.let { Terminal.open(context, it.id) }
     }
+    Undo.offer(
+      "Terminal $number closed",
+      onUndo = {
+        Terminal.hidden.value = Terminal.hidden.value - id
+        if (wasCurrent) Terminal.open(appContext, id)
+      },
+      commit = {
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+          Terminal.end(appContext, id)
+          Terminal.hidden.value = Terminal.hidden.value - id
+        }
+      },
+    )
   }
   LeaveHandler(onBack)
 
@@ -151,6 +167,14 @@ fun TerminalScreen(onBack: () -> Unit) {
       Row(Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         PageBack(onBack)
         PageTitle("Terminal", MaterialTheme.typography.titleSmall)
+        TextButton(
+          onClick = {
+            live = !live
+            app.prefs.termLive = live
+            Toast.makeText(context, if (live) "Live typing: every key goes to the PC" else "Line typing: sent when you press Enter", Toast.LENGTH_SHORT).show()
+          },
+          modifier = Modifier.width(56.dp),
+        ) { Text(if (live) "Live" else "Line", color = if (live) Jn.Red else Jn.Muted) }
         TextButton(onClick = { fontSp = (fontSp - 1).coerceAtLeast(8) }, modifier = Modifier.width(48.dp)) { Text("A-", color = Jn.Muted) }
         TextButton(onClick = { fontSp = (fontSp + 1).coerceAtMost(20) }, modifier = Modifier.width(48.dp)) { Text("A+", color = Jn.Muted) }
         IconButton(onClick = {
@@ -239,6 +263,7 @@ fun TerminalScreen(onBack: () -> Unit) {
         fun key(label: String, seq: String) = Key(label) { if (on) { haptic(); Terminal.send(seq) } }
         key("Ctrl+C", "\u0003")
         key("Tab", "\t")
+        key("Shift+Tab", "\u001b[Z")
         key("Esc", "\u001b")
         key("↑", "\u001b[A")
         key("↓", "\u001b[B")
@@ -246,6 +271,15 @@ fun TerminalScreen(onBack: () -> Unit) {
         key("→", "\u001b[C")
         key("Enter", "\r")
         key("Bksp", "\u007f")
+        key("Del", "\u001b[3~")
+        key("Home", "\u001b[H")
+        key("End", "\u001b[F")
+        key("PgUp", "\u001b[5~")
+        key("PgDn", "\u001b[6~")
+        key("Ctrl+A", "\u0001")
+        key("Ctrl+E", "\u0005")
+        key("Ctrl+R", "\u0012")
+        key("Ctrl+L", "\u000c")
         key("Ctrl+Z", "\u001a")
         key("Ctrl+D", "\u0004")
       }
@@ -269,7 +303,7 @@ fun TerminalScreen(onBack: () -> Unit) {
           }
         }
       }
-      Row(
+      if (live) LiveInput(on) else Row(
         Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
@@ -302,6 +336,55 @@ fun TerminalScreen(onBack: () -> Unit) {
           Icon(Icons.AutoMirrored.Filled.Send, "Run", tint = if (on) Jn.Red else Jn.Muted)
         }
       }
+    }
+  }
+}
+
+/**
+ * Live typing: every key is sent to the PC the moment it is typed, so programs that react to single
+ * keys work (the / command menu of AI tools, Tab completion, history with the arrows). The field
+ * only mirrors what was typed; a hidden character at its start catches Backspace on an empty field.
+ */
+@Composable
+private fun LiveInput(on: Boolean) {
+  val start = "\u200B"
+  var text by remember { mutableStateOf(start) }
+  val haptic = rememberHaptic()
+  fun enter() { haptic(); Terminal.send("\r"); text = start }
+  Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+    BasicTextField(
+      value = text,
+      onValueChange = { new ->
+        if (!on) return@BasicTextField
+        if (!new.startsWith(start)) {
+          Terminal.send("\u007f") // Backspace with nothing typed since the last Enter
+          text = start
+          return@BasicTextField
+        }
+        var common = 0
+        while (common < text.length && common < new.length && text[common] == new[common]) common++
+        val gone = text.length - common
+        val added = new.substring(common)
+        if (gone > 0) Terminal.send("\u007f".repeat(gone))
+        if (added.isNotEmpty()) Terminal.send(added.replace("\n", "\r"))
+        text = if (new.length > 80) start else new
+      },
+      singleLine = true,
+      textStyle = TextStyle(color = Jn.White, fontFamily = FontFamily.Monospace, fontSize = 14.sp),
+      cursorBrush = SolidColor(Jn.Red),
+      // A password-type keyboard has no suggestions that rewrite words behind the PC's back.
+      keyboardOptions = KeyboardOptions(
+        capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Send,
+      ),
+      keyboardActions = KeyboardActions(onSend = { if (on) enter() }),
+      modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Jn.Card).padding(horizontal = 12.dp, vertical = 12.dp),
+      decorationBox = { inner ->
+        if (text == start) Text("Live: keys go straight to the PC", color = Jn.Muted, fontSize = 14.sp)
+        inner()
+      },
+    )
+    IconButton(onClick = ::enter, enabled = on) {
+      Icon(Icons.AutoMirrored.Filled.Send, "Enter", tint = if (on) Jn.Red else Jn.Muted)
     }
   }
 }

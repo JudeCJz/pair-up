@@ -131,7 +131,7 @@ private fun features(): List<Hit> = buildList {
     "mixer" to listOf("volume", "app volume", "mute", "sound output", "headphones"),
     "terminal" to listOf("PowerShell", "command prompt", "cmd", "console", "shell"),
     "webcam" to listOf("phone camera", "cast", "show phone screen", "projector"),
-    "notifications" to listOf("phone notifications", "alerts"),
+    "chat" to listOf("messages", "message", "talk to pc", "send picture", "send photo", "send video", "voice message", "ai", "mcp", "links"),
     "voice" to listOf("microphone", "mic", "listen", "speak", "talk", "intercom", "hear"),
   )
   com.pairup.app.data.Prefs.MORE_ITEM_LABELS.forEach { (key, label) ->

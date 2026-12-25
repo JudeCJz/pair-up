@@ -235,6 +235,8 @@ fn handle_io(mut s: StreamIo, shared: Arc<Mutex<Shared>>) -> std::io::Result<()>
         proto::STREAM_GET_FROM => crate::transfer::get(sec, &shared, files_allowed),
         proto::STREAM_PUT => crate::transfer::put(sec, &shared, &name, files_allowed),
         proto::STREAM_OUTBOX => crate::transfer::outbox(sec, &shared),
+        proto::STREAM_CHAT => crate::chat::serve(sec, &shared, &name),
+        proto::STREAM_CHAT_MEDIA => crate::chat::media(sec, &shared, &name),
         proto::STREAM_MIC => crate::voice::mic(sec, &shared, &name),
         proto::STREAM_SPEAK => crate::voice::speak(sec, &shared, &name),
         proto::STREAM_LIST if files_allowed => {

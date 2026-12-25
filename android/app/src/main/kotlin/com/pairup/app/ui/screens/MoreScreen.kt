@@ -266,7 +266,7 @@ private val TILE_NAMES = mapOf(
   "media" to "Media", "speaker" to "Speaker", "clipboard" to "Clipboard",
   "screenshot" to "Screenshot", "pc_camera" to "PC camera", "gamepad" to "Gamepad", "slides" to "Slides",
   "phone_storage" to "Phone files", "macros" to "Macros", "tasks" to "Tasks", "windows" to "Windows",
-  "mixer" to "Mixer", "terminal" to "Terminal", "webcam" to "Webcam", "notifications" to "Notify PC", "voice" to "Mic & voice",
+  "mixer" to "Mixer", "terminal" to "Terminal", "webcam" to "Webcam", "voice" to "Mic & voice", "chat" to "Chat",
 )
 
 internal fun toolName(key: String): String = TILE_NAMES[key] ?: key
@@ -274,6 +274,8 @@ internal fun toolName(key: String): String = TILE_NAMES[key] ?: key
 /** One of the wide cards as a page of its own, when it is a main tab. */
 @Composable
 internal fun ToolCardPage(key: String) {
+  // As a tab the clipboard is the page: both ways to copy on top, the PC's history below.
+  if (key == "clipboard") { ClipboardTab(); return }
   var history by remember { mutableStateOf<List<String>?>(null) }
   history?.let {
     ClipboardPage(it, onBack = { history = null }) { new -> history = new }
@@ -284,6 +286,74 @@ internal fun ToolCardPage(key: String) {
       "media" -> MediaCard()
       "speaker" -> SpeakerCard()
       "clipboard" -> ClipboardCard(onOpenHistory = { history = it })
+    }
+  }
+}
+
+/** The clipboard as a main tab: send or fetch the text, and the PC's history right under it. */
+@Composable
+private fun ClipboardTab() {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val cm = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+  var items by remember { mutableStateOf<List<String>>(emptyList()) }
+  var note by remember { mutableStateOf<String?>(null) }
+  var busy by remember { mutableStateOf(false) }
+  fun load() {
+    scope.launch {
+      busy = true
+      runCatching { withContext(Dispatchers.IO) { Streams.getPcClipboardHistory(context) } }
+        .onSuccess { items = it; note = null }
+        .onFailure { note = if (it is Streams.NotPaired) "Pair with a PC first." else "Can't reach the PC" }
+      busy = false
+    }
+  }
+  fun act(block: suspend () -> String) {
+    scope.launch {
+      busy = true
+      note = runCatching { block() }.getOrElse { if (it is Streams.NotPaired) "Pair with a PC first." else "Can't reach the PC" }
+      busy = false
+    }
+  }
+  androidx.compose.runtime.LaunchedEffect(Unit) { load() }
+  Column(Modifier.fillMaxSize().background(Jn.Black)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      OutlinedButton(
+        enabled = !busy, modifier = Modifier.weight(1f),
+        onClick = {
+          val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+          if (text.isNullOrEmpty()) note = "Phone clipboard is empty" else act {
+            withContext(Dispatchers.IO) { Streams.setPcClipboard(context, text) }
+            load()
+            "Sent to the PC"
+          }
+        },
+      ) { Text("Phone → PC") }
+      OutlinedButton(
+        enabled = !busy, modifier = Modifier.weight(1f),
+        onClick = {
+          act {
+            val text = withContext(Dispatchers.IO) { Streams.getPcClipboard(context) }
+            if (text.isEmpty()) "PC clipboard is empty" else {
+              cm?.setPrimaryClip(ClipData.newPlainText("From PC", text))
+              if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied from the PC", Toast.LENGTH_SHORT).show()
+              "Copied to phone"
+            }
+          }
+        },
+      ) { Text("PC → Phone", maxLines = 1) }
+    }
+    note?.let { Note(it, Modifier.padding(horizontal = Ui.ScreenPadding, vertical = 6.dp)) }
+    Box(Modifier.weight(1f).fillMaxWidth()) {
+      ClipboardHistoryScreen(
+        items = items, onBack = {},
+        onCopy = { entry ->
+          ClickSound.play(ClickTone.SOFT)
+          cm?.setPrimaryClip(ClipData.newPlainText("From PC", entry))
+          Toast.makeText(context, "Copied to phone", Toast.LENGTH_SHORT).show()
+        },
+        onRefresh = ::load,
+      )
     }
   }
 }
@@ -330,7 +400,7 @@ internal fun moreIcon(key: String): ImageVector = when (key) {
   "mixer" -> ExtraScreens.MixerIcon
   "terminal" -> ExtraScreens.TerminalIcon
   "webcam" -> ExtraScreens.ProjectorIcon
-  "notifications" -> ExtraScreens.NotificationsIcon
+  "chat" -> ExtraScreens.ChatIcon
   else -> ExtraScreens.VoiceIcon
 }
 
@@ -660,7 +730,7 @@ private fun ClipboardHistoryScreen(
   onRefresh: () -> Unit,
 ) {
   val pageBar = com.pairup.app.ui.LocalPageBar.current
-  BackHandler(onBack = onBack)
+  BackHandler(enabled = !pageBar.isTab, onBack = onBack)
   var expandedIdx by remember { mutableStateOf<Int?>(null) }
   var query by remember { mutableStateOf("") }
   val filtered = remember(items, query) {
@@ -670,7 +740,7 @@ private fun ClipboardHistoryScreen(
   }
   androidx.compose.runtime.DisposableEffect(Unit) {
     pageBar.title = "Clipboard"
-    pageBar.back = onBack
+    pageBar.back = pageBar.leave(onBack)
     pageBar.action = null // Refresh sits in the search bar
     onDispose {
       pageBar.clear()

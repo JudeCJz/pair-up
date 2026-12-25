@@ -112,6 +112,9 @@ object Proto {
   const val STREAM_SPEAK = 36
   /** v1.9: find files by name ([Streams.find]). */
   const val STREAM_FIND = 37
+  /** v1.10: chat messages and the files in them ([com.pairup.app.chat.ChatClient]). */
+  const val STREAM_CHAT = 38
+  const val STREAM_CHAT_MEDIA = 39
   const val STREAM_PROJECT = 12
   /** v1.4.2: draw over the PC screen (see PROTOCOL.md, stream kind 13). */
   const val STREAM_DRAW = 13

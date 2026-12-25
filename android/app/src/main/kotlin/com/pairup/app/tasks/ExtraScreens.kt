@@ -5,10 +5,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.ListAlt
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.automirrored.filled.ViewQuilt
@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /** Full-screen pages added in 1.4 (Task manager, Show on PC), opened from the More tab or a widget. */
-enum class ExtraScreen { TASKS, PROJECTOR, WINDOWS, MIXER, TERMINAL, NOTIFICATIONS, VOICE }
+enum class ExtraScreen { TASKS, PROJECTOR, WINDOWS, MIXER, TERMINAL, VOICE, CHAT }
 
 /**
  * Which extra page is open. Process-wide (not rememberSaveable) so MainActivity can open the task
@@ -37,8 +37,8 @@ object ExtraScreens {
   val WindowsIcon: ImageVector get() = Icons.AutoMirrored.Filled.ViewQuilt
   val MixerIcon: ImageVector get() = Icons.Filled.Tune
   val TerminalIcon: ImageVector get() = Icons.Filled.Terminal
-  val NotificationsIcon: ImageVector get() = Icons.Filled.Notifications
   val VoiceIcon: ImageVector get() = Icons.Filled.Mic
+  val ChatIcon: ImageVector get() = Icons.AutoMirrored.Filled.Chat
 
   fun show(screen: ExtraScreen) { _open.value = screen }
   fun close() { _open.value = null }
@@ -60,6 +60,7 @@ object ExtraScreens {
     val screen = when (page) {
       "tasks" -> ExtraScreen.TASKS
       "voice" -> ExtraScreen.VOICE
+      "chat" -> ExtraScreen.CHAT
       else -> return
     }
     intent.removeExtra("open") // don't reopen it on recreation
@@ -76,8 +77,8 @@ object ExtraScreens {
       ExtraScreen.WINDOWS -> WindowsScreen(onBack = ::close)
       ExtraScreen.MIXER -> MixerScreen(onBack = ::close)
       ExtraScreen.TERMINAL -> TerminalScreen(onBack = ::close)
-      ExtraScreen.NOTIFICATIONS -> com.pairup.app.notify.NotificationsScreen(onBack = ::close)
       ExtraScreen.VOICE -> com.pairup.app.ui.screens.VoiceScreen(onBack = ::close)
+      ExtraScreen.CHAT -> com.pairup.app.chat.ChatScreen(onBack = ::close)
       null -> return false
     }
     return true

@@ -50,7 +50,12 @@ class MainActivity : ComponentActivity() {
       val holder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
       PairUpTheme(s.theme) {
         if (appLock.locked) com.pairup.app.ui.AppLockScreen(onUnlock = appLock::unlock)
-        else holder.SaveableStateProvider("app") { AppRoot() }
+        else holder.SaveableStateProvider("app") {
+          androidx.compose.foundation.layout.Box {
+            AppRoot()
+            com.pairup.app.ui.UndoHost(androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.BottomCenter))
+          }
+        }
       }
     }
     handleQr(intent)
@@ -89,7 +94,6 @@ class MainActivity : ComponentActivity() {
   override fun onStart() {
     super.onStart()
     appLock.onStart() // v1.4 A
-    com.pairup.app.notify.NotificationRelay.ensureBound(this)
     App.instance.screenStarted()
   }
 

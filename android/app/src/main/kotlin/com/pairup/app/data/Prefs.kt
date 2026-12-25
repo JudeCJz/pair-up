@@ -308,30 +308,10 @@ class Prefs(context: Context) {
   val commands: StateFlow<List<String>> = _commands.asStateFlow()
   fun setCommands(list: List<String>) { _commands.value = list; writeStrings("termCommands", list) }
 
-  /** Phone notifications to the PC: on, apps left out (package names), apps seen (package to name). */
-  private val _notify = MutableStateFlow(sp.getBoolean("notifyPc", false))
-  val notifyPc: StateFlow<Boolean> = _notify.asStateFlow()
-  fun setNotifyPc(on: Boolean) { _notify.value = on; sp.edit().putBoolean("notifyPc", on).apply() }
-
-  private val _notifyMuted = MutableStateFlow(readStrings("notifyMuted").toSet())
-  val notifyMuted: StateFlow<Set<String>> = _notifyMuted.asStateFlow()
-  fun setNotifyMuted(pkg: String, muted: Boolean) {
-    val next = if (muted) _notifyMuted.value + pkg else _notifyMuted.value - pkg
-    _notifyMuted.value = next
-    writeStrings("notifyMuted", next.toList())
-  }
-
-  private val _notifyApps = MutableStateFlow(
-    readStrings("notifyApps").mapNotNull { s -> s.split('|', limit = 2).takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap(),
-  )
-  val notifyApps: StateFlow<Map<String, String>> = _notifyApps.asStateFlow()
-  @Synchronized fun sawNotifyApp(pkg: String, label: String) {
-    if (_notifyApps.value[pkg] == label) return
-    val next = _notifyApps.value + (pkg to label)
-    _notifyApps.value = next
-    writeStrings("notifyApps", next.map { "${it.key}|${it.value}" })
-  }
-
+  /** Terminal: every key goes to the PC at once (menus, completion), not a line on Enter. */
+  var termLive: Boolean
+    get() = sp.getBoolean("termLive", true)
+    set(v) = sp.edit().putBoolean("termLive", v).apply()
   var askedNotifications: Boolean
     get() = sp.getBoolean("askedNotifications", false)
     set(v) = sp.edit().putBoolean("askedNotifications", v).apply()
@@ -406,8 +386,8 @@ class Prefs(context: Context) {
       "mixer",
       "terminal",
       "webcam",
-      "notifications",
       "voice",
+      "chat",
     )
 
     val MORE_ITEM_LABELS = mapOf(
@@ -429,8 +409,8 @@ class Prefs(context: Context) {
       "mixer" to "Volume mixer",
       "terminal" to "Terminal",
       "webcam" to "Webcam",
-      "notifications" to "Notifications to PC",
       "voice" to "Microphone & voice",
+      "chat" to "Chat with PC and AI",
     )
 
     private fun normalizeMoreOrder(raw: String?): List<String> {

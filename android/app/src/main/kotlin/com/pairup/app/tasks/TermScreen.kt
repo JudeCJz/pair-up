@@ -7,7 +7,7 @@ package com.pairup.app.tasks
  * The last [rows] lines are the console's screen; everything above is history. Not thread-safe:
  * the session guards it.
  */
-class TermScreen(var cols: Int, var rows: Int, private val maxHistory: Int = 3000) {
+class TermScreen(var cols: Int, var rows: Int, private val maxHistory: Int = 8000) {
   class Line(n: Int) {
     var chars = CharArray(n) { ' ' }
     /** Color per cell: 0 = default, else ARGB. */

@@ -5,6 +5,7 @@ mod apps;
 mod audio;
 mod bigcursor;
 mod camera;
+mod chat;
 mod clip;
 mod config;
 mod crypto;
@@ -14,9 +15,11 @@ mod files;
 mod find;
 mod gamepad;
 mod input;
+mod json;
 mod laser;
 mod lockclient;
 mod lockinput;
+mod mcp;
 mod media;
 mod mixer;
 mod ordered;
@@ -38,6 +41,7 @@ mod tray;
 mod unlock;
 mod update;
 mod voice;
+mod web;
 mod webcam;
 mod winlist;
 mod worker;
@@ -67,6 +71,27 @@ pub struct Shared {
     pub qr: Option<(String, std::time::Instant)>,
     /// Set when a phone pairs, so the QR window can close itself.
     pub qr_paired: bool,
+}
+
+/// A Shared for unit tests that only need the settings.
+#[cfg(test)]
+pub fn test_shared(ai_mode: u8) -> Shared {
+    let mut cfg = config::Config::parse("");
+    cfg.ai_mode = ai_mode;
+    cfg.files_allowed = true;
+    Shared {
+        cfg,
+        connected: Vec::new(),
+        gamepad_ok: false,
+        error: None,
+        balloons: Vec::new(),
+        phone_notes: Vec::new(),
+        revoke_all: false,
+        outbox: Vec::new(),
+        last_received: None,
+        qr: None,
+        qr_paired: false,
+    }
 }
 
 pub fn ui_hwnd() -> usize {
@@ -118,6 +143,7 @@ fn main() {
             unlock::ARG_INSTALL => std::process::exit(unlock::install() as i32),
             unlock::ARG_REMOVE => std::process::exit(unlock::remove() as i32),
             update::ARG_TEST => return,
+            mcp::ARG => return mcp::run_stdio(),
             term::ARG_VIEW => return term::run_viewer(&std::env::args().nth(2).unwrap_or_default()),
             update::ARG_APPLY => {
                 let target = std::env::args_os().nth(2).unwrap_or_default();
@@ -167,5 +193,6 @@ fn main() {
     }
     bigcursor::repair();
     clip::start_watcher();
+    web::start(shared.clone());
     tray::run(shared, |hwnd| UI_HWND.store(hwnd, Ordering::Release));
 }

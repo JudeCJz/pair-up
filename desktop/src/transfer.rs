@@ -27,7 +27,7 @@ const PART_EXT: &str = "part-pairup";
 
 /// How much may be on its way: twice what the link moves in one round trip, from the fastest rate
 /// seen lately and the shortest round trip. More would only wait in a queue somewhere.
-struct Flow {
+pub struct Flow {
     /// (bytes, when sent, `acked` at that time), oldest first.
     waiting: VecDeque<(usize, Instant, u64)>,
     in_flight: usize,
@@ -38,7 +38,7 @@ struct Flow {
 }
 
 impl Flow {
-    fn new() -> Flow {
+    pub fn new() -> Flow {
         Flow { waiting: VecDeque::new(), in_flight: 0, acked: 0, min_rtt: f64::MAX, rates: VecDeque::new(), window: 2.0 * MIN_WINDOW }
     }
 
@@ -95,7 +95,13 @@ pub fn get(mut s: Secure, shared: &Arc<Mutex<Shared>>, files_allowed: bool) -> s
         head.extend_from_slice(&v.to_le_bytes());
     }
     s.send(&head)?;
+    pump(&mut s, f, start, size - start)
+}
 
+/// Sends `len` bytes of `f` from `start` as data frames, paced by the phone's `[2]` answers, then
+/// closes the stream once everything arrived.
+pub fn pump(s: &mut Secure, mut f: File, start: u64, len: u64) -> std::io::Result<()> {
+    f.seek(SeekFrom::Start(start))?;
     let state = Arc::new((Mutex::new((Flow::new(), false)), Condvar::new()));
     let mut answers = s.try_clone()?;
     let st = state.clone();
@@ -117,7 +123,7 @@ pub fn get(mut s: Secure, shared: &Arc<Mutex<Shared>>, files_allowed: bool) -> s
         !t.timed_out() && !g.1
     };
     let r = (|| -> std::io::Result<()> {
-        let mut src = f.take(size - start);
+        let mut src = f.take(len);
         let mut buf = vec![0u8; CHUNK];
         loop {
             let n = src.read(&mut buf)?;

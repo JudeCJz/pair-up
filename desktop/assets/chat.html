@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pair Up chat</title>
+<style>
+  :root { --bg:#000; --card:#141414; --raised:#1d1d1d; --line:#2a2a2a; --ink:#f2f2f2; --muted:#8a8a8a; --red:#e8372c; --mine:#2a1210; }
+  @media (prefers-color-scheme: light) { :root { --bg:#f4f4f4; --card:#fff; --raised:#ececec; --line:#d6d6d6; --ink:#161616; --muted:#6c6c6c; --mine:#fde7e4; } }
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--ink); font:15px/1.45 "Segoe UI", system-ui, sans-serif; display:flex; flex-direction:column; }
+  header { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; font-weight:600; flex:1; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--muted); }
+  .dot.on { background:#3ecf5b; }
+  #status { color:var(--muted); font-size:13px; }
+  #list { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .row { display:flex; flex-direction:column; max-width:min(640px, 86%); }
+  .row.mine { align-self:flex-end; align-items:flex-end; }
+  .who { font-size:12px; color:var(--muted); margin:0 4px 2px; display:flex; gap:6px; align-items:center; }
+  .tag { border:1px solid var(--red); color:var(--red); border-radius:4px; padding:0 5px; font-size:11px; }
+  .bubble { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:8px 12px; overflow-wrap:anywhere; white-space:pre-wrap; position:relative; }
+  .mine .bubble { background:var(--mine); border-color:var(--red); }
+  .bubble a { color:var(--red); }
+  .bubble img, .bubble video { display:block; max-width:100%; max-height:360px; border-radius:8px; }
+  .bubble img { cursor:zoom-in; }
+  .bubble audio { width:min(300px, 100%); display:block; }
+  .cap { margin-top:6px; }
+  .file { display:flex; align-items:center; gap:10px; color:inherit; text-decoration:none; }
+  .file svg { flex:none; }
+  .meta { font-size:11px; color:var(--muted); margin:2px 4px 0; display:flex; gap:10px; }
+  .meta button { background:none; border:0; color:var(--muted); cursor:pointer; padding:0; font:inherit; opacity:0; }
+  .row:hover .meta button { opacity:1; }
+  .meta button:hover { color:var(--red); }
+  footer { border-top:1px solid var(--line); padding:10px 12px; display:flex; gap:8px; align-items:flex-end; }
+  textarea { flex:1; resize:none; max-height:160px; min-height:42px; background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:12px; padding:10px 12px; font:inherit; outline:none; }
+  textarea:focus { border-color:var(--red); }
+  .btn { width:42px; height:42px; flex:none; display:grid; place-items:center; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  .btn:hover { border-color:var(--red); }
+  .btn.send { background:var(--red); border-color:var(--red); color:#fff; }
+  .btn.rec { background:var(--red); border-color:var(--red); color:#fff; }
+  #progress { padding:0 16px 6px; color:var(--muted); font-size:13px; }
+  #drop { position:fixed; inset:0; background:rgba(0,0,0,.7); display:none; place-items:center; font-size:20px; color:#fff; border:3px dashed var(--red); }
+  #drop.on { display:grid; }
+  #empty { margin:auto; color:var(--muted); text-align:center; }
+  #viewer { position:fixed; inset:0; background:rgba(0,0,0,.92); display:none; place-items:center; cursor:zoom-out; }
+  #viewer.on { display:grid; }
+  #viewer img { max-width:96vw; max-height:96vh; }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1 id="title">Chat</h1>
+  <span id="status"></span>
+</header>
+<div id="list"><div id="empty">No messages yet. Write something, or drop a file here.</div></div>
+<div id="progress"></div>
+<footer>
+  <button class="btn" id="attach" title="Send a file" aria-label="Send a file">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+  </button>
+  <button class="btn" id="mic" title="Record a voice message" aria-label="Record a voice message">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v4"/></svg>
+  </button>
+  <textarea id="text" rows="1" placeholder="Message" autofocus></textarea>
+  <button class="btn send" id="send" title="Send" aria-label="Send">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+  </button>
+</footer>
+<input type="file" id="pick" multiple hidden>
+<div id="drop">Drop to send</div>
+<div id="viewer"><img alt=""></div>
+<script>
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var list = $('list'), last = 0, dc = 0, shown = {};
+  var H = { 'x-pu': '1' };
+
+  function esc(s) { return s.replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+  function linkify(s) {
+    return esc(s).replace(/\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, function (u) {
+      return '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + '</a>';
+    });
+  }
+  function size(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  function when(ts) { var d = new Date(ts); return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+  function dur(ms) { var s = Math.round(ms / 1000); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+
+  function render(m) {
+    if (shown[m.id]) return;
+    var empty = $('empty'); if (empty) empty.remove();
+    var row = document.createElement('div');
+    row.className = 'row' + (m.from === 'pc' ? ' mine' : '');
+    row.id = 'm' + m.id;
+    var who = '<div class="who">' + esc(m.who || m.from) + (m.from === 'ai' ? '<span class="tag">AI</span>' : '') + '</div>';
+    var body = '', url = '/api/file/' + m.id;
+    if (m.kind === 'image') body = '<img src="' + url + '" alt="' + esc(m.name || '') + '" data-full="1">';
+    else if (m.kind === 'video') body = '<video src="' + url + '" controls preload="metadata"></video>';
+    else if (m.kind === 'audio') body = '<audio src="' + url + '" controls preload="metadata"></audio>';
+    else if (m.kind === 'file') body = '<a class="file" href="' + url + '" download="' + esc(m.name) + '"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg><span>' + esc(m.name) + '<br><small>' + size(m.size) + '</small></span></a>';
+    if (m.text) body += (body ? '<div class="cap">' : '') + linkify(m.text) + (body ? '</div>' : '');
+    row.innerHTML = who + '<div class="bubble">' + body + '</div><div class="meta"><span>' + when(m.ts) + (m.dur ? ' / ' + dur(m.dur) : '') + '</span><button data-del="' + m.id + '">Delete</button></div>';
+    var near = list.scrollHeight - list.scrollTop - list.clientHeight < 120;
+    list.appendChild(row);
+    shown[m.id] = true;
+    if (m.id > last) last = m.id;
+    if (near || m.from === 'pc') list.scrollTop = list.scrollHeight;
+  }
+
+  function api(path, opts) {
+    opts = opts || {}; opts.headers = Object.assign({}, H, opts.headers || {});
+    return fetch(path, opts).then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); });
+  }
+
+  function applyState(s) {
+    $('title').textContent = 'Chat with ' + (s.phone_name || 'your phone');
+    $('dot').className = 'dot' + (s.phone_connected ? ' on' : '');
+    $('status').textContent = s.phone_connected ? (s.phone_chat_open ? 'Phone connected' : 'Phone connected, chat closed on the phone') : 'Phone not connected: messages wait for it';
+    document.title = 'Pair Up chat';
+  }
+
+  function applyDeleted(ids) {
+    ids.forEach(function (id) { var e = $('m' + id); if (e) e.remove(); delete shown[id]; });
+  }
+
+  var polling = false;
+  function poll(first) {
+    if (polling) return; polling = true;
+    api('/api/poll?after=' + (first ? 0 : last) + '&dc=' + dc + '&limit=300&wait=' + (first ? 0 : 25))
+      .then(function (s) {
+        applyState(s);
+        applyDeleted(s.deleted || []);
+        dc = s.dc;
+        (s.messages || []).forEach(render);
+        polling = false; setTimeout(function () { poll(false); }, 50);
+      })
+      .catch(function () { polling = false; $('status').textContent = 'Pair Up is not running'; setTimeout(function () { poll(false); }, 3000); });
+  }
+
+  function sendText() {
+    var t = $('text'), v = t.value.trim(); if (!v) return;
+    t.value = ''; t.style.height = '';
+    api('/api/send', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text: v }) }).then(render).catch(function () { t.value = v; });
+  }
+
+  function upload(file, durMs) {
+    var xhr = new XMLHttpRequest(), p = $('progress');
+    xhr.open('POST', '/api/upload?name=' + encodeURIComponent(file.name || 'file') + (durMs ? '&dur=' + durMs : ''));
+    xhr.setRequestHeader('x-pu', '1');
+    xhr.setRequestHeader('content-type', file.type || 'application/octet-stream');
+    xhr.upload.onprogress = function (e) { if (e.lengthComputable) p.textContent = 'Sending ' + (file.name || 'file') + ' ' + Math.round(e.loaded * 100 / e.total) + '%'; };
+    xhr.onload = function () { p.textContent = xhr.status === 200 ? '' : 'Could not send ' + (file.name || 'file'); if (xhr.status === 200) render(JSON.parse(xhr.responseText)); };
+    xhr.onerror = function () { p.textContent = 'Could not send ' + (file.name || 'file'); };
+    xhr.send(file);
+  }
+
+  $('send').onclick = sendText;
+  $('text').addEventListener('keydown', function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendText(); } });
+  $('text').addEventListener('input', function () { this.style.height = ''; this.style.height = Math.min(160, this.scrollHeight) + 'px'; });
+  $('attach').onclick = function () { $('pick').click(); };
+  $('pick').onchange = function () { Array.prototype.forEach.call(this.files, function (f) { upload(f); }); this.value = ''; };
+  list.addEventListener('click', function (e) {
+    var d = e.target.getAttribute && e.target.getAttribute('data-del');
+    if (d) { api('/api/delete', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: +d }) }); return; }
+    if (e.target.tagName === 'IMG' && e.target.getAttribute('data-full')) { $('viewer').querySelector('img').src = e.target.src; $('viewer').className = 'on'; }
+  });
+  $('viewer').onclick = function () { this.className = ''; };
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') $('viewer').className = ''; });
+
+  document.addEventListener('paste', function (e) {
+    var items = (e.clipboardData || {}).items || [];
+    for (var i = 0; i < items.length; i++) if (items[i].kind === 'file') { var f = items[i].getAsFile(); if (f) { upload(f.name ? f : new File([f], 'pasted.png', { type: f.type })); e.preventDefault(); } }
+  });
+  var depth = 0;
+  window.addEventListener('dragenter', function (e) { e.preventDefault(); depth++; $('drop').className = 'on'; });
+  window.addEventListener('dragleave', function () { if (--depth <= 0) { depth = 0; $('drop').className = ''; } });
+  window.addEventListener('dragover', function (e) { e.preventDefault(); });
+  window.addEventListener('drop', function (e) { e.preventDefault(); depth = 0; $('drop').className = ''; Array.prototype.forEach.call(e.dataTransfer.files, function (f) { upload(f); }); });
+
+  var rec = null, chunks = [], t0 = 0;
+  $('mic').onclick = function () {
+    var b = this;
+    if (rec) { rec.stop(); return; }
+    if (!navigator.mediaDevices) { $('progress').textContent = 'This browser cannot record.'; return; }
+    navigator.mediaDevices.getUserMedia({ audio: true }).then(function (stream) {
+      rec = new MediaRecorder(stream); chunks = []; t0 = Date.now();
+      rec.ondataavailable = function (e) { chunks.push(e.data); };
+      rec.onstop = function () {
+        stream.getTracks().forEach(function (t) { t.stop(); });
+        var type = rec.mimeType || 'audio/webm', ext = type.indexOf('ogg') >= 0 ? 'ogg' : 'webm';
+        var f = new File(chunks, 'voice-message.' + ext, { type: type.split(';')[0] });
+        b.className = 'btn'; rec = null; upload(f, Date.now() - t0);
+      };
+      rec.start(); b.className = 'btn rec';
+    }).catch(function () { $('progress').textContent = 'The microphone is not allowed in this browser.'; });
+  };
+
+  poll(true);
+})();
+</script>
+</body>
+</html>

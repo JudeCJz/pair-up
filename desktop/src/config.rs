@@ -23,6 +23,8 @@ pub struct Config {
     pub camera_allowed: bool,
     /// Phones may listen through the microphone and talk through the speakers (v1.8).
     pub mic_allowed: bool,
+    /// What AI tools may do in the chat through MCP: 0 nothing, 1 read, 2 read and send (v1.10).
+    pub ai_mode: u8,
     /// Allow control over the internet via the WebSocket relay.
     pub relay_enabled: bool,
     /// Unique 16-char room ID for this PC on the relay.
@@ -89,9 +91,14 @@ pub fn relay_address(copied: &str) -> Option<String> {
     (host.ends_with(".workers.dev") && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')).then(|| u.clone())
 }
 
-fn path() -> PathBuf {
+/// %APPDATA%\PairUp, where the settings, the chat and the local API's address live.
+pub fn dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    base.join("PairUp").join("config.txt")
+    base.join("PairUp")
+}
+
+fn path() -> PathBuf {
+    dir().join("config.txt")
 }
 
 impl Config {
@@ -102,6 +109,7 @@ impl Config {
             files_allowed: true,
             camera_allowed: true,
             mic_allowed: true,
+            ai_mode: 0,
             relay_enabled: false,
             relay_id: String::new(),
             relay_url: String::new(),
@@ -124,6 +132,7 @@ impl Config {
                 "files" => cfg.files_allowed = v.trim() == "1",
                 "camera" => cfg.camera_allowed = v.trim() == "1",
                 "mic" => cfg.mic_allowed = v.trim() == "1",
+                "ai" => cfg.ai_mode = v.trim().parse::<u8>().unwrap_or(0).min(2),
                 "notify" => cfg.notify_allowed = v.trim() == "1",
                 "setup" => cfg.setup = v.trim().parse().unwrap_or(0),
                 "autoupdate" => cfg.auto_update = v.trim() == "1",
@@ -194,12 +203,13 @@ impl Config {
 
     pub fn save(&self) {
         let mut out = format!(
-            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\nsetup={}\n",
+            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nai={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\nsetup={}\n",
             self.pin,
             self.power_allowed as u8,
             self.files_allowed as u8,
             self.camera_allowed as u8,
             self.mic_allowed as u8,
+            self.ai_mode,
             self.relay_enabled as u8,
             self.relay_id,
             self.relay_url,

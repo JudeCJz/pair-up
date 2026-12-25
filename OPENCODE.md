@@ -32,6 +32,27 @@ testing themselves, the agent builds and publishes.
   on 1.4.1. The Android side compiles and lints clean but has never been run on a phone by an agent.
   The user tests on the phone.
 
+## Changes in 1.10.0 (2026-12-25, built, not released)
+
+- **Chat** between phone, PC and AI tools: kinds 38 (messages) and 39 (media), `desktop/src/chat.rs` (store, hub, both streams),
+  `android/.../chat/ChatClient.kt` and `ChatScreen.kt` (More > Chat). Text, links, pictures, videos, voice messages (m4a from the
+  phone), any file up to 1 GB. The PC keeps the history in `%APPDATA%\PairUp\chat`, the phone a copy (`filesDir/chat.json`) and
+  downloaded files in `cache/pc-open/chat`. No push when the app is closed: the chat runs while its screen is open.
+- **PC chat window**: `desktop/src/web.rs` (loopback only, token + Host check, files served with types that cannot run code) and
+  `desktop/assets/chat.html`. Tray: "Open chat with phone...".
+- **MCP for AI terminals**: `desktop/src/mcp.rs`, `PairUp.exe --mcp` (stdio) or `POST /mcp`. Off by default; tray > Settings > AI chat
+  access (Off, Read, Read and send). Rate limit 20 sends a minute, files only with the files switch on, settings folder never sent,
+  PC notification when an AI writes. Skill `pairup-chat` is installed for Claude Code, Codex, opencode, Gemini/agy (`~/.*/skills`) and
+  in `.agents/skills/` of this repo.
+- **Terminal**: live typing (every key goes to the PC at once: `/` menus of AI tools, Tab completion, arrows) with a Live/Line switch in
+  the bar, more keys (Shift+Tab, Home, End, PgUp, PgDn, Del, Ctrl+A/E/R/L), longer history (8000 lines on the phone, 512 KB replay on the PC).
+- **Undo** (`ui/Undo.kt`, `UndoHost` in MainActivity): closing a terminal or deleting a chat message hides it at once and shows Undo for
+  7 s; the real close happens when the time is up, also if the screen is gone by then.
+- **Main tabs**: Clipboard as a tab is the page (send / fetch buttons and the PC's history under them); Screenshot as a tab is the
+  Pictures/Pair Up gallery with the screenshot button in its bar.
+- **Removed from the phone app only**: notification forwarding (the notification listener and its permission). The PC side still
+  understands packet 0x60.
+
 ## Changes in 1.9.0 (2026-12-23)
 
 - **Input** (`ordered.rs`, `InputQueue.kt`): UDP 0x16 carries totals and numbered events, nothing gets lost or out of order.

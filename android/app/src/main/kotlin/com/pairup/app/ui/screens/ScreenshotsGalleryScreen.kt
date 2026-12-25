@@ -128,7 +128,7 @@ fun ScreenshotsGalleryScreen(onBack: () -> Unit) {
   var gridView by remember { mutableStateOf(browserPrefs.getBoolean("grid_view", true)) }
 
   BackHandler(enabled = selecting) { selected = emptySet() }
-  BackHandler(enabled = !selecting, onBack = onBack)
+  BackHandler(enabled = !selecting && !pageBar.isTab, onBack = onBack)
 
   fun toggle(item: GalleryItem) {
     val k = item.uri.toString()

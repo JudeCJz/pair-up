@@ -99,13 +99,13 @@ fun RowScope.PageTitle(text: String, style: TextStyle = MaterialTheme.typography
 }
 
 /** Tools that do something instead of having a page in the bar's place: a tab button starts them. */
-val LAUNCH_TOOLS = setOf("gamepad", "screenshot", "pc_camera")
+val LAUNCH_TOOLS = setOf("gamepad", "pc_camera")
 
 /** Tools with a full-screen page of their own when they are opened from More. */
 val FULL_PAGES = mapOf(
   "tasks" to ExtraScreen.TASKS, "windows" to ExtraScreen.WINDOWS, "mixer" to ExtraScreen.MIXER,
   "terminal" to ExtraScreen.TERMINAL, "webcam" to ExtraScreen.PROJECTOR,
-  "notifications" to ExtraScreen.NOTIFICATIONS, "voice" to ExtraScreen.VOICE,
+  "voice" to ExtraScreen.VOICE, "chat" to ExtraScreen.CHAT,
 )
 
 /** One page, as a tab or in the More tab's place. */
@@ -126,8 +126,10 @@ fun PageContent(key: String, onBack: () -> Unit, isActive: Boolean, onOpenDispla
     "mixer" -> com.pairup.app.tasks.MixerScreen(onBack = onBack)
     "terminal" -> com.pairup.app.tasks.TerminalScreen(onBack = onBack)
     "webcam" -> com.pairup.app.projector.ProjectorScreen(onBack = onBack)
-    "notifications" -> com.pairup.app.notify.NotificationsScreen(onBack = onBack)
     "voice" -> com.pairup.app.ui.screens.VoiceScreen(onBack = onBack)
+    // As a tab the pictures folder is the page, with the screenshot button in its bar.
+    "screenshot" -> com.pairup.app.ui.screens.ScreenshotsGalleryScreen(onBack = onBack)
+    "chat" -> com.pairup.app.chat.ChatScreen(onBack = onBack)
     else -> com.pairup.app.ui.screens.ToolCardPage(key)
   }
 }

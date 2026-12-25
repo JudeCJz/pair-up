@@ -37,6 +37,11 @@ const ID_AUTO_UPDATE: usize = 20;
 const ID_UPDATE_NOW: usize = 21;
 pub const ID_MIC: usize = 22;
 const ID_SETUP: usize = 23;
+const ID_OPEN_CHAT: usize = 24;
+const ID_AI_OFF: usize = 25;
+const ID_AI_READ: usize = 26;
+const ID_AI_SEND: usize = 27;
+const ID_AI_COPY: usize = 28;
 
 pub const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Where Task Manager's Startup tab records "Disabled" for Run entries.
@@ -832,12 +837,24 @@ fn show_menu(hwnd: HWND) {
         add(files_sub, MF_STRING, ID_SEND_FILE, "Send a file to phone…");
         add(files_sub, MF_STRING, ID_OPEN_RECEIVED, "Open received folder");
         AppendMenuW(m, MF_POPUP, files_sub as usize, w("Files").as_ptr());
+        add(m, MF_STRING, ID_OPEN_CHAT, "Open chat with phone…");
 
         // Settings submenu: permissions, pairing management, and one-time setup.
         add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
         add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, "Allow power controls");
         add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow files, commands and terminal");
         add(sub, MF_STRING | if mic { MF_CHECKED } else { 0 }, ID_MIC, "Allow microphone and speaking");
+        {
+            // What AI tools may do in the chat (MCP). Off until the person chooses.
+            let ai = shared().lock().unwrap().cfg.ai_mode;
+            let ai_sub = CreatePopupMenu();
+            add(ai_sub, MF_STRING | if ai == 0 { MF_CHECKED } else { 0 }, ID_AI_OFF, "Off");
+            add(ai_sub, MF_STRING | if ai == 1 { MF_CHECKED } else { 0 }, ID_AI_READ, "Read the chat only");
+            add(ai_sub, MF_STRING | if ai == 2 { MF_CHECKED } else { 0 }, ID_AI_SEND, "Read and send messages and files");
+            add(ai_sub, MF_SEPARATOR, 0, "");
+            add(ai_sub, MF_STRING, ID_AI_COPY, "Copy setup command for AI tools");
+            AppendMenuW(sub, MF_POPUP, ai_sub as usize, w("AI chat access").as_ptr());
+        }
         add(sub, MF_STRING | if notify { MF_CHECKED } else { 0 }, ID_NOTIFY, "Show phone notifications");
         let relay_label = if relay_enabled && !relay_url.is_empty() {
             format!("Allow internet control ({relay_id})")
@@ -896,6 +913,30 @@ fn on_command(hwnd: HWND, cmd: usize) {
                     ShellExecuteW(hwnd, w("open").as_ptr(), w(VIGEM_URL).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
                 }
             }
+        }
+        ID_OPEN_CHAT => match crate::web::chat_url() {
+            Some(url) => unsafe {
+                ShellExecuteW(hwnd, w("open").as_ptr(), w(&url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
+            },
+            None => {
+                message(hwnd, "Pair Up: chat", "The chat window could not start on this PC (its local port is taken).", MB_ICONINFORMATION);
+            }
+        },
+        ID_AI_OFF | ID_AI_READ | ID_AI_SEND => {
+            let mut s = sh.lock().unwrap();
+            s.cfg.ai_mode = (cmd - ID_AI_OFF) as u8;
+            s.cfg.save();
+        }
+        ID_AI_COPY => {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "PairUp.exe".into());
+            crate::clip::set(&format!("claude mcp add pairup -- \"{exe}\" --mcp"));
+            let text = format!(
+                "The command for Claude Code is copied. Paste it into a terminal once.\n\n\
+                 Other tools that run MCP servers: command  {exe}  with the argument  --mcp  (stdio).\n\
+                 Tools that use HTTP: the address and token are in %APPDATA%\\PairUp\\api.txt (POST /mcp, Authorization: Bearer <token>).\n\n\
+                 AI tools can do nothing until you choose Read or Send under Settings > AI chat access."
+            );
+            message(hwnd, "Pair Up: AI tools", &text, MB_ICONINFORMATION);
         }
         ID_FIREWALL => fix_firewall(hwnd),
         ID_SETUP => crate::setup::show(app_icon(32), sh.clone()),

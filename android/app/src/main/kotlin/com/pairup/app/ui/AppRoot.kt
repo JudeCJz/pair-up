@@ -200,7 +200,7 @@ private fun SearchButton(folder: String?) {
 private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableState<String>, onChangePc: () -> Unit) {
   var tab by tabState
   val tabs by app.prefs.mainTabs.collectAsState()
-  // What the pager swipes through; a gamepad or screenshot button in the bar has no page.
+  // What the pager swipes through; a gamepad or PC camera button in the bar has no page.
   val pages = remember(tabs) { tabs.filter { it !in LAUNCH_TOOLS } + MORE_TAB }
   // The first time, or its tab was moved to More.
   if (tab !in pages) tab = pages.first()
@@ -243,7 +243,7 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
     val full = FULL_PAGES[key]
     when {
       key == "gamepad" -> showGamepad = true
-      key == "screenshot" -> scope.launch { Transfers.screenshot(context) }
+      key == "screenshot" && key !in pages -> scope.launch { Transfers.screenshot(context) }
       key in pages -> { MoreNav.page = null; tab = key }
       full != null -> com.pairup.app.tasks.ExtraScreens.show(full)
       key == "pc_camera" || key in setOf("media", "speaker", "clipboard") -> { MoreNav.page = null; MoreNav.pending = key; tab = MORE_TAB }

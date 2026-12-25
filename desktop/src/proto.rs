@@ -154,6 +154,9 @@ pub const STREAM_MIC: u8 = 35;
 pub const STREAM_SPEAK: u8 = 36;
 /// v1.9: find files by name in a folder and below (see find.rs).
 pub const STREAM_FIND: u8 = 37;
+/// v1.10: chat messages, and the pictures, sound, videos and files in them (see chat.rs).
+pub const STREAM_CHAT: u8 = 38;
+pub const STREAM_CHAT_MEDIA: u8 = 39;
 
 pub const PAIR_OK: u8 = 0;
 pub const PAIR_WRONG_PIN: u8 = 1;

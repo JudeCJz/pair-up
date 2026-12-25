@@ -44,6 +44,9 @@ object Terminal {
   fun <T> read(f: (TermScreen) -> T): T = synchronized(lock) { f(screen) }
 
   /** Opens session [id], or a new one with [shell]. Keeps trying while the link is down. */
+  /** Sessions the user just closed: gone from the tabs while the Undo bar waits, ended for real after it. */
+  val hidden = kotlinx.coroutines.flow.MutableStateFlow<Set<Int>>(emptySet())
+
   fun open(context: Context, id: Int, shell: Int = 0) {
     detach()
     val v = View()

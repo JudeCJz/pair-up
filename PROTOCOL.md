@@ -148,6 +148,8 @@ After that every message in both directions is one frame:
 | 36 | Speak (v1.8) | PC: `[0]` ready, `[1]` + why not, `[0xFF]` turned off. Phone: `[2] + s16le mono 16 kHz`, all the time while it talks (10 s of silence end it) |
 
 | 37 | Find (v1.9) | Phone: `folder length u16, folder` ("" = the user's folders, then all drives) and the words. PC, while it looks: `[0]` + entries as in kind 7 (none = still looking); at the end `[1, more u8]` (1 = over 1000). All words must be in the name, `*` and `?` are patterns. Nearest folders first, links to other folders are not followed. Closing the stream stops it |
+| 38 | Chat (v1.10) | One open stream while the phone's chat screen is open. Phone first: `[1, since u64]`. PC: every message after `since` as `[1]` + JSON `{id, ts, from, who, kind, text, name?, mime?, size?, dur?}` (`from` = phone, pc or ai; `kind` = text, image, video, audio, file; `ts` and `dur` in ms), then `[7]` + JSON array of all deleted ids, then `[8]` (caught up). After that the PC pushes `[1]` + JSON (new message), `[3, id u64]` (deleted), `[2, client id u64, id u64]` (the PC took the phone's text), `[6]` (keepalive after 15 s of nothing; the phone should treat 45 s of silence as a lost link). Phone: `[3, client id u64, UTF-8 text]` send (a repeat of the same client id from the same phone is the same message), `[5, id u64]` delete. The PC keeps everything in `%APPDATA%\PairUp\chat` |
+| 39 | Chat media (v1.10) | One job per stream. Upload, phone: `[1]` + JSON `{name, mime, size, dur, caption}`; PC `[0]` or `[1]` + why not (max 1 GB); the phone sends `size` bytes in frames of up to 128 KB, at most 4 unanswered, each answered `[2]`; an empty frame cancels; PC ends with `[3, id u64]` and the message appears on kind 38. Download, phone: `[2, id u64, offset u64]`; PC `[0, size u64]` then data from `offset`, each frame answered `[2]` by the phone (same pacing as kind 32), or `[1]` |
 
 **Flow control (v1.8).** The relay accepts any amount and hands it on at the receiver's speed, so without it a file
 sits there in front of the phone's input (up to 20 s, bug B11). Kinds 32 and 33: the sender keeps at most twice
@@ -255,3 +257,13 @@ also control admin windows:
 - Firewall rules (install.ps1 and the tray's "Fix firewall..."): inbound UDP + TCP 47800 for PairUp.exe, every
   profile including Public (a USB tether is an "Unidentified network") but only from `LocalSubnet`. Windows-made
   Block rules for the exe are removed first (Block beats Allow).
+
+## Local web server and MCP (v1.10, desktop only, not part of the phone protocol)
+
+`web.rs` listens on `127.0.0.1` only (port 47801, the next free one up to 47810, written with a token to
+`%APPDATA%\PairUp\api.txt`). `/` is the chat window the tray opens; `/api/...` is what that page uses; `POST /mcp` is
+MCP (JSON-RPC 2.0, protocol 2025-06-18) for AI tools. Every request needs the token (bearer, or the page's cookie), the
+Host header must be `127.0.0.1:<port>` or `localhost:<port>`, and page requests that change something need `X-PU: 1`.
+`PairUp.exe --mcp` is a stdio bridge to the same endpoint. What AI tools may do is the tray setting "AI chat access"
+(`ai=` in config.txt: 0 off, 1 read, 2 read and send). Tools: `chat_status`, `chat_read`, `chat_wait`,
+`chat_get_attachment`, `chat_send_text`, `chat_send_file`, `chat_send_speech`, `chat_delete`. See the `pairup-chat` skill.

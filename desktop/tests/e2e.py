@@ -679,6 +679,83 @@ def find(t):
     return f"3 of 3 in a folder; whole PC: first hits after {first:.0f} ms"
 
 
+def chat(t):
+    """The phone's chat: catching up, sending text (a repeat is the same message), a file up and back down, delete."""
+    def frames(s, until, secs=15):
+        got = []
+        end = time.time() + secs
+        while time.time() < end:
+            f = s.recv(max(0.2, end - time.time()))
+            got.append(f)
+            if until(f):
+                return got
+        raise AssertionError(f"never saw it: {[g[:30] for g in got]}")
+
+    cid = secrets.randbits(62) + 1
+    with t.stream(38) as c:
+        c.send(b"\1" + struct.pack("<Q", 0))
+        frames(c, lambda f: f == b"\x08")
+        text = f"hello from the e2e phone {t.name} https://example.com".encode()
+        c.send(b"\3" + struct.pack("<Q", cid) + text)
+        got = frames(c, lambda f: f[:1] == b"\2")
+        ack = [g for g in got if g[:1] == b"\2"][0]
+        assert struct.unpack("<Q", ack[1:9])[0] == cid
+        mid = struct.unpack("<Q", ack[9:17])[0]
+        msgs = [json.loads(g[1:]) for g in got if g[:1] == b"\1"]
+        if not msgs:  # the message itself may come after its answer
+            msgs = [json.loads(frames(c, lambda f: f[:1] == b"\1")[-1][1:])]
+        assert msgs[0]["id"] == mid and msgs[0]["from"] == "phone" and msgs[0]["text"] == text.decode(), msgs[0]
+        # The same client id again: same answer, no second message.
+        c.send(b"\3" + struct.pack("<Q", cid) + text)
+        again = frames(c, lambda f: f[:1] == b"\2")
+        assert struct.unpack("<Q", again[-1][9:17])[0] == mid, "a repeat became a new message"
+        try:
+            extra = c.recv(1.5)
+            assert extra[:1] != b"\1", "a repeat showed up as a message"
+        except (TimeoutError, queue.Empty):
+            pass
+
+        data = os.urandom(300_000)
+        meta = json.dumps({"name": "e2e chat.bin", "mime": "application/octet-stream", "size": len(data), "dur": 0, "caption": "cap"}).encode()
+        with t.stream(39) as u:
+            u.send(b"\1" + meta)
+            assert u.recv(20) == b"\0"
+            parts = [data[i:i + (128 << 10)] for i in range(0, len(data), 128 << 10)]
+            for part in parts:
+                u.send(part)
+            for _ in parts:
+                assert u.recv(20) == b"\2"
+            done = u.recv(20)
+            assert done[:1] == b"\3"
+            fid = struct.unpack("<Q", done[1:9])[0]
+        seen = frames(c, lambda f: f[:1] == b"\1" and json.loads(f[1:])["id"] == fid)
+        m = json.loads(seen[-1][1:])
+        assert m["kind"] == "file" and m["size"] == len(data) and m["text"] == "cap", m
+
+        with t.stream(39) as d:
+            d.send(b"\2" + struct.pack("<QQ", fid, 0))
+            head = d.recv(20)
+            assert head[:1] == b"\0" and struct.unpack("<Q", head[1:9])[0] == len(data)
+            back = b""
+            while len(back) < len(data):
+                back += d.recv(30)
+                d.send(b"\2")
+            assert back == data, "the file came back different"
+        with t.stream(39) as d:
+            d.send(b"\2" + struct.pack("<QQ", 999999, 0))
+            assert d.recv(10) == b"\1"
+
+        c.send(b"\5" + struct.pack("<Q", fid))
+        frames(c, lambda f: f == b"\3" + struct.pack("<Q", fid))
+    with t.stream(38) as c2:  # a phone that comes back later is told what is gone
+        c2.send(b"\1" + struct.pack("<Q", 0))
+        got = frames(c2, lambda f: f == b"\x08")
+        gone = json.loads([g for g in got if g[:1] == b"\7"][0][1:])
+        assert fid in gone and mid not in gone, gone
+        assert not any(g[:1] == b"\1" and json.loads(g[1:])["id"] == fid for g in got)
+    return "synced, text once, 300 KB up and back identical, delete told on return"
+
+
 def is_list(r):
     return isinstance(json.loads(r), list)
 
@@ -711,6 +788,7 @@ def suite(t):
     check(t, "play / view file", read_part)
     check(t, "thumbnails", thumbs)
     check(t, "find files", find)
+    check(t, "chat", chat)
     check(t, "rename, delete", rename_delete)
     check(t, "clipboard", answer(5, None, lambda r: True, ends=True))
     check(t, "clipboard history", answer(18, None, lambda r: len(r) >= 2, ends=True))

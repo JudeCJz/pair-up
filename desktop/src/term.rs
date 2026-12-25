@@ -163,7 +163,7 @@ fn whole_chars(b: &[u8]) -> usize {
 
 const MAX_SESSIONS: usize = 12;
 /// Output kept per session for screens that open it later.
-const KEEP: usize = 128 * 1024;
+const KEEP: usize = 512 * 1024;
 
 enum Entry {
     Data(Vec<u8>),
