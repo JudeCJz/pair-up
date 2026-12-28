@@ -14,6 +14,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_NOTIFY_BASE: u32 = WM_APP + 10;
+const WM_SHOW_UI: u32 = WM_APP + 50;
 
 const ID_STATUS: usize = 1;
 const ID_PAIR: usize = 2;
@@ -42,6 +43,26 @@ const ID_AI_OFF: usize = 25;
 const ID_AI_READ: usize = 26;
 const ID_AI_SEND: usize = 27;
 const ID_AI_COPY: usize = 28;
+
+pub const CMD_FIREWALL: usize = ID_FIREWALL;
+pub const CMD_LOCKSCREEN: usize = ID_LOCKSCREEN;
+pub const CMD_LOCKSCREEN_REMOVE: usize = ID_LOCKSCREEN_REMOVE;
+pub const CMD_SEND_FILE: usize = ID_SEND_FILE;
+
+pub fn post_command(hwnd: usize, cmd: usize) {
+    unsafe {
+        PostMessageW(hwnd as HWND, WM_COMMAND, cmd, 0);
+    }
+}
+
+pub fn open_hub(_hwnd: HWND, hash: &str) {
+    let tab = match hash {
+        "#pair" => crate::ui::Tab::Pair,
+        "#settings" => crate::ui::Tab::Settings,
+        _ => crate::ui::Tab::Chat,
+    };
+    crate::ui::show(tab);
+}
 
 pub const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Where Task Manager's Startup tab records "Disabled" for Run entries.
@@ -139,6 +160,16 @@ pub fn single_instance() -> bool {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         if std::env::args().any(|a| a == ARG_AUTOSTART || a == crate::unlock::ARG_FROM_SERVICE) {
+            return false;
+        }
+        let existing = FindWindowW(w("PairUpTray").as_ptr(), std::ptr::null());
+        if !existing.is_null() {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(existing, &mut pid);
+            if pid != 0 {
+                AllowSetForegroundWindow(pid);
+            }
+            PostMessageW(existing, WM_SHOW_UI, 0, 0);
             return false;
         }
         message(
@@ -464,7 +495,7 @@ pub fn mac_text(mac: [u8; 6]) -> String {
     mac.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
 }
 
-fn open_received() {
+pub fn open_received() {
     let dir = crate::files::download_dir();
     let _ = std::fs::create_dir_all(&dir);
     unsafe {
@@ -480,7 +511,7 @@ fn open_received() {
 }
 
 /// Standard Windows "Open" dialog, several files allowed.
-fn pick_files(hwnd: HWND) -> Vec<std::path::PathBuf> {
+pub fn pick_files(hwnd: HWND) -> Vec<std::path::PathBuf> {
     use windows_sys::Win32::UI::Controls::Dialogs::*;
     let mut buf = vec![0u16; 32 * 1024];
     let filter = w("All files\0*.*\0");
@@ -651,11 +682,6 @@ fn setup_lockscreen(hwnd: HWND) {
         c => (format!("Couldn't set up the lock screen service (code {c})."), MB_ICONWARNING),
     };
     message(hwnd, "Pair Up", &msg, icon);
-    if code == crate::unlock::EXIT_OK && !is_admin() && crate::unlock::copy_is_current() && crate::lockclient::start_elevated() {
-        unsafe {
-            DestroyWindow(hwnd);
-        }
-    }
 }
 
 fn remove_lockscreen(hwnd: HWND) {
@@ -785,32 +811,13 @@ fn show_pairing(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND) {
-    let (connected, pin, gamepad_ok, power, has_devices, error, files_allowed, mic, notify, auto_update, relay_enabled, relay_id, relay_url) = {
+    let (connected, error) = {
         let sh = shared();
         let sh = sh.lock().unwrap();
-        (
-            sh.connected.clone(),
-            sh.cfg.pin.clone(),
-            sh.gamepad_ok,
-            sh.cfg.power_allowed,
-            !sh.cfg.devices.is_empty(),
-            sh.error.is_some(),
-            sh.cfg.files_allowed,
-            sh.cfg.mic_allowed,
-            sh.cfg.notify_allowed,
-            sh.cfg.auto_update,
-            sh.cfg.relay_enabled,
-            sh.cfg.relay_id.clone(),
-            sh.cfg.relay_url.clone(),
-        )
+        (sh.connected.clone(), sh.error.is_some())
     };
-    let autostart = autostart_enabled();
-    let lock_installed = crate::unlock::service_installed();
-    let lock_outdated = lock_installed && !crate::unlock::copy_is_current();
     unsafe {
         let m = CreatePopupMenu();
-        let files_sub = CreatePopupMenu();
-        let sub = CreatePopupMenu();
         let add = |menu: HMENU, flags: u32, id: usize, text: &str| {
             AppendMenuW(menu, flags, id, w(text).as_ptr());
         };
@@ -829,65 +836,15 @@ fn show_menu(hwnd: HWND) {
         if error {
             add(m, MF_STRING, ID_PAIR, "Show problem…");
         } else {
-            add(m, MF_STRING, ID_QR, "Pair with QR…");
-            add(m, MF_STRING, ID_PAIR, &format!("Pair with PIN… ({pin})"));
+            add(m, MF_STRING, ID_OPEN_CHAT, "Open PairUp Hub");
+            add(m, MF_STRING, ID_QR, "Pair Phone (QR)…");
         }
-
-        // Files submenu
-        add(files_sub, MF_STRING, ID_SEND_FILE, "Send a file to phone…");
-        add(files_sub, MF_STRING, ID_OPEN_RECEIVED, "Open received folder");
-        AppendMenuW(m, MF_POPUP, files_sub as usize, w("Files").as_ptr());
-        add(m, MF_STRING, ID_OPEN_CHAT, "Open chat with phone…");
-
-        // Settings submenu: permissions, pairing management, and one-time setup.
-        add(sub, MF_STRING | if autostart { MF_CHECKED } else { 0 }, ID_AUTOSTART, "Start with Windows");
-        add(sub, MF_STRING | if power { MF_CHECKED } else { 0 }, ID_POWER, "Allow power controls");
-        add(sub, MF_STRING | if files_allowed { MF_CHECKED } else { 0 }, ID_FILES_ALLOWED, "Allow files, commands and terminal");
-        add(sub, MF_STRING | if mic { MF_CHECKED } else { 0 }, ID_MIC, "Allow microphone and speaking");
-        {
-            // What AI tools may do in the chat (MCP). Off until the person chooses.
-            let ai = shared().lock().unwrap().cfg.ai_mode;
-            let ai_sub = CreatePopupMenu();
-            add(ai_sub, MF_STRING | if ai == 0 { MF_CHECKED } else { 0 }, ID_AI_OFF, "Off");
-            add(ai_sub, MF_STRING | if ai == 1 { MF_CHECKED } else { 0 }, ID_AI_READ, "Read the chat only");
-            add(ai_sub, MF_STRING | if ai == 2 { MF_CHECKED } else { 0 }, ID_AI_SEND, "Read and send messages and files");
-            add(ai_sub, MF_SEPARATOR, 0, "");
-            add(ai_sub, MF_STRING, ID_AI_COPY, "Copy setup command for AI tools");
-            AppendMenuW(sub, MF_POPUP, ai_sub as usize, w("AI chat access").as_ptr());
-        }
-        add(sub, MF_STRING | if notify { MF_CHECKED } else { 0 }, ID_NOTIFY, "Show phone notifications");
-        let relay_label = if relay_enabled && !relay_url.is_empty() {
-            format!("Allow internet control ({relay_id})")
-        } else {
-            "Allow internet control".to_string()
-        };
-        add(sub, MF_STRING | if relay_enabled { MF_CHECKED } else { 0 }, ID_RELAY, &relay_label);
-        add(sub, MF_SEPARATOR, 0, "");
-        add(sub, MF_STRING, ID_SETUP, "Open setup…");
-        add(sub, MF_STRING, ID_NEW_PIN, "Change PIN");
-        add(sub, MF_STRING | if has_devices { 0 } else { MF_GRAYED }, ID_FORGET, "Forget paired phones…");
-        add(sub, MF_SEPARATOR, 0, "");
-        if !lock_installed {
-            add(sub, MF_STRING, ID_LOCKSCREEN, "Set up lock screen control…");
-        } else {
-            if lock_outdated {
-                add(sub, MF_STRING, ID_LOCKSCREEN, "Update lock screen control…");
-            }
-            add(sub, MF_STRING, ID_LOCKSCREEN_REMOVE, "Remove lock screen control…");
-        }
-        if !gamepad_ok {
-            add(sub, MF_SEPARATOR, 0, "");
-            add(sub, MF_STRING, ID_GAMEPAD, "Install gamepad driver…");
-        }
-        add(sub, MF_STRING, ID_FIREWALL, "Fix firewall…");
-        add(sub, MF_SEPARATOR, 0, "");
-        add(sub, MF_STRING | if auto_update { MF_CHECKED } else { 0 }, ID_AUTO_UPDATE, "Update automatically");
-        add(sub, MF_STRING, ID_UPDATE_NOW, concat!("Check for updates (this is ", env!("CARGO_PKG_VERSION"), ")"));
-        AppendMenuW(m, MF_POPUP, sub as usize, w("Settings").as_ptr());
-
+        add(m, MF_STRING, ID_SEND_FILE, "Send a file to phone…");
+        add(m, MF_STRING, ID_OPEN_RECEIVED, "Open received folder");
+        add(m, MF_STRING, ID_SETUP, "Settings & Permissions…");
         add(m, MF_SEPARATOR, 0, "");
         add(m, MF_STRING, ID_QUIT, "Quit");
-        SetMenuDefaultItem(m, ID_QR as u32, 0);
+        SetMenuDefaultItem(m, ID_OPEN_CHAT as u32, 0);
 
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -914,14 +871,9 @@ fn on_command(hwnd: HWND, cmd: usize) {
                 }
             }
         }
-        ID_OPEN_CHAT => match crate::web::chat_url() {
-            Some(url) => unsafe {
-                ShellExecuteW(hwnd, w("open").as_ptr(), w(&url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL);
-            },
-            None => {
-                message(hwnd, "Pair Up: chat", "The chat window could not start on this PC (its local port is taken).", MB_ICONINFORMATION);
-            }
-        },
+        ID_OPEN_CHAT => open_hub(hwnd, ""),
+        ID_SETUP => open_hub(hwnd, "#settings"),
+        ID_QR => open_hub(hwnd, "#pair"),
         ID_AI_OFF | ID_AI_READ | ID_AI_SEND => {
             let mut s = sh.lock().unwrap();
             s.cfg.ai_mode = (cmd - ID_AI_OFF) as u8;
@@ -939,8 +891,6 @@ fn on_command(hwnd: HWND, cmd: usize) {
             message(hwnd, "Pair Up: AI tools", &text, MB_ICONINFORMATION);
         }
         ID_FIREWALL => fix_firewall(hwnd),
-        ID_SETUP => crate::setup::show(app_icon(32), sh.clone()),
-        ID_QR => crate::qr::show(hwnd, sh.clone()),
         ID_FILES_ALLOWED => {
             let mut s = sh.lock().unwrap();
             s.cfg.files_allowed = !s.cfg.files_allowed;
@@ -1024,20 +974,6 @@ fn on_command(hwnd: HWND, cmd: usize) {
                 );
             }
         }
-        ID_ADMIN if crate::unlock::service_installed() && crate::unlock::copy_is_current() => {
-            if crate::lockclient::start_elevated() {
-                unsafe {
-                    DestroyWindow(hwnd);
-                }
-                return;
-            }
-            message(
-                hwnd,
-                "Pair Up",
-                "Couldn't restart as administrator. This Windows account may not be an administrator.",
-                MB_ICONWARNING,
-            );
-        }
         ID_ADMIN => {
             let text = "Windows ignores input from apps that aren't administrators in admin windows: \
                         Task Manager, \"Do you want to allow changes?\" prompts and some games.\n\n\
@@ -1091,7 +1027,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_TRAY => {
             match lp as u32 {
-                WM_LBUTTONUP => show_pairing(hwnd),
+                WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 // NIN_BALLOONUSERCLICK: clicking one of our notifications.
                 0x0405 => {
                     if UI.with(|u| u.borrow().as_ref().is_some_and(|u| u.balloon_from_phone)) {
@@ -1100,7 +1036,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let folder = UI.with(|u| u.borrow().as_ref().map(|u| u.balloon_opens_folder).unwrap_or(false));
                     if folder { open_received() } else { show_pairing(hwnd) }
                 }
-                WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 _ => {}
             }
             0
@@ -1117,13 +1052,27 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             tray_update(hwnd, true);
             0
         }
+        WM_SHOW_UI => {
+            crate::ui::show(crate::ui::Tab::Chat);
+            0
+        }
+        WM_COMMAND => {
+            on_command(hwnd, wp & 0xFFFF);
+            0
+        }
         WM_DESTROY => {
             let n = nid(hwnd);
             unsafe {
                 Shell_NotifyIconW(NIM_DELETE, &n);
                 CLOSING.store(true, std::sync::atomic::Ordering::Relaxed);
+                crate::ui::quit();
                 PostQuitMessage(0);
             }
+            // Guarantee process exit even if eframe's hidden viewport doesn't wake to process Close.
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                std::process::exit(0);
+            });
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
@@ -1196,7 +1145,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
         crate::update::start(shared.clone());
         // First start, or it was open when Pair Up restarted.
         if crate::proto::test_port().is_none() && shared.lock().unwrap().cfg.setup != crate::setup::DONE {
-            crate::setup::show(app_icon(32), shared.clone());
+            open_hub(hwnd, "#pair");
         }
 
         let mut msg: MSG = std::mem::zeroed();
@@ -1206,8 +1155,6 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
         }
     }
     crate::bigcursor::set(false);
-    // Release anything the phone was holding before we exit.
-    std::process::exit(0);
 }
 
 #[cfg(test)]

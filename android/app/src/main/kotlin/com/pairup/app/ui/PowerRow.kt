@@ -1,5 +1,7 @@
 package com.pairup.app.ui
 
+import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -19,11 +21,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.TvOff
@@ -49,9 +53,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.pairup.app.MainActivity
+import com.pairup.app.actions.DeviceAuth
 import com.pairup.app.net.LinkState
 import com.pairup.app.net.Proto
 import com.pairup.app.net.SystemAction
+import com.pairup.app.ui.screens.SetPcPinDialog
 import kotlinx.coroutines.delay
 
 private data class PowerAction(
@@ -88,16 +95,49 @@ fun PowerBar(
   sidePadding: androidx.compose.ui.unit.Dp = Ui.ScreenPadding,
 ) {
   val conn = app.conn
+  val context = LocalContext.current
+  val activity = LocalActivity.current as? MainActivity
   val caps by conn.caps.collectAsState()
+  val pcLocked by conn.pcLocked.collectAsState()
   val state by conn.state.collectAsState()
+  val pc by app.prefs.pc.collectAsState()
+  val hasUnlockSecret by app.prefs.unlockSecretSet.collectAsState()
   val online = state is LinkState.Online
   val allowed = caps and Proto.CAP_POWER != 0
+  val unlockReady = caps and Proto.CAP_UNLOCK != 0
   val order by app.prefs.powerOrder.collectAsState()
   val hidden by app.prefs.powerHidden.collectAsState()
   val shown = order.mapNotNull { k -> actions.firstOrNull { it.key == k } }.filter { it.key !in hidden }
   var confirm by remember { mutableStateOf<PowerAction?>(null) }
   var notAllowed by remember { mutableStateOf(false) }
+  var unlockServiceMissing by remember { mutableStateOf(false) }
+  var unlockNoPhoneLock by remember { mutableStateOf(false) }
+  var showSetPin by remember { mutableStateOf(false) }
+  var awaitingUnlockReply by remember { mutableStateOf(false) }
   var secondsLeft by remember { mutableIntStateOf(0) }
+
+  LaunchedEffect(awaitingUnlockReply) {
+    if (!awaitingUnlockReply) return@LaunchedEffect
+    delay(6000)
+    if (awaitingUnlockReply) {
+      awaitingUnlockReply = false
+      Toast.makeText(context, "No unlock response from PC — make sure PairUp Desktop is updated", Toast.LENGTH_LONG).show()
+    }
+  }
+
+  LaunchedEffect(Unit) {
+    conn.unlockReply.collect { st ->
+      awaitingUnlockReply = false
+      val msg = when (st) {
+        Proto.UNLOCK_TYPED -> "Unlock sent to ${pc?.name ?: "PC"}"
+        Proto.UNLOCK_NOT_LOCKED -> "PC is already unlocked"
+        Proto.UNLOCK_NOT_SET_UP -> "Lock screen service is not set up on PC"
+        else -> "Could not type on PC lock screen"
+      }
+      Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+      if (st == Proto.UNLOCK_TYPED || st == Proto.UNLOCK_NOT_LOCKED) onDismiss()
+    }
+  }
 
   LaunchedEffect(secondsLeft > 0) {
     while (secondsLeft > 0) {
@@ -133,6 +173,9 @@ fun PowerBar(
           )
         }
         shown.forEach { a ->
+          val isUnlockAction = a.key == "lock" && pcLocked
+          val icon = if (isUnlockAction) Icons.Filled.LockOpen else a.icon
+          val label = if (isUnlockAction) "Unlock" else a.name
           val dim = a.gated && !allowed
           val enabled = online
           val tint = if (!enabled || dim) Jn.Muted.copy(alpha = 0.45f) else Jn.White
@@ -145,6 +188,31 @@ fun PowerBar(
               .clickable(enabled = enabled) {
                 ClickSound.play(ClickTone.ACTION)
                 when {
+                  isUnlockAction -> {
+                    when {
+                      !unlockReady -> unlockServiceMissing = true
+                      !DeviceAuth.available(context) -> unlockNoPhoneLock = true
+                      !hasUnlockSecret -> {
+                        activity?.promptAuth("Save Windows PIN / password", "Verify with your phone's lock") { r ->
+                          if (r == DeviceAuth.Result.OK) showSetPin = true
+                        }
+                      }
+                      else -> {
+                        activity?.promptAuth("Unlock ${pc?.name ?: "PC"}", "Use fingerprint to unlock your PC") { r ->
+                          if (r == DeviceAuth.Result.OK) {
+                            val secret = app.prefs.loadUnlockSecret()
+                            if (secret != null) {
+                              awaitingUnlockReply = true
+                              conn.unlock(secret)
+                              secret.fill(0)
+                            } else {
+                              showSetPin = true
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
                   dim -> notAllowed = true
                   a.confirm == null -> {
                     conn.system(a.action)
@@ -156,10 +224,10 @@ fun PowerBar(
               .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
           ) {
-            Icon(a.icon, contentDescription = a.name, tint = tint, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text(
-              a.name,
+              label,
               fontSize = 12.sp,
               fontWeight = FontWeight.Medium,
               color = tint,
@@ -201,6 +269,37 @@ fun PowerBar(
       confirmButton = { TextButton(onClick = { notAllowed = false }) { Text("OK") } },
     )
   }
+  if (unlockServiceMissing) {
+    AlertDialog(
+      onDismissRequest = { unlockServiceMissing = false },
+      title = { Text("Lock screen service not installed") },
+      text = { Text("Open PairUp on your PC -> Settings -> Lock screen control service -> Install / Update.") },
+      confirmButton = { TextButton(onClick = { unlockServiceMissing = false }) { Text("OK") } },
+    )
+  }
+  if (unlockNoPhoneLock) {
+    AlertDialog(
+      onDismissRequest = { unlockNoPhoneLock = false },
+      title = { Text("Set a screen lock first") },
+      text = { Text("Add a PIN, pattern, or fingerprint lock in your phone's Settings to use fingerprint PC unlock.") },
+      confirmButton = { TextButton(onClick = { unlockNoPhoneLock = false }) { Text("OK") } },
+    )
+  }
+  if (showSetPin && pc != null) {
+    SetPcPinDialog(
+      pcName = pc!!.name,
+      hasExisting = hasUnlockSecret,
+      onDismiss = { showSetPin = false },
+      onSaved = {
+        val secret = app.prefs.loadUnlockSecret()
+        if (secret != null) {
+          awaitingUnlockReply = true
+          conn.unlock(secret)
+          secret.fill(0)
+        }
+      },
+    )
+  }
 }
 
 /** Compact power controls: one row of small icon buttons. */
@@ -208,6 +307,7 @@ fun PowerBar(
 fun PowerRow(modifier: Modifier = Modifier) {
   val conn = app.conn
   val caps by conn.caps.collectAsState()
+  val pcLocked by conn.pcLocked.collectAsState()
   val state by conn.state.collectAsState()
   val online = state is LinkState.Online
   val allowed = caps and Proto.CAP_POWER != 0

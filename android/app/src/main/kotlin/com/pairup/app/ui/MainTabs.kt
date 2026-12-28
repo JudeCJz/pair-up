@@ -99,7 +99,7 @@ fun RowScope.PageTitle(text: String, style: TextStyle = MaterialTheme.typography
 }
 
 /** Tools that do something instead of having a page in the bar's place: a tab button starts them. */
-val LAUNCH_TOOLS = setOf("gamepad", "pc_camera")
+val LAUNCH_TOOLS = setOf("gamepad", "keyboard", "pc_camera")
 
 /** Tools with a full-screen page of their own when they are opened from More. */
 val FULL_PAGES = mapOf(
@@ -113,7 +113,6 @@ val FULL_PAGES = mapOf(
 fun PageContent(key: String, onBack: () -> Unit, isActive: Boolean, onOpenDisplay: (Int) -> Unit) {
   when (key) {
     "touchpad" -> com.pairup.app.ui.screens.TouchpadScreen()
-    "keyboard" -> com.pairup.app.ui.screens.KeyboardScreen()
     "screen" -> com.pairup.app.ui.screens.SecondDisplayScreen(
       onBack = onBack.takeUnless { LocalPageBar.current.isTab }, isActive = isActive, onOpenDisplay = onOpenDisplay,
     )

@@ -1,14 +1,18 @@
 package com.pairup.app.ui.screens
 
+import android.content.pm.ActivityInfo
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,12 +24,15 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SpaceBar
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -42,15 +49,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.pairup.app.data.Vk
@@ -203,65 +215,73 @@ private fun iconKey(vk: Int, icon: ImageVector, desc: String, w: Float = 1f, rep
 private fun mod(vk: Int, label: String, w: Float = 1f, desc: String = label) =
   KeyDef(vk, w, label, desc = desc, kind = Kind.MOD, muted = true)
 
-/** Single unified portrait keyboard: Media, System, Function keys, Navigation, Numbers, QWERTY, Symbols, Arrows, and Modifiers with zero tabs and zero duplicate keys. */
+/** Full-screen landscape PC keyboard. Enters sensor landscape and hides system bars until [onExit]. */
 @Composable
-fun KeyboardScreen() {
+fun KeyboardScreen(onExit: () -> Unit = {}) {
+  val activity = LocalActivity.current
+  val view = LocalView.current
+
+  BackHandler(onBack = onExit)
+
+  DisposableEffect(Unit) {
+    val old = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    val ctl = activity?.window?.let { WindowCompat.getInsetsController(it, view) }
+    ctl?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    ctl?.hide(WindowInsetsCompat.Type.systemBars())
+    onDispose {
+      ctl?.show(WindowInsetsCompat.Type.systemBars())
+      activity?.requestedOrientation = old
+    }
+  }
+
+  ScreenKeyboard(Modifier.fillMaxSize(), onExit = onExit)
+}
+
+private enum class PortraitPage { ABC, SYM, FN }
+
+/** Compact 5-row portrait PC keyboard embedded inside [TouchpadScreen]. */
+@Composable
+internal fun PortraitKeyboard(onRotate: () -> Unit, modifier: Modifier = Modifier) {
   val conn = app.conn
   val kb = remember { KeyboardModel(conn) }
   val state by conn.state.collectAsState()
+  var page by remember { mutableStateOf(PortraitPage.ABC) }
 
   DisposableEffect(Unit) { onDispose { kb.releaseAll() } }
   LifecycleEventEffect(Lifecycle.Event.ON_STOP) { kb.releaseAll() }
   LaunchedEffect(state is LinkState.Online) { if (state !is LinkState.Online) kb.releaseAll() }
 
-  val mediaRow = remember {
+  val topStrip = remember {
     listOf(
-      iconKey(Vk.PREV_TRACK, Icons.Filled.SkipPrevious, "Previous track", muted = true),
-      iconKey(Vk.PLAY_PAUSE, Icons.Filled.PlayArrow, "Play or pause", muted = true),
-      iconKey(Vk.NEXT_TRACK, Icons.Filled.SkipNext, "Next track", muted = true),
-      iconKey(Vk.VOL_MUTE, Icons.AutoMirrored.Filled.VolumeOff, "Mute", muted = true),
-      iconKey(Vk.VOL_DOWN, Icons.AutoMirrored.Filled.VolumeDown, "Volume down", repeat = true, muted = true),
-      iconKey(Vk.VOL_UP, Icons.AutoMirrored.Filled.VolumeUp, "Volume up", repeat = true, muted = true),
+      word(Vk.ESC, "Esc", 1f, "Escape", muted = true),
+      word(Vk.TAB, "Tab", 1f, "Tab", repeat = true, muted = true),
+      iconKey(Vk.LEFT, Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Left arrow", 0.9f, repeat = true, muted = true),
+      iconKey(Vk.UP, Icons.Filled.KeyboardArrowUp, "Up arrow", 0.9f, repeat = true, muted = true),
+      iconKey(Vk.DOWN, Icons.Filled.KeyboardArrowDown, "Down arrow", 0.9f, repeat = true, muted = true),
+      iconKey(Vk.RIGHT, Icons.AutoMirrored.Filled.KeyboardArrowRight, "Right arrow", 0.9f, repeat = true, muted = true),
     )
   }
 
-  val sysRow = remember {
-    listOf(
-      word(Vk.PRTSC, "PrtSc", desc = "Print Screen", muted = true),
-      word(Vk.SCROLL, "ScrLk", desc = "Scroll Lock", muted = true),
-      word(Vk.PAUSE, "Pause", desc = "Pause", muted = true),
-      word(Vk.INSERT, "Ins", desc = "Insert", muted = true),
-      word(Vk.MENU, "Menu", desc = "Menu key", muted = true),
-      word(Vk.DELETE, "Del", desc = "Delete", repeat = true, muted = true),
-    )
-  }
-
-  val fnRow1 = remember { (1..6).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } }
-  val fnRow2 = remember { (7..12).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } }
-
-  val navRow = remember {
-    listOf(
-      word(Vk.ESC, "Esc", desc = "Escape", muted = true),
-      word(Vk.TAB, "Tab", desc = "Tab", muted = true),
-      word(Vk.HOME, "Home", desc = "Home", muted = true),
-      word(Vk.PGUP, "PgUp", desc = "Page Up", repeat = true, muted = true),
-      word(Vk.PGDN, "PgDn", desc = "Page Down", repeat = true, muted = true),
-      word(Vk.END, "End", desc = "End", muted = true),
-    )
-  }
-
-  val numRow = remember {
-    "1234567890".zip("!@#$%^&*()").map { (n, s) -> sym(Vk.letter(n), n.toString(), s.toString(), n.toString()) }
-  }
   val qRow = remember { "QWERTYUIOP".map(::letter) }
   val aRow = remember { "ASDFGHJKL".map(::letter) }
   val zRow = remember {
-    listOf(mod(Vk.SHIFT, "Shift", 1.6f)) +
+    listOf(mod(Vk.SHIFT, "Shift", 1.55f)) +
       "ZXCVBNM".map(::letter) +
-      listOf(iconKey(Vk.BACK, Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", 1.6f, repeat = true, muted = true))
+      listOf(iconKey(Vk.BACK, Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", 1.55f, repeat = true, muted = true))
+  }
+  val bottomRow = remember {
+    listOf(
+      mod(Vk.CTRL, "Ctrl", 1.25f),
+      mod(Vk.WIN, "Win", 1.05f, "Windows key"),
+      mod(Vk.ALT, "Alt", 1.05f),
+      iconKey(Vk.SPACE, Icons.Filled.SpaceBar, "Space", 3.4f, repeat = true, muted = true),
+      iconKey(Vk.ENTER, Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", 1.75f),
+    )
   }
 
-  val symRow1 = remember {
+  val numRow = remember { "1234567890".zip("!@#$%^&*()").map { (n, s) -> sym(Vk.letter(n), n.toString(), s.toString(), n.toString()) } }
+  val symRow = remember {
     listOf(
       sym(Vk.BACKTICK, "`", "~", "Backtick"),
       sym(Vk.MINUS, "-", "_", "Minus"),
@@ -273,61 +293,162 @@ fun KeyboardScreen() {
       sym(Vk.QUOTE, "'", "\"", "Apostrophe"),
     )
   }
-
-  val symArrowRow = remember {
+  val symRow2 = remember {
     listOf(
+      mod(Vk.SHIFT, "Shift", 1.5f),
       sym(Vk.COMMA, ",", "<", "Comma"),
       sym(Vk.PERIOD, ".", ">", "Period"),
       sym(Vk.SLASH, "/", "?", "Slash"),
-      iconKey(Vk.LEFT, Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Left arrow", repeat = true, muted = true),
-      iconKey(Vk.UP, Icons.Filled.KeyboardArrowUp, "Up arrow", repeat = true, muted = true),
-      iconKey(Vk.DOWN, Icons.Filled.KeyboardArrowDown, "Down arrow", repeat = true, muted = true),
-      iconKey(Vk.RIGHT, Icons.AutoMirrored.Filled.KeyboardArrowRight, "Right arrow", repeat = true, muted = true),
+      KeyDef(Vk.CAPS, 1.3f, "Caps", desc = "Caps Lock", kind = Kind.CAPS, muted = true),
+      iconKey(Vk.BACK, Icons.AutoMirrored.Filled.KeyboardBackspace, "Backspace", 1.5f, repeat = true, muted = true),
     )
   }
 
-  val bottomRow = remember {
+  val fnRow1 = remember { (1..6).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } }
+  val fnRow2 = remember { (7..12).map { word(Vk.f(it), "F$it", desc = "F$it", muted = true) } }
+  val sysRow = remember {
     listOf(
-      KeyDef(Vk.CAPS, 1.3f, "Caps", desc = "Caps Lock", kind = Kind.CAPS, muted = true),
-      mod(Vk.CTRL, "Ctrl", 1.2f),
-      mod(Vk.WIN, "Win", 1.1f, "Windows key"),
-      mod(Vk.ALT, "Alt", 1.1f),
-      iconKey(Vk.SPACE, Icons.Filled.SpaceBar, "Space", 3.5f, repeat = true, muted = true),
-      iconKey(Vk.ENTER, Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", 1.8f),
+      word(Vk.PRTSC, "PrtSc", desc = "Print Screen", muted = true),
+      word(Vk.SCROLL, "ScrLk", desc = "Scroll Lock", muted = true),
+      word(Vk.PAUSE, "Pause", desc = "Pause", muted = true),
+      word(Vk.INSERT, "Ins", desc = "Insert", muted = true),
+      word(Vk.MENU, "Menu", desc = "Menu key", muted = true),
+      word(Vk.DELETE, "Del", desc = "Delete", repeat = true, muted = true),
+    )
+  }
+  val mediaRow = remember {
+    listOf(
+      iconKey(Vk.PREV_TRACK, Icons.Filled.SkipPrevious, "Previous track", muted = true),
+      iconKey(Vk.PLAY_PAUSE, Icons.Filled.PlayArrow, "Play or pause", muted = true),
+      iconKey(Vk.NEXT_TRACK, Icons.Filled.SkipNext, "Next track", muted = true),
+      iconKey(Vk.VOL_MUTE, Icons.AutoMirrored.Filled.VolumeOff, "Mute", muted = true),
+      iconKey(Vk.VOL_DOWN, Icons.AutoMirrored.Filled.VolumeDown, "Volume down", repeat = true, muted = true),
+      iconKey(Vk.VOL_UP, Icons.AutoMirrored.Filled.VolumeUp, "Volume up", repeat = true, muted = true),
+    )
+  }
+  val navRow = remember {
+    listOf(
+      word(Vk.HOME, "Home", desc = "Home", muted = true),
+      word(Vk.PGUP, "PgUp", desc = "Page Up", repeat = true, muted = true),
+      word(Vk.PGDN, "PgDn", desc = "Page Down", repeat = true, muted = true),
+      word(Vk.END, "End", desc = "End", muted = true),
     )
   }
 
   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Column(
-      Modifier
-        .fillMaxSize()
+      modifier
+        .fillMaxWidth()
         .background(Jn.Black)
-        .padding(horizontal = 6.dp, vertical = 6.dp),
+        .padding(top = 4.dp),
       verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-      KeyRow(mediaRow, kb, Modifier.weight(0.95f))
-      KeyRow(sysRow, kb, Modifier.weight(0.95f))
-      KeyRow(fnRow1, kb, Modifier.weight(0.95f))
-      KeyRow(fnRow2, kb, Modifier.weight(0.95f))
-      KeyRow(navRow, kb, Modifier.weight(0.95f))
-      KeyRow(numRow, kb, Modifier.weight(1.05f))
-      KeyRow(qRow, kb, Modifier.weight(1.1f))
-      KeyRow(aRow, kb, Modifier.weight(1.1f), horizontalPad = 14.dp)
-      KeyRow(zRow, kb, Modifier.weight(1.1f))
-      KeyRow(symRow1, kb, Modifier.weight(1.0f))
-      KeyRow(symArrowRow, kb, Modifier.weight(1.0f))
-      KeyRow(bottomRow, kb, Modifier.weight(1.15f))
+      Row(
+        Modifier.height(38.dp).fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        topStrip.forEach { k ->
+          Box(Modifier.weight(k.w).fillMaxHeight()) { KeyCap(k, kb, Modifier.fillMaxSize()) }
+        }
+        PagePill(
+          label = if (page == PortraitPage.SYM) "ABC" else "123",
+          active = page == PortraitPage.SYM,
+          modifier = Modifier.weight(1.0f).fillMaxHeight(),
+          onClick = { page = if (page == PortraitPage.SYM) PortraitPage.ABC else PortraitPage.SYM },
+        )
+        PagePill(
+          label = if (page == PortraitPage.FN) "ABC" else "Fn",
+          active = page == PortraitPage.FN,
+          modifier = Modifier.weight(0.9f).fillMaxHeight(),
+          onClick = { page = if (page == PortraitPage.FN) PortraitPage.ABC else PortraitPage.FN },
+        )
+        Box(
+          Modifier
+            .weight(0.9f)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Jn.Card)
+            .clickable(onClick = onRotate),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            Icons.Filled.ScreenRotation,
+            contentDescription = "Full-screen landscape keyboard",
+            tint = Jn.Muted,
+            modifier = Modifier.size(16.dp),
+          )
+        }
+      }
+
+      when (page) {
+        PortraitPage.ABC -> {
+          KeyRow(qRow, kb, Modifier.height(48.dp), gap = 4.dp)
+          KeyRow(aRow, kb, Modifier.height(48.dp), gap = 4.dp, horizontalPad = 14.dp)
+          KeyRow(zRow, kb, Modifier.height(48.dp), gap = 4.dp)
+          KeyRow(bottomRow, kb, Modifier.height(48.dp), gap = 4.dp)
+        }
+        PortraitPage.SYM -> {
+          KeyRow(numRow, kb, Modifier.height(48.dp), gap = 4.dp)
+          KeyRow(symRow, kb, Modifier.height(48.dp), gap = 4.dp)
+          KeyRow(symRow2, kb, Modifier.height(48.dp), gap = 4.dp)
+          KeyRow(bottomRow, kb, Modifier.height(48.dp), gap = 4.dp)
+        }
+        PortraitPage.FN -> {
+          KeyRow(fnRow1, kb, Modifier.height(38.dp), gap = 4.dp)
+          KeyRow(fnRow2, kb, Modifier.height(38.dp), gap = 4.dp)
+          KeyRow(sysRow, kb, Modifier.height(38.dp), gap = 4.dp)
+          KeyRow(mediaRow, kb, Modifier.height(38.dp), gap = 4.dp)
+          KeyRow(navRow, kb, Modifier.height(38.dp), gap = 4.dp)
+        }
+      }
     }
   }
 }
 
+@Composable
+private fun PagePill(label: String, active: Boolean, modifier: Modifier, onClick: () -> Unit) {
+  val bg = if (active) Jn.Red else Jn.Card
+  val fg = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+  Box(
+    modifier
+      .clip(RoundedCornerShape(8.dp))
+      .background(bg)
+      .clickable(onClick = onClick),
+    contentAlignment = Alignment.Center,
+  ) {
+    Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1)
+  }
+}
+
+@Composable
+private fun CloseButton(modifier: Modifier, onClick: () -> Unit) {
+  Box(
+    modifier
+      .clip(RoundedCornerShape(8.dp))
+      .background(Jn.Card)
+      .clickable(onClick = onClick),
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(
+      Icons.Filled.Close,
+      contentDescription = "Close keyboard",
+      tint = Jn.Muted,
+      modifier = Modifier.size(16.dp),
+    )
+  }
+}
+
 /**
- * The whole PC keyboard in landscape for the screen view: function keys, numbers, QWERTY with
- * its symbols, modifiers and arrows in six rows, laid out like a laptop. Same keys as
- * [KeyboardScreen]: hold to repeat, long-press Ctrl / Alt / Shift / Win to lock them.
+ * The whole PC keyboard in landscape for [KeyboardScreen] and the screen view overlay:
+ * function keys, numbers, QWERTY with its symbols, modifiers and arrows in six rows, laid out
+ * like a laptop. Hold to repeat, long-press Ctrl / Alt / Shift / Win to lock them.
  */
 @Composable
-internal fun ScreenKeyboard(modifier: Modifier = Modifier) {
+internal fun ScreenKeyboard(
+  modifier: Modifier = Modifier,
+  onExit: (() -> Unit)? = null,
+  onPhoneKeys: (() -> Unit)? = null,
+) {
   val conn = app.conn
   val kb = remember { KeyboardModel(conn) }
   val state by conn.state.collectAsState()
@@ -377,7 +498,41 @@ internal fun ScreenKeyboard(modifier: Modifier = Modifier) {
   }
   CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Column(modifier.background(Jn.Black).padding(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-      rows.forEachIndexed { i, r -> KeyRow(r, kb, Modifier.weight(if (i == 0) 0.8f else 1f), gap = 3.dp) }
+      rows.forEachIndexed { i, r ->
+        if (i == 0 && (onExit != null || onPhoneKeys != null)) {
+          Row(
+            Modifier.weight(0.8f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+          ) {
+            r.forEach { k ->
+              Box(Modifier.weight(k.w).fillMaxHeight()) { KeyCap(k, kb, Modifier.fillMaxSize()) }
+            }
+            if (onPhoneKeys != null) {
+              Box(
+                Modifier
+                  .weight(1.0f)
+                  .fillMaxHeight()
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(Jn.Card)
+                  .clickable(onClick = onPhoneKeys),
+                contentAlignment = Alignment.Center,
+              ) {
+                Icon(
+                  Icons.Filled.TextFields,
+                  contentDescription = "Switch to phone keyboard",
+                  tint = Jn.Muted,
+                  modifier = Modifier.size(16.dp),
+                )
+              }
+            }
+            if (onExit != null) {
+              CloseButton(Modifier.weight(1.0f).fillMaxHeight(), onClick = onExit)
+            }
+          }
+        } else {
+          KeyRow(r, kb, Modifier.weight(if (i == 0) 0.8f else 1f), gap = 3.dp)
+        }
+      }
     }
   }
 }

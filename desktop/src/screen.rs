@@ -67,6 +67,7 @@ const MSG_CONFIG: u8 = 1;
 const MSG_FRAME: u8 = 2;
 const MSG_CURSOR: u8 = 3;
 const MSG_ALIVE: u8 = 4;
+const MSG_LOCKED: u8 = 5;
 
 /// Picture size for a height, in the screen's shape. Never larger than the screen.
 fn fit(src_w: u32, src_h: u32, height: u32) -> (u32, u32) {
@@ -115,6 +116,8 @@ struct SlotState {
     recycle: Option<Vec<u8>>,
     cursor: (u16, u16),
     cursor_dirty: bool,
+    locked: bool,
+    src_size: (u32, u32),
     done: bool,
 }
 
@@ -127,6 +130,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
     let want_key = Arc::new(AtomicBool::new(true));
     let closed = Arc::new(AtomicBool::new(false));
+    let initial_locked = crate::lockclient::locked();
     let shared = Arc::new(SharedSlot {
         state: Mutex::new(SlotState {
             pace: Pace::new(acks, half, s.is_relay(), Instant::now()),
@@ -134,6 +138,8 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
             recycle: None,
             cursor: (u16::MAX, u16::MAX),
             cursor_dirty: false,
+            locked: initial_locked,
+            src_size: (1920, 1080),
             done: false,
         }),
         cv: Condvar::new(),
@@ -165,20 +171,34 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
         });
     }
 
-    let mut cap = Capture::new_waiting(display_idx, Duration::from_secs(2), &closed).map_err(err)?;
+    let initial_cap = if initial_locked {
+        None
+    } else {
+        match Capture::new_waiting(display_idx, Duration::from_secs(2), &closed) {
+            Ok(c) => Some(c),
+            Err(_) if crate::lockclient::locked() => None,
+            Err(e) => return Err(err(e)),
+        }
+    };
     if closed.load(Ordering::Relaxed) {
         return Ok(());
     }
-    // Phone taps, touches and drawings now land on this monitor.
-    let r = (cap.rect.left, cap.rect.top, cap.rect.right, cap.rect.bottom);
-    if let Ok(mut g) = VIEW_RECT.lock() {
-        *g = Some(r);
+    let initial_size = initial_cap.as_ref().map(|c| (c.src_w, c.src_h)).unwrap_or((1920, 1080));
+    if let Some(c) = initial_cap.as_ref() {
+        let r = (c.rect.left, c.rect.top, c.rect.right, c.rect.bottom);
+        if let Ok(mut g) = VIEW_RECT.lock() {
+            *g = Some(r);
+        }
     }
-    let _view = ViewRectGuard(r);
-    let (src_w, src_h) = (cap.src_w, cap.src_h);
+    let _view = ViewRectGuard(initial_cap.as_ref().map(|c| (c.rect.left, c.rect.top, c.rect.right, c.rect.bottom)).unwrap_or((0, 0, 0, 0)));
+    {
+        let mut st = shared.state.lock().unwrap();
+        st.src_size = initial_size;
+        st.locked = initial_cap.is_none();
+    }
     // What the capture thread should deliver: size and frame rate, changed as the link changes.
     let first = shared.state.lock().unwrap().pace.level();
-    let want = Arc::new(Mutex::new((fit(src_w, src_h, first.height), first.fps.min(fps))));
+    let want = Arc::new(Mutex::new((fit(initial_size.0, initial_size.1, first.height), first.fps.min(fps))));
 
     // Decouple DXGI capture + BGRA->NV12 from MFT encoding + network send via a 1-slot
     // latest-frame-wins channel so encoder/network backpressure never stalls capture or cursor.
@@ -186,6 +206,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
     let cap_shared = shared.clone();
     let cap_want = want.clone();
     let cap_handle = std::thread::spawn(move || -> std::io::Result<()> {
+        let mut cap = initial_cap;
         let mut next_deadline = Instant::now();
         let mut px: Vec<u8> = Vec::new();
         let mut last_cursor = (u16::MAX, u16::MAX);
@@ -194,6 +215,36 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
             loop {
                 if cap_closed.load(Ordering::Relaxed) {
                     return Ok(());
+                }
+                if crate::lockclient::locked() {
+                    if cap.take().is_some() {
+                        let mut st = cap_shared.state.lock().unwrap();
+                        st.locked = true;
+                        cap_shared.cv.notify_one();
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+                if cap.is_none() {
+                    match Capture::new_waiting(display_idx, Duration::from_secs(2), &cap_closed) {
+                        Ok(c) => {
+                            let r = (c.rect.left, c.rect.top, c.rect.right, c.rect.bottom);
+                            if let Ok(mut g) = VIEW_RECT.lock() {
+                                *g = Some(r);
+                            }
+                            let mut st = cap_shared.state.lock().unwrap();
+                            st.src_size = (c.src_w, c.src_h);
+                            st.locked = false;
+                            cap_shared.cv.notify_one();
+                            last_size = (0, 0);
+                            cap = Some(c);
+                        }
+                        Err(_) if crate::lockclient::locked() => {
+                            std::thread::sleep(Duration::from_millis(250));
+                            continue;
+                        }
+                        Err(e) => return Err(err(e)),
+                    }
                 }
                 let now = Instant::now();
                 if let Some(rest) = next_deadline.checked_duration_since(now) {
@@ -211,8 +262,19 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                     return Ok(());
                 }
                 // A new size needs a picture even when the desktop is still.
-                let got = cap.next(size, &mut px, if size == last_size { 100 } else { 0 }, size != last_size).map_err(err)?;
-                let cursor = cap.cursor();
+                let got = match cap.as_mut().unwrap().next(size, &mut px, if size == last_size { 100 } else { 0 }, size != last_size) {
+                    Ok(g) => g,
+                    Err(_) if crate::lockclient::locked() => {
+                        cap = None;
+                        let mut st = cap_shared.state.lock().unwrap();
+                        st.locked = true;
+                        cap_shared.cv.notify_one();
+                        std::thread::sleep(Duration::from_millis(250));
+                        continue;
+                    }
+                    Err(e) => return Err(err(e)),
+                };
+                let cursor = cap.as_ref().unwrap().cursor();
                 if got {
                     last_size = size;
                     let mut st = cap_shared.state.lock().unwrap();
@@ -242,6 +304,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
     let mut enc: Option<Encoder> = None;
     let mut last: Option<Picture> = None;
     let mut last_sent_cursor = (u16::MAX, u16::MAX);
+    let mut last_locked = false;
     let mut last_msg = Instant::now();
     // Seconds between pictures really sent, smoothed: the encoder shares its bitrate out over the
     // frame rate it was promised, so fewer pictures may each be bigger.
@@ -249,7 +312,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
     let mut last_picture = Instant::now();
     let send_res: std::io::Result<()> = (|| {
         loop {
-            let (new_frame, key_pending, cursor, cursor_dirty, level, rate) = {
+            let (new_frame, key_pending, cursor, cursor_dirty, locked, level, rate) = {
                 let mut st = shared.state.lock().unwrap();
                 loop {
                     if closed.load(Ordering::Relaxed) {
@@ -264,9 +327,9 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                     let room = st.pace.may_send(now);
                     if st.pace.tick(video && !room, now) {
                         let l = st.pace.level();
-                        *want.lock().unwrap() = (fit(src_w, src_h, l.height), l.fps.min(fps));
+                        *want.lock().unwrap() = (fit(st.src_size.0, st.src_size.1, l.height), l.fps.min(fps));
                     }
-                    if (video && room) || st.cursor_dirty {
+                    if (video && room) || st.cursor_dirty || st.locked != last_locked {
                         break;
                     }
                     if st.done && st.frame.is_none() {
@@ -281,10 +344,15 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                 let room = st.pace.may_send(Instant::now());
                 let f = if room { st.frame.take() } else { None };
                 let key = room && last.is_some() && want_key.load(Ordering::Relaxed);
-                let out = (f, key, st.cursor, st.cursor_dirty, st.pace.level(), st.pace.rate());
+                let out = (f, key, st.cursor, st.cursor_dirty, st.locked, st.pace.level(), st.pace.rate());
                 st.cursor_dirty = false;
                 out
             };
+            if locked != last_locked {
+                send_msg(s, MSG_LOCKED, &[&[locked as u8]])?;
+                last_locked = locked;
+                last_msg = Instant::now();
+            }
             let fresh = new_frame.is_some();
             if let Some(f) = new_frame {
                 if let Some(old) = last.replace(f) {

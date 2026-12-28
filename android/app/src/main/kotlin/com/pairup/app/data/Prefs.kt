@@ -63,13 +63,15 @@ class Prefs(context: Context) {
 
   private fun readPcList(): List<SavedPc> {
     val raw = sp.getString("pcList", null)
+    var migrated = false
     val list = raw?.let { s ->
       runCatching {
         val arr = org.json.JSONArray(s)
         (0 until arr.length()).mapNotNull { i ->
           val o = arr.optJSONObject(i) ?: return@mapNotNull null
-          val key = o.optString("key").takeIf { it.isNotEmpty() }
-            ?.let { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) } ?: return@mapNotNull null
+          val keyRaw = o.optString("key").takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+          val (key, wasLegacy) = UnlockStore.decryptDeviceKey(keyRaw) ?: return@mapNotNull null
+          if (wasLegacy) migrated = true
           val token = o.optLong("token")
           o.optString("mac").takeIf { it.isNotEmpty() }?.let { pcMacs[token] = it }
           SavedPc(o.optString("host"), o.optString("name"), token, key, o.optString("relayId"), o.optString("relayUrl"))
@@ -78,7 +80,21 @@ class Prefs(context: Context) {
     }.orEmpty()
     // First start with the list: it holds the one PC paired before.
     val cur = _pc.value
-    return if (cur != null && list.none { it.token == cur.token }) list + cur else list
+    val out = if (cur != null && list.none { it.token == cur.token }) list + cur else list
+    if (migrated && out.isNotEmpty()) {
+      // Scrub legacy plaintext Base64 keys immediately.
+      val arr = org.json.JSONArray()
+      out.forEach { p ->
+        arr.put(org.json.JSONObject().apply {
+          put("host", p.host); put("name", p.name); put("token", p.token)
+          put("key", p.key?.let { UnlockStore.encryptDeviceKey(it) ?: android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) } ?: "")
+          put("relayId", p.relayId); put("relayUrl", p.relayUrl)
+          put("mac", pcMacs[p.token] ?: "")
+        })
+      }
+      sp.edit().putString("pcList", arr.toString()).apply()
+    }
+    return out
   }
 
   private fun writePcList(list: List<SavedPc>) {
@@ -87,7 +103,7 @@ class Prefs(context: Context) {
     list.forEach { p ->
       arr.put(org.json.JSONObject().apply {
         put("host", p.host); put("name", p.name); put("token", p.token)
-        put("key", p.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) } ?: "")
+        put("key", p.key?.let { UnlockStore.encryptDeviceKey(it) ?: android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) } ?: "")
         put("relayId", p.relayId); put("relayUrl", p.relayUrl)
         put("mac", pcMacs[p.token] ?: "")
       })
@@ -109,6 +125,7 @@ class Prefs(context: Context) {
    */
   fun forgetPc(token: Long): SavedPc? {
     pcMacs.remove(token)
+    UnlockStore.clearSecret(sp, token)
     val wasCurrent = _pc.value?.token == token
     writePcList(_pcs.value.filterNot { it.token == token })
     if (!wasCurrent) return _pc.value
@@ -152,8 +169,13 @@ class Prefs(context: Context) {
 
   private fun readPc(): SavedPc? {
     val host = sp.getString("pcHost", null) ?: return null
-    // Pairings from before encryption have no key: treat as unpaired so the app asks to pair again.
-    val key = sp.getString("pcKey", null)?.let { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) } ?: return null
+    val keyRaw = sp.getString("pcKey", null) ?: return null
+    val (key, wasLegacy) = UnlockStore.decryptDeviceKey(keyRaw) ?: return null
+    if (wasLegacy) {
+      UnlockStore.encryptDeviceKey(key)?.let { enc ->
+        sp.edit().putString("pcKey", enc).apply()
+      }
+    }
     return SavedPc(
       host,
       sp.getString("pcName", host) ?: host,
@@ -179,6 +201,7 @@ class Prefs(context: Context) {
       pc
     }
     _pc.value = merged
+    _unlockSecretSet.value = UnlockStore.hasSecret(sp, merged?.token ?: 0L)
     // v1.4.26: keep the saved list in step. A re-pairing of the same PC (same name, new token)
     // replaces its entry instead of adding a second one.
     if (merged != null) {
@@ -192,7 +215,7 @@ class Prefs(context: Context) {
     sp.edit().apply {
       if (merged == null) remove("pcHost").remove("pcName").remove("pcToken").remove("pcKey").remove("pcRelayId").remove("pcRelayUrl")
       else putString("pcHost", merged.host).putString("pcName", merged.name).putLong("pcToken", merged.token)
-        .putString("pcKey", merged.key?.let { android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) })
+        .putString("pcKey", merged.key?.let { UnlockStore.encryptDeviceKey(it) ?: android.util.Base64.encodeToString(it, android.util.Base64.NO_WRAP) })
         .putString("pcRelayId", merged.relayId)
         .putString("pcRelayUrl", merged.relayUrl)
     }.apply()
@@ -228,6 +251,28 @@ class Prefs(context: Context) {
   /** "Lock the app": fingerprint or screen lock on cold start and after 30 s in the background. */
   val appLock: StateFlow<Boolean> = _appLock.asStateFlow()
   fun setAppLock(on: Boolean) { _appLock.value = on; sp.edit().putBoolean("appLock", on).apply() }
+
+  private val _unlockSecretSet = MutableStateFlow(UnlockStore.hasSecret(sp, _pc.value?.token ?: 0L))
+  val unlockSecretSet: StateFlow<Boolean> = _unlockSecretSet.asStateFlow()
+
+  fun refreshUnlockSecret() {
+    _unlockSecretSet.value = UnlockStore.hasSecret(sp, _pc.value?.token ?: 0L)
+  }
+
+  fun saveUnlockSecret(secret: String): Boolean {
+    val tok = _pc.value?.token ?: return false
+    val ok = UnlockStore.saveSecret(sp, tok, secret)
+    _unlockSecretSet.value = UnlockStore.hasSecret(sp, tok)
+    return ok
+  }
+
+  fun loadUnlockSecret(): ByteArray? = _pc.value?.token?.let { UnlockStore.loadSecret(sp, it) }
+
+  fun clearUnlockSecret() {
+    val tok = _pc.value?.token ?: return
+    UnlockStore.clearSecret(sp, tok)
+    _unlockSecretSet.value = false
+  }
 
   // v1.4.1 boost: real software gain in percent (100 = off .. 400), replaces 1.4.0's
   // "speakerBoostDb" (LoudnessEnhancer). First read migrates that old setting: 6 dB -> 200 %, 12 dB -> 400 %.
@@ -359,7 +404,7 @@ class Prefs(context: Context) {
   }
 
   companion object {
-    val MAIN_TABS_DEFAULT = listOf("touchpad", "keyboard", "screen", "files")
+    val MAIN_TABS_DEFAULT = listOf("touchpad", "screen", "files", "chat")
 
     /** With More there are six. */
     const val MAX_TABS = 5
@@ -369,7 +414,6 @@ class Prefs(context: Context) {
 
     val MORE_ITEMS_DEFAULT = listOf(
       "touchpad",
-      "keyboard",
       "screen",
       "files",
       "screenshot",
@@ -392,7 +436,6 @@ class Prefs(context: Context) {
 
     val MORE_ITEM_LABELS = mapOf(
       "touchpad" to "Touchpad",
-      "keyboard" to "Keyboard",
       "screen" to "Display",
       "files" to "PC files",
       "screenshot" to "Take screenshot",
@@ -425,7 +468,7 @@ class Prefs(context: Context) {
     val POWER_ITEMS_DEFAULT = listOf("lock", "screen_off", "sleep", "sign_out", "restart", "shutdown")
 
     val POWER_ITEM_LABELS = mapOf(
-      "lock" to "Lock",
+      "lock" to "Lock / Unlock",
       "screen_off" to "Screen off",
       "sleep" to "Sleep",
       "sign_out" to "Sign out",

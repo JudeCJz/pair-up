@@ -67,6 +67,11 @@ object Proto {
   /** v1.4: type the lock-screen PIN/password (payload UTF-8); PC answers UNLOCK_REPLY status u8. */
   const val UNLOCK = 0x41
   const val UNLOCK_REPLY = 0x42
+  const val UNLOCK_TYPED = 0
+  const val UNLOCK_NOT_LOCKED = 1
+  const val UNLOCK_NOT_SET_UP = 2
+  const val UNLOCK_FAILED = 3
+  const val FEAT_LOCKED = 4
 
   const val CAP_GAMEPAD = 1
   const val CAP_POWER = 2
@@ -272,6 +277,9 @@ class Connection(private val context: Context) {
    */
   val caps: StateFlow<Int> = _caps.asStateFlow()
 
+  private val _pcLocked = MutableStateFlow(false)
+  val pcLocked: StateFlow<Boolean> = _pcLocked.asStateFlow()
+
   private val _player = MutableStateFlow(0)
   /** This phone's controller number (1-4), 0 = none, 5 = all 4 controller slots are in use. */
   val player: StateFlow<Int> = _player.asStateFlow()
@@ -281,6 +289,9 @@ class Connection(private val context: Context) {
 
   private val _stats = MutableStateFlow<PcStats?>(null)
   val stats: StateFlow<PcStats?> = _stats.asStateFlow()
+
+  private val _unlockReply = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 4)
+  val unlockReply: kotlinx.coroutines.flow.SharedFlow<Int> = _unlockReply
 
   private val io = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pairup-io").apply { isDaemon = true } }
   /** Pointer, clicks and keys only, ahead of drawing: nothing else may hold them up. */
@@ -662,6 +673,7 @@ class Connection(private val context: Context) {
           }
         }
         features = has
+        _pcLocked.value = (has and Proto.FEAT_LOCKED) != 0 || (_caps.value and Proto.CAP_SIGNIN) != 0
         when (from) {
           Route.LAN -> lastLanPong = now
           Route.RELAY -> lastRelayPong = now
@@ -693,6 +705,10 @@ class Connection(private val context: Context) {
         _media.value = MediaInfo(vol, muted, playing, str(), str())
       }
       Proto.STATS_REPLY -> PcStats.parse(p)?.let { _stats.value = it }
+      Proto.UNLOCK_REPLY -> if (p.isNotEmpty()) {
+        pending.remove(s)
+        _unlockReply.tryEmit(p[0].toInt() and 0xFF)
+      }
     }
   }
 
@@ -835,6 +851,14 @@ class Connection(private val context: Context) {
   fun gamepadOff() = sendReliable(Proto.GAMEPAD_OFF, persistent = true)
 
   fun system(action: Int) = sendReliable(Proto.SYSTEM, 1) { put(action.toByte()) }
+
+  fun unlock(secret: ByteArray) {
+    val copy = secret.copyOf()
+    sendReliable(Proto.UNLOCK, copy.size) {
+      put(copy)
+      copy.fill(0)
+    }
+  }
 
   /** Pointer to a point of the streamed screen, both axes 0..65535. */
   fun moveTo(x: Int, y: Int) {

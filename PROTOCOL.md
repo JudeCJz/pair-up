@@ -267,3 +267,37 @@ Host header must be `127.0.0.1:<port>` or `localhost:<port>`, and page requests 
 `PairUp.exe --mcp` is a stdio bridge to the same endpoint. What AI tools may do is the tray setting "AI chat access"
 (`ai=` in config.txt: 0 off, 1 read, 2 read and send). Tools: `chat_status`, `chat_read`, `chat_wait`,
 `chat_get_attachment`, `chat_send_text`, `chat_send_file`, `chat_send_speech`, `chat_delete`. See the `pairup-chat` skill.
+
+
+---
+
+# Pair Up wire protocol v3 (app + receiver 2.0.0, QUIC over `quinn` / `pairup-core`)
+
+Protocol v3 upgrades transport, cryptography, and real-time media while preserving feature parity with v2.
+
+## Transport & Crypto
+
+- **Single QUIC connection** (`quinn`, ALPN `pairup-v3`, RFC 9221 Unreliable Datagrams enabled, BBR congestion control) running over `MultiPathSocket`, which transparently races LAN/USB UDP, STUN direct hole-punching, and the Cloudflare WSS relay (2-byte slot multiplexing using synthetic ULA `fd00:5052::<slot>`).
+- **QUIC Connection Migration**: seamlessly migrates across Wi-Fi, 5G/relay, and USB tethering without dropping streams or input.
+- **TLS 1.3 Mutual Raw Public Keys (Ed25519)**: replaces static ECDH-derived AES-256-GCM + random nonces with per-session Perfect Forward Secrecy (TLS 1.3 ECDHE) and counter-based nonces. Initial pairing uses PIN/QR trust establishment with a **5-attempt / 60 s lockout** (`PairingGate`).
+
+## Secret Storage & Windows Privilege Boundary
+
+- **Desktop**: Paired device keys in `%APPDATA%\PairUp\config.txt` and the local bearer token in `%APPDATA%\PairUp\api.txt` are encrypted via **Windows DPAPI** (`CryptProtectData` with `CRYPTPROTECT_UI_FORBIDDEN`; pre-sign-in public/session keys use `CRYPTPROTECT_LOCAL_MACHINE`).
+- **Android**: Paired device keys (`Prefs.kt`) and Windows unlock secrets (`UnlockStore.kt`) are encrypted with **Android Keystore** AES-256-GCM.
+- **Zero-Network `SYSTEM` Broker**: `PairUp.exe` runs unprivileged as a standard user. `PairUpUnlock` (`LocalSystem`) opens zero network sockets and accepts only fixed-size (`164`-byte) `PipeRequest` structs (`PIPE_MAGIC = 0x50554C4B`) over `\\.\pipe\PairUpLockScreen` (ACL: `SYSTEM` + interactive console user). `--signin-receiver` runs with a restricted low-privilege token and forwards validated input/unlock intents over the pipe.
+
+## Datagram vs. Stream Mapping
+
+### QUIC Unreliable Datagrams
+- `0x01` `DG_PING` / `0x02` `DG_PONG`
+- `0x16` `DG_INPUT` / `0x17` `DG_INPUT_ACK` (shared `pairup_core::ordered` cumulative + numbered discrete events)
+- `0x30` `DG_GAMEPAD`, `0x31` `DG_GAMEPAD_OFF`, `0x32` `DG_RUMBLE`
+- `0x0A` `DG_AUDIO_SPEAKER` (Opus 20 ms stereo, 64–96 kbps, FEC + PLC)
+- `0x0B` `DG_AUDIO_MIC` (Opus 20 ms mono, 24–32 kbps, FEC + PLC)
+- `0x0C` `DG_VIDEO_FRAG` (`[frame_id(4B LE) | frag_idx(1B) | frag_count(1B) | flags(1B: bit0=keyframe) | H.264 Annex-B slice...]`)
+- `0x0D` `DG_VIDEO_PLI` (`[lost_frame_id(4B LE)]`, triggers immediate IDR keyframe)
+- `0x40` `DG_SYSTEM`, `0x41` `DG_UNLOCK`, `0x42` `DG_UNLOCK_REPLY`
+
+### QUIC Bidirectional / Unidirectional Streams
+- File transfers (`32` / `33` / `34`), file browser & HTTP Range reads (`7` / `8` / `14` / `15`), ConPTY terminal (`29`), chat (`38` / `39`), and PC management commands use QUIC native flow control and stream priorities (replacing custom `SendWindow` / `Flow` BDP windowing).

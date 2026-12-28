@@ -615,6 +615,10 @@ pub fn asked() {
     ASKED.store(true, Ordering::Relaxed);
 }
 
+pub fn is_reachable() -> bool {
+    REACHABLE.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

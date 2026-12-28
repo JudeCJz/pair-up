@@ -70,12 +70,13 @@ pub const ARG_FROM_SERVICE: &str = "--from-service";
 pub const ARG_INSTALL: &str = "--lockscreen-install";
 pub const ARG_REMOVE: &str = "--lockscreen-remove";
 
-/// Pipe message kinds (first byte), tray -> service.
+/// Pipe request kinds (strictly typed fixed-size binary struct, 164 bytes).
+pub const PIPE_MAGIC: u32 = 0x5055_4C4B; // "PULK"
+pub const PIPE_KIND_INPUT: u8 = 1;
+pub const PIPE_KIND_UNLOCK: u8 = 2;
+
 pub const MSG_INPUT: u8 = b'I';
 pub const MSG_UNLOCK: u8 = b'U';
-/// v1.4.1: start the tray app elevated in the console session (answered with one status byte:
-/// 0 started, 1 this user can't be elevated, 3 failed).
-pub const MSG_LAUNCH: u8 = b'L';
 
 /// UNLOCK_REPLY status codes (see PROTOCOL.md).
 pub const ST_TYPED: u8 = 0;
@@ -84,8 +85,114 @@ pub const ST_NOT_SET_UP: u8 = 2;
 pub const ST_FAILED: u8 = 3;
 
 pub const MAX_SECRET: usize = 128;
-/// Largest pipe message (an input batch with a long text).
+pub const PIPE_REQ_SIZE: usize = std::mem::size_of::<PipeRequest>();
+/// Largest internal helper frame (one encoded Ev).
 pub const MAX_MSG: usize = 8192;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PipeRequest {
+    pub magic: u32,
+    pub kind: u8,
+    pub ev_tag: u8,
+    pub b0: u8,
+    pub b1: u8,
+    pub v1: i32,
+    pub v2: i32,
+    pub secret_len: u16,
+    pub combo_vks: [u16; 8],
+    pub secret: [u8; MAX_SECRET],
+}
+
+impl PipeRequest {
+    pub fn zeroed() -> Self {
+        Self {
+            magic: PIPE_MAGIC,
+            kind: 0,
+            ev_tag: 0,
+            b0: 0,
+            b1: 0,
+            v1: 0,
+            v2: 0,
+            secret_len: 0,
+            combo_vks: [0; 8],
+            secret: [0; MAX_SECRET],
+        }
+    }
+
+    pub fn unlock(secret: &[u8]) -> Option<Self> {
+        if secret.is_empty() || secret.len() > MAX_SECRET || std::str::from_utf8(secret).is_err() {
+            return None;
+        }
+        let mut r = Self::zeroed();
+        r.kind = PIPE_KIND_UNLOCK;
+        r.secret_len = secret.len() as u16;
+        r.secret[..secret.len()].copy_from_slice(secret);
+        Some(r)
+    }
+
+    pub fn to_bytes(&self) -> [u8; PIPE_REQ_SIZE] {
+        let mut out = [0u8; PIPE_REQ_SIZE];
+        unsafe {
+            std::ptr::copy_nonoverlapping(self as *const Self as *const u8, out.as_mut_ptr(), PIPE_REQ_SIZE);
+        }
+        out
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Option<Self> {
+        if b.len() != PIPE_REQ_SIZE {
+            return None;
+        }
+        let mut r = Self::zeroed();
+        unsafe {
+            std::ptr::copy_nonoverlapping(b.as_ptr(), &mut r as *mut Self as *mut u8, PIPE_REQ_SIZE);
+        }
+        if r.magic != PIPE_MAGIC {
+            return None;
+        }
+        match r.kind {
+            PIPE_KIND_INPUT => {
+                if !(1..=8).contains(&r.ev_tag) {
+                    return None;
+                }
+                if r.ev_tag == 7 && (r.b0 as usize == 0 || r.b0 as usize > 8) {
+                    return None;
+                }
+                Some(r)
+            }
+            PIPE_KIND_UNLOCK => {
+                let len = r.secret_len as usize;
+                if len == 0 || len > MAX_SECRET || std::str::from_utf8(&r.secret[..len]).is_err() {
+                    return None;
+                }
+                Some(r)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn into_ev(&self) -> Option<crate::lockinput::Ev> {
+        use crate::lockinput::Ev;
+        match self.ev_tag {
+            1 => Some(Ev::Move(self.v1.clamp(i16::MIN as i32, i16::MAX as i32) as i16, self.v2.clamp(i16::MIN as i32, i16::MAX as i32) as i16)),
+            2 => Some(Ev::Abs(self.v1.clamp(0, u16::MAX as i32) as u16, self.v2.clamp(0, u16::MAX as i32) as u16)),
+            3 => Some(Ev::Button(self.b0, self.b1 != 0)),
+            4 => Some(Ev::Scroll(self.v1.clamp(i16::MIN as i32, i16::MAX as i32) as i16, self.v2.clamp(i16::MIN as i32, i16::MAX as i32) as i16)),
+            5 => Some(Ev::Key(self.v1.clamp(0, u16::MAX as i32) as u16, self.b0 != 0)),
+            6 => Some(Ev::Tap(self.v1.clamp(0, u16::MAX as i32) as u16)),
+            7 => {
+                let n = (self.b0 as usize).min(8);
+                Some(Ev::Combo(self.combo_vks[..n].to_vec()))
+            }
+            8 => {
+                let unit = [self.v1.clamp(0, u16::MAX as i32) as u16];
+                let s = String::from_utf16(&unit).ok()?;
+                Some(Ev::Text(s))
+            }
+            _ => None,
+        }
+    }
+}
 
 pub fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -638,7 +745,7 @@ fn stop_helper(h: Option<Helper>) {
 
 fn console_locked() -> Option<u32> {
     let s = unsafe { WTSGetActiveConsoleSessionId() };
-    (s != u32::MAX && session_locked(s)).then_some(s)
+    (s != u32::MAX && (session_locked(s) || signin_state(s))).then_some(s)
 }
 
 /// Keeps exactly one helper alive while the console session is locked, and the sign-in
@@ -925,6 +1032,15 @@ fn spawn_child(session: u32, arg: &str) -> Option<Helper> {
             CloseHandle(tok);
             return None;
         }
+        // Phase 1.2: --signin-receiver runs with a low-privilege restricted token (all privileges
+        // stripped) and forwards input/unlock requests to the SYSTEM broker over the pipe.
+        if arg == ARG_SIGNIN {
+            let mut restricted: HANDLE = std::ptr::null_mut();
+            if CreateRestrictedToken(tok, DISABLE_MAX_PRIVILEGE, 0, std::ptr::null(), 0, std::ptr::null(), 0, std::ptr::null(), &mut restricted) != 0 {
+                CloseHandle(tok);
+                tok = restricted;
+            }
+        }
         let sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: std::ptr::null_mut(),
@@ -1148,13 +1264,12 @@ fn serve_client(h: HANDLE) {
         let mut sid = u32::MAX;
         let console = WTSGetActiveConsoleSessionId();
         if GetNamedPipeClientSessionId(h, &mut sid) != 0 && sid == console {
-            let mut buf = vec![0u8; MAX_MSG];
+            let mut buf = [0u8; PIPE_REQ_SIZE];
             loop {
                 let mut n = 0u32;
                 let ok = ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, &mut n, std::ptr::null_mut()) != 0;
                 if !ok {
                     if GetLastError() == ERROR_MORE_DATA {
-                        // Oversized message: drain and ignore it.
                         let mut junk = [0u8; 1024];
                         while ReadFile(h, junk.as_mut_ptr(), junk.len() as u32, &mut n, std::ptr::null_mut()) == 0
                             && GetLastError() == ERROR_MORE_DATA
@@ -1163,39 +1278,31 @@ fn serve_client(h: HANDLE) {
                     }
                     break;
                 }
-                let msg = &mut buf[..n as usize];
-                match msg.first() {
-                    Some(&MSG_INPUT) => {
-                        // Locked or not is re-checked by the helper; no helper = not locked.
-                        let tx = HELPER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|h| h.tx.clone());
-                        if let Some(tx) = tx {
-                            let _ = tx.try_send(msg.to_vec());
+                let Some(mut req) = PipeRequest::from_bytes(&buf[..n as usize]) else {
+                    wipe(&mut buf);
+                    let mut w = 0u32;
+                    WriteFile(h, &ST_FAILED, 1, &mut w, std::ptr::null_mut());
+                    FlushFileBuffers(h);
+                    continue;
+                };
+                wipe(&mut buf);
+                match req.kind {
+                    PIPE_KIND_INPUT => {
+                        if let Some(ev) = req.into_ev() {
+                            let tx = HELPER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|h| h.tx.clone());
+                            if let Some(tx) = tx {
+                                let encoded = lockinput::encode(&[ev]);
+                                let mut frame = Vec::with_capacity(1 + encoded.len());
+                                frame.push(MSG_INPUT);
+                                frame.extend_from_slice(&encoded);
+                                let _ = tx.try_send(frame);
+                            }
                         }
                     }
-                    Some(&MSG_UNLOCK) if msg.len() > 1 && msg.len() <= 1 + MAX_SECRET => {
-                        let status = service_unlock(&msg[1..]);
-                        wipe(msg);
-                        let mut w = 0u32;
-                        WriteFile(h, &status, 1, &mut w, std::ptr::null_mut());
-                        FlushFileBuffers(h);
-                    }
-                    Some(&MSG_UNLOCK) => {
-                        wipe(msg);
-                        let mut w = 0u32;
-                        WriteFile(h, &ST_FAILED, 1, &mut w, std::ptr::null_mut());
-                    }
-                    Some(&MSG_LAUNCH) => {
-                        // At most one start every 3 s, whoever asks.
-                        static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
-                        let status = {
-                            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-                            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
-                                ST_FAILED
-                            } else {
-                                *last = Some(std::time::Instant::now());
-                                launch_elevated(console)
-                            }
-                        };
+                    PIPE_KIND_UNLOCK => {
+                        let len = req.secret_len as usize;
+                        let status = service_unlock(&req.secret[..len]);
+                        wipe(&mut req.secret);
                         let mut w = 0u32;
                         WriteFile(h, &status, 1, &mut w, std::ptr::null_mut());
                         FlushFileBuffers(h);
@@ -1203,7 +1310,6 @@ fn serve_client(h: HANDLE) {
                     _ => {}
                 }
             }
-            wipe(&mut buf);
         }
         DisconnectNamedPipe(h);
         CloseHandle(h);
@@ -1226,11 +1332,7 @@ struct Gate {
 impl Gate {
     /// The session is in the state where input may go to Winlogon.
     fn locked(&self) -> bool {
-        if self.signin {
-            signin_state(self.session)
-        } else {
-            session_locked(self.session)
-        }
+        session_locked(self.session) || signin_state(self.session)
     }
 
     fn check(&mut self) -> bool {
@@ -1255,22 +1357,51 @@ impl Gate {
     }
 }
 
-/// Enter (lift the lock curtain), wait, the secret, Enter.
+/// Wake display, lift the lock curtain (VK_UP avoids submitting an already-open empty PIN box
+/// with Enter), wait, type the secret as real VK keystrokes for LogonUI, then Enter.
 fn type_secret(gate: &mut Gate, secret: &str) -> u8 {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
     if !gate.check() {
         return if gate.locked() { ST_FAILED } else { ST_NOT_LOCKED };
     }
-    lockinput::apply(&Ev::Tap(0x0D));
-    // v1.4.2: 0.7 s was too short: the lock curtain was still sliding away and the first
-    // characters were lost. Wait like a hand-made macro does, then type it all in one go.
+    // Wake the display if it was off, then dismiss the lock curtain with Up arrow.
+    lockinput::apply(&Ev::Move(1, 1));
+    std::thread::sleep(Duration::from_millis(100));
+    lockinput::apply(&Ev::Tap(0x26)); // VK_UP
     std::thread::sleep(Duration::from_millis(1200));
     if !gate.check() {
         return ST_FAILED;
     }
-    let mut ev = Ev::Text(secret.to_string());
-    lockinput::apply(&ev);
-    if let Ev::Text(t) = &mut ev {
-        wipe(unsafe { t.as_bytes_mut() });
+    for ch in secret.chars() {
+        if !gate.check() {
+            return ST_TYPED; // unlocked mid-way (e.g. auto-submitting PIN)
+        }
+        let scan = unsafe { VkKeyScanW(ch as u16) };
+        if scan != -1 {
+            let vk = (scan & 0xFF) as u16;
+            let mods = (scan >> 8) & 0xFF;
+            let mut vks = Vec::with_capacity(4);
+            if mods & 1 != 0 {
+                vks.push(0x10); // VK_SHIFT
+            }
+            if mods & 2 != 0 {
+                vks.push(0x11); // VK_CONTROL
+            }
+            if mods & 4 != 0 {
+                vks.push(0x12); // VK_MENU
+            }
+            if vks.is_empty() {
+                lockinput::apply(&Ev::Tap(vk));
+            } else {
+                vks.push(vk);
+                lockinput::apply(&Ev::Combo(vks));
+            }
+        } else {
+            let mut s = ch.to_string();
+            lockinput::apply(&Ev::Text(s.clone()));
+            wipe(unsafe { s.as_bytes_mut() });
+        }
+        std::thread::sleep(Duration::from_millis(15));
     }
     std::thread::sleep(Duration::from_millis(300));
     // A PIN unlocks by itself after its last digit; then Enter must not reach the desktop.
@@ -1371,6 +1502,23 @@ mod tests {
         let mut b = *b"1234";
         super::wipe(&mut b);
         assert_eq!(b, [0; 4]);
+    }
+
+    #[test]
+    fn pipe_request_rejects_invalid_payloads() {
+        assert!(super::PipeRequest::from_bytes(&[0u8; 10]).is_none());
+        let mut bad_magic = [0u8; super::PIPE_REQ_SIZE];
+        assert!(super::PipeRequest::from_bytes(&bad_magic).is_none());
+        bad_magic[..4].copy_from_slice(&super::PIPE_MAGIC.to_le_bytes());
+        assert!(super::PipeRequest::from_bytes(&bad_magic).is_none());
+
+        let mut req = super::PipeRequest::unlock(b"1234").expect("valid unlock");
+        let bytes = req.to_bytes();
+        let parsed = super::PipeRequest::from_bytes(&bytes).expect("roundtrip unlock");
+        assert_eq!(parsed.kind, super::PIPE_KIND_UNLOCK);
+        assert_eq!(&parsed.secret[..parsed.secret_len as usize], b"1234");
+        req.secret_len = (super::MAX_SECRET + 1) as u16;
+        assert!(super::PipeRequest::from_bytes(&req.to_bytes()).is_none());
     }
 
     #[test]

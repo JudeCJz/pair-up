@@ -56,6 +56,27 @@ pub fn new_link(shared: &std::sync::Arc<std::sync::Mutex<crate::Shared>>) -> Str
     url
 }
 
+/// Renders an SVG QR code for the given URL, styled for the PairUp Hub.
+pub fn svg_for(url: &str) -> Option<String> {
+    let qr = qrcode::QrCode::new(url.as_bytes()).ok()?;
+    let w = qr.width();
+    let colors = qr.to_colors();
+    let mut rects = String::new();
+    for (i, c) in colors.into_iter().enumerate() {
+        if c == qrcode::Color::Dark {
+            let x = (i % w) + 2;
+            let y = (i / w) + 2;
+            rects.push_str(&format!("<rect x=\"{x}\" y=\"{y}\" width=\"1\" height=\"1\"/>"));
+        }
+    }
+    let vb = w + 4;
+    Some(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {vb} {vb}\" shape-rendering=\"crispEdges\">\
+         <rect width=\"{vb}\" height=\"{vb}\" fill=\"#141414\"/>\
+         <g fill=\"#f2f2f2\">{rects}</g></svg>"
+    ))
+}
+
 pub fn show(owner: HWND, shared: std::sync::Arc<std::sync::Mutex<crate::Shared>>) {
     // Already open: just bring it forward.
     let existing = WND.with(|w| *w.borrow());

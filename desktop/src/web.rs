@@ -26,7 +26,7 @@ fn api_file() -> PathBuf {
     std::env::var_os("PAIRUP_API_FILE").map(PathBuf::from).unwrap_or_else(|| crate::config::dir().join("api.txt"))
 }
 
-/// Port and token of the running app, from api.txt.
+/// Port and token of the running app, from api.txt (DPAPI-protected or legacy plaintext).
 pub fn api_info() -> Option<(u16, String)> {
     let t = std::fs::read_to_string(api_file()).ok()?;
     let mut port = None;
@@ -34,7 +34,21 @@ pub fn api_info() -> Option<(u16, String)> {
     for l in t.lines() {
         match l.split_once('=') {
             Some(("port", v)) => port = v.trim().parse().ok(),
-            Some(("token", v)) if v.trim().len() >= 32 => token = Some(v.trim().to_string()),
+            Some(("token", v)) => {
+                let raw = v.trim();
+                if raw.starts_with(crate::dpapi::PREFIX_USER) {
+                    if let Some(mut plain) = crate::dpapi::unprotect_hex(raw) {
+                        if let Ok(s) = std::str::from_utf8(&plain) {
+                            if s.len() >= 32 {
+                                token = Some(s.to_string());
+                            }
+                        }
+                        crate::unlock::wipe(&mut plain);
+                    }
+                } else if raw.len() >= 32 {
+                    token = Some(raw.to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -58,7 +72,8 @@ pub fn start(shared: Arc<Mutex<Shared>>) {
     if let Some(d) = f.parent() {
         let _ = std::fs::create_dir_all(d);
     }
-    let _ = std::fs::write(&f, format!("port={port}\ntoken={token}\n"));
+    let stored_token = crate::dpapi::protect_hex(token.as_bytes(), false).unwrap_or_else(|| token.clone());
+    let _ = std::fs::write(&f, format!("port={port}\ntoken={stored_token}\n"));
     let _ = std::thread::Builder::new().name("web".into()).spawn(move || {
         for c in listener.incoming().flatten() {
             let (sh, tk) = (shared.clone(), token.clone());
@@ -236,6 +251,20 @@ fn serve(mut c: TcpStream, shared: &Arc<Mutex<Shared>>, port: u16, token: &str) 
         }
         ("POST", "/mcp") => fail(&mut c, "401 Unauthorized", "MCP needs the bearer token"),
         ("GET", "/api/state") => json(&mut c, "200 OK", &state(shared)),
+        ("GET", "/api/hub/status") => json(&mut c, "200 OK", &hub_status(shared)),
+        ("GET", "/api/hub/qr") => json(&mut c, "200 OK", &hub_qr(shared)),
+        ("POST", "/api/hub/setting") => {
+            let Some(b) = body(&mut c, &r, 8192) else { return fail(&mut c, "413 Payload Too Large", "too big") };
+            let Some(j) = J::parse(&String::from_utf8_lossy(&b)) else { return fail(&mut c, "400 Bad Request", "bad json") };
+            apply_hub_setting(shared, &j);
+            json(&mut c, "200 OK", &hub_status(shared))
+        }
+        ("POST", "/api/hub/action") => {
+            let Some(b) = body(&mut c, &r, 4096) else { return fail(&mut c, "413 Payload Too Large", "too big") };
+            let Some(j) = J::parse(&String::from_utf8_lossy(&b)) else { return fail(&mut c, "400 Bad Request", "bad json") };
+            let res = run_hub_action(shared, j.s("action").unwrap_or(""));
+            json(&mut c, "200 OK", &res)
+        }
         ("GET", "/api/poll") => {
             let after: u64 = r.q("after").parse().unwrap_or(0);
             let dc: usize = r.q("dc").parse().unwrap_or(0);
@@ -286,6 +315,173 @@ fn state(shared: &Arc<Mutex<Shared>>) -> J {
         .with("ai", ai as u64)
         .with("last", chat::last_id())
         .with("dc", chat::deleted_count())
+}
+
+fn hub_status(shared: &Arc<Mutex<Shared>>) -> J {
+    let autostart = crate::tray::autostart_enabled();
+    let lock_installed = crate::unlock::service_installed();
+    let lock_current = lock_installed && crate::unlock::copy_is_current();
+    let firewall_ok = crate::setup::is_reachable();
+    let ips = crate::tray::local_ips();
+    let s = shared.lock().unwrap();
+    let devices: Vec<J> = s
+        .cfg
+        .devices
+        .iter()
+        .map(|d| J::obj().with("token", d.token.to_string()).with("name", d.name.clone()))
+        .collect();
+    J::obj()
+        .with("pc", chat::pc_name())
+        .with("version", env!("CARGO_PKG_VERSION"))
+        .with("connected", J::Arr(s.connected.iter().map(|n| J::from(n.as_str())).collect()))
+        .with("devices", J::Arr(devices))
+        .with("gamepad_ok", s.gamepad_ok)
+        .with("error", s.error.clone().unwrap_or_default())
+        .with("pin", s.cfg.pin.clone())
+        .with("files_allowed", s.cfg.files_allowed)
+        .with("power_allowed", s.cfg.power_allowed)
+        .with("mic_allowed", s.cfg.mic_allowed)
+        .with("notify_allowed", s.cfg.notify_allowed)
+        .with("auto_update", s.cfg.auto_update)
+        .with("relay_enabled", s.cfg.relay_enabled)
+        .with("relay_id", s.cfg.relay_id.clone())
+        .with("relay_url", s.cfg.relay_url.clone())
+        .with("ai_mode", s.cfg.ai_mode as u64)
+        .with("setup_done", s.cfg.setup == crate::setup::DONE)
+        .with("autostart", autostart)
+        .with("lockscreen_installed", lock_installed)
+        .with("lockscreen_current", lock_current)
+        .with("firewall_ok", firewall_ok)
+        .with("ips", J::Arr(ips.iter().map(|ip| J::from(ip.as_str())).collect()))
+}
+
+fn hub_qr(shared: &Arc<Mutex<Shared>>) -> J {
+    let url = crate::qr::new_link(shared);
+    let svg = crate::qr::svg_for(&url).unwrap_or_default();
+    let (pin, paired) = {
+        let s = shared.lock().unwrap();
+        (s.cfg.pin.clone(), s.qr_paired)
+    };
+    J::obj()
+        .with("url", url)
+        .with("svg", svg)
+        .with("pin", pin)
+        .with("paired", paired)
+}
+
+fn apply_hub_setting(shared: &Arc<Mutex<Shared>>, j: &J) {
+    let bool_val = || match j.get("value") {
+        Some(J::Bool(b)) => Some(*b),
+        _ => None,
+    };
+    let key = j.s("key").unwrap_or("");
+    if key == "autostart" {
+        if let Some(v) = bool_val() {
+            crate::tray::set_autostart(v);
+        }
+        crate::notify_ui(crate::NOTIFY_REFRESH);
+        return;
+    }
+    {
+        let mut s = shared.lock().unwrap();
+        match key {
+            "files_allowed" => if let Some(v) = bool_val() { s.cfg.files_allowed = v; },
+            "power_allowed" => if let Some(v) = bool_val() { s.cfg.power_allowed = v; },
+            "mic_allowed" => if let Some(v) = bool_val() { s.cfg.mic_allowed = v; },
+            "notify_allowed" => if let Some(v) = bool_val() { s.cfg.notify_allowed = v; },
+            "auto_update" => if let Some(v) = bool_val() { s.cfg.auto_update = v; },
+            "relay_enabled" => if let Some(v) = bool_val() {
+                if v && s.cfg.relay_url.is_empty() {
+                    s.cfg.relay_enabled = false;
+                } else {
+                    s.cfg.relay_enabled = v;
+                }
+            },
+            "relay_url" => if let Some(u) = j.s("value") {
+                let norm = crate::config::normalize_relay_url(u);
+                s.cfg.relay_url = norm.clone();
+                if norm.is_empty() {
+                    s.cfg.relay_enabled = false;
+                }
+            },
+            "ai_mode" => if let Some(m) = j.n("value") {
+                s.cfg.ai_mode = (m as u8).min(2);
+            },
+            "setup_done" => if let Some(v) = bool_val() {
+                s.cfg.setup = if v { crate::setup::DONE } else { 1 };
+            },
+            _ => return,
+        }
+        s.cfg.save();
+    }
+    crate::notify_ui(crate::NOTIFY_REFRESH);
+}
+
+fn run_hub_action(shared: &Arc<Mutex<Shared>>, action: &str) -> J {
+    match action {
+        "new_pin" => {
+            let mut s = shared.lock().unwrap();
+            s.cfg.pin = crate::config::new_pin();
+            s.cfg.save();
+            let pin = s.cfg.pin.clone();
+            drop(s);
+            crate::notify_ui(crate::NOTIFY_REFRESH);
+            J::obj().with("ok", true).with("pin", pin)
+        }
+        "forget_phones" => {
+            {
+                let mut s = shared.lock().unwrap();
+                s.cfg.devices.clear();
+                s.cfg.save();
+                s.revoke_all = true;
+            }
+            crate::notify_ui(crate::NOTIFY_REFRESH);
+            J::obj().with("ok", true)
+        }
+        "firewall" => {
+            let hwnd = crate::ui_hwnd();
+            if hwnd != 0 {
+                crate::tray::post_command(hwnd, crate::tray::CMD_FIREWALL);
+            }
+            J::obj().with("ok", true)
+        }
+        "lockscreen_install" => {
+            let hwnd = crate::ui_hwnd();
+            if hwnd != 0 {
+                crate::tray::post_command(hwnd, crate::tray::CMD_LOCKSCREEN);
+            }
+            J::obj().with("ok", true)
+        }
+        "lockscreen_remove" => {
+            let hwnd = crate::ui_hwnd();
+            if hwnd != 0 {
+                crate::tray::post_command(hwnd, crate::tray::CMD_LOCKSCREEN_REMOVE);
+            }
+            J::obj().with("ok", true)
+        }
+        "check_update" => {
+            crate::update::check_now(shared.clone());
+            J::obj().with("ok", true)
+        }
+        "open_received" => {
+            crate::tray::open_received();
+            J::obj().with("ok", true)
+        }
+        "send_file" => {
+            let hwnd = crate::ui_hwnd();
+            if hwnd != 0 {
+                crate::tray::post_command(hwnd, crate::tray::CMD_SEND_FILE);
+            }
+            J::obj().with("ok", true)
+        }
+        "copy_mcp" => {
+            let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "PairUp.exe".into());
+            let cmd = format!("claude mcp add pairup -- \"{exe}\" --mcp");
+            crate::clip::set(&cmd);
+            J::obj().with("ok", true).with("command", cmd)
+        }
+        _ => J::obj().with("ok", false).with("error", "unknown action"),
+    }
 }
 
 fn upload(c: &mut TcpStream, r: &Req) -> std::io::Result<()> {

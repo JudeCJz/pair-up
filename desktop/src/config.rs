@@ -139,12 +139,23 @@ impl Config {
                 "relay" => cfg.relay_enabled = v.trim() == "1",
                 "relay_id" => cfg.relay_id = v.trim().to_string(),
                 "relay_url" => cfg.relay_url = normalize_relay_url(v),
-                // device=<id hex>|<key hex>|<name>. Lines from v1 (no key) are dropped:
-                // those phones simply pair again.
+                // device=<id hex>|<dpapi:hex or legacy key hex>|<name>.
                 "device" => {
                     let mut parts = v.splitn(3, '|');
-                    let (Some(id), Some(key), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
-                    if let (Ok(token), Some(key)) = (u64::from_str_radix(id, 16), crate::crypto::unhex32(key)) {
+                    let (Some(id), Some(key_field), Some(name)) = (parts.next(), parts.next(), parts.next()) else { continue };
+                    let Ok(token) = u64::from_str_radix(id, 16) else { continue };
+                    let key_opt: Option<[u8; 32]> = if key_field.starts_with(crate::dpapi::PREFIX_USER)
+                        || key_field.starts_with(crate::dpapi::PREFIX_MACHINE)
+                    {
+                        crate::dpapi::unprotect_hex(key_field).and_then(|mut b| {
+                            let arr: Option<[u8; 32]> = b.as_slice().try_into().ok();
+                            crate::unlock::wipe(&mut b);
+                            arr
+                        })
+                    } else {
+                        crate::crypto::unhex32(key_field)
+                    };
+                    if let Some(key) = key_opt {
                         cfg.devices.push(Device { token, key, name: name.to_string() });
                     }
                 }
@@ -155,11 +166,19 @@ impl Config {
     }
 
     pub fn load() -> Config {
+        let mut had_plaintext = false;
         let mut cfg = match std::fs::read_to_string(path()) {
-            Ok(text) => Config::parse(&text),
+            Ok(text) => {
+                had_plaintext = text.lines().any(|l| {
+                    l.strip_prefix("device=")
+                        .and_then(|v| v.split('|').nth(1))
+                        .is_some_and(|k| !k.starts_with(crate::dpapi::PREFIX_USER) && !k.starts_with(crate::dpapi::PREFIX_MACHINE))
+                });
+                Config::parse(&text)
+            }
             Err(_) => Config { first_run: true, setup: 1, ..Config::empty() },
         };
-        let mut dirty = false;
+        let mut dirty = had_plaintext;
         if cfg.relay_id.is_empty() {
             cfg.relay_id = new_qr_code();
             dirty = true;
@@ -174,23 +193,34 @@ impl Config {
         cfg
     }
 
-    /// v1.4.1, sign-in screen receiver (SYSTEM, nobody signed in): the phones paired by every
-    /// Windows user of this PC, read from each profile's config.txt. Never saved, and nothing
-    /// in it can pair: `pin` stays empty. Power actions only if every one of those users
-    /// allows them; files and camera are always off.
+    /// Sign-in screen receiver: reads machine-DPAPI-protected pre-sign-in keys (or legacy
+    /// user config) across profiles without exposing user secrets. Power actions only if
+    /// every user allows them; files, camera, and mic are always off.
     pub fn load_signin(profiles_dir: &std::path::Path) -> Config {
         let mut cfg = Config { files_allowed: false, camera_allowed: false, mic_allowed: false, ..Config::empty() };
         let mut found = false;
         if let Ok(rd) = std::fs::read_dir(profiles_dir) {
             for e in rd.flatten() {
-                let p = e.path().join("AppData").join("Roaming").join("PairUp").join("config.txt");
-                let Ok(text) = std::fs::read_to_string(&p) else { continue };
-                let one = Config::parse(&text);
-                found = true;
-                cfg.power_allowed &= one.power_allowed;
-                for d in one.devices {
-                    if cfg.device(d.token).is_none() {
-                        cfg.devices.push(d);
+                let dir = e.path().join("AppData").join("Roaming").join("PairUp");
+                let p = dir.join("config.txt");
+                if let Ok(text) = std::fs::read_to_string(&p) {
+                    let one = Config::parse(&text);
+                    found = true;
+                    cfg.power_allowed &= one.power_allowed;
+                    for d in one.devices {
+                        if cfg.device(d.token).is_none() {
+                            cfg.devices.push(d);
+                        }
+                    }
+                }
+                let sp = dir.join("signin_keys.txt");
+                if let Ok(stext) = std::fs::read_to_string(&sp) {
+                    let one = Config::parse(&stext);
+                    found = true;
+                    for d in one.devices {
+                        if cfg.device(d.token).is_none() {
+                            cfg.devices.push(d);
+                        }
                     }
                 }
             }
@@ -217,13 +247,20 @@ impl Config {
             self.auto_update as u8,
             self.setup,
         );
+        let mut signin_out = String::new();
         for d in &self.devices {
             let name: String = d.name.chars().filter(|c| !c.is_control() && *c != '|').collect();
-            out.push_str(&format!("device={:016x}|{}|{}\n", d.token, crate::crypto::hex(&d.key), name));
+            let enc_user = crate::dpapi::protect_hex(&d.key, false)
+                .unwrap_or_else(|| crate::crypto::hex(&d.key));
+            out.push_str(&format!("device={:016x}|{}|{}\n", d.token, enc_user, name));
+            if let Some(enc_machine) = crate::dpapi::protect_hex(&d.key, true) {
+                signin_out.push_str(&format!("device={:016x}|{}|{}\n", d.token, enc_machine, name));
+            }
         }
         let p = path();
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
+            let _ = std::fs::write(dir.join("signin_keys.txt"), signin_out);
         }
         let _ = std::fs::write(p, out);
     }

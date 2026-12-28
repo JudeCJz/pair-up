@@ -125,6 +125,7 @@ const TICK_IDLE: Duration = Duration::from_millis(250);
 enum Side {
     Packet(SocketAddr, Vec<u8>),
     Answer { token: u64, peer: Peer, ty: u8, seq: u32, body: Vec<u8> },
+    UnlockDone { token: u64, peer: Peer, seq: u32, status: u8 },
 }
 
 struct Server {
@@ -136,6 +137,7 @@ struct Server {
     pending: HashMap<Vec<u8>, (Ephemeral, Instant)>,
     pads: Pads,
     touch: crate::touch::Touch,
+    unlock_cache: crate::lockclient::UnlockCache,
     worker: crate::worker::Worker,
     direct: crate::direct::Direct,
     /// Packets from other threads: over IPv6, and finished answers of the worker.
@@ -186,6 +188,7 @@ fn signin_allowed(ty: u8) -> bool {
             | proto::TEXT
             | proto::COMBO
             | proto::SYSTEM
+            | proto::UNLOCK
             | proto::INPUT
     )
 }
@@ -306,6 +309,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
         pending: HashMap::new(),
         pads: Pads::new(),
         touch: crate::touch::Touch::new(),
+        unlock_cache: Default::default(),
         worker: crate::worker::Worker::start(),
         direct: Default::default(),
         side_tx,
@@ -344,6 +348,10 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
                 Side::Packet(addr, data) if data.get(3) == Some(&proto::SEALED) => srv.handle(&data, Peer::Udp(addr)),
                 Side::Packet(..) => {}
                 Side::Answer { token, peer, ty, seq, body } => srv.reply(token, peer, ty, seq, &body),
+                Side::UnlockDone { token, peer, seq, status } => {
+                    srv.unlock_cache.finish(token, seq, status);
+                    srv.reply(token, peer, proto::UNLOCK_REPLY, seq, &[status]);
+                }
             }
         }
         while let Ok(pkt) = relay_rx.try_recv() {
@@ -720,12 +728,15 @@ impl Server {
                 if power_allowed {
                     caps |= proto::CAP_POWER;
                 }
+                if crate::unlock::signin_gate_ok() {
+                    caps |= proto::CAP_UNLOCK;
+                }
                 let mut out = t.to_le_bytes().to_vec();
                 out.push(caps);
                 out.push(0); // no controller here
                 out.extend_from_slice(&self.mac.unwrap_or([0; 6]));
                 if asks {
-                    out.extend_from_slice(&[0, 0, proto::FEAT_INPUT]);
+                    out.extend_from_slice(&[0, 0, proto::FEAT_INPUT | proto::FEAT_LOCKED]);
                 }
                 self.reply(token, peer, proto::PONG, seq, &out);
             }
@@ -740,6 +751,9 @@ impl Server {
                 if power_allowed {
                     caps |= proto::CAP_POWER;
                 }
+                if crate::unlock::signin_gate_ok() {
+                    caps |= proto::CAP_UNLOCK;
+                }
                 if files_waiting {
                     caps |= proto::CAP_FILES_WAITING;
                 }
@@ -752,6 +766,9 @@ impl Server {
                 // Ending tasks shares the power-controls switch.
                 if power_allowed {
                     caps |= proto::CAP_TASKS;
+                }
+                if crate::lockclient::installed() && crate::unlock::service_pid() != 0 {
+                    caps |= proto::CAP_UNLOCK;
                 }
                 let gp = caps & proto::CAP_GAMEPAD != 0;
                 {
@@ -770,6 +787,9 @@ impl Server {
                 // PC is off. Older phones ignore bytes past the player number.
                 out.extend_from_slice(&self.mac.unwrap_or([0; 6]));
                 let mut features = proto::FEAT_INPUT;
+                if crate::lockclient::locked() {
+                    features |= proto::FEAT_LOCKED;
+                }
                 let relay_info = relay_info.filter(|(i, u)| i.len() <= 255 && u.len() <= 255);
                 if let Some((rid, rurl)) = &relay_info {
                     features |= proto::FEAT_DIRECT;
@@ -913,6 +933,24 @@ impl Server {
                 if let Some(a) = r.u8() {
                     if input::system(a, power_allowed) {
                         notify_ui(NOTIFY_DISPLAY_OFF);
+                    }
+                }
+            }
+            proto::UNLOCK => {
+                match self.unlock_cache.begin(token, seq) {
+                    crate::lockclient::Decision::Cached(st) => {
+                        self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[st]);
+                    }
+                    crate::lockclient::Decision::Ignore => {}
+                    crate::lockclient::Decision::Start => {
+                        let mut secret = payload.to_vec();
+                        let tx = self.side_tx.clone();
+                        std::thread::spawn(move || {
+                            let status = crate::lockclient::unlock(&secret);
+                            crate::unlock::wipe(&mut secret);
+                            let _ = tx.send(Side::UnlockDone { token, peer, seq, status });
+                            wake();
+                        });
                     }
                 }
             }

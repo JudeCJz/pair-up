@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -328,6 +329,7 @@ private const val K_PC = 7
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Unit) {
+  val pageBar = com.pairup.app.ui.LocalPageBar.current
   val context = LocalContext.current
   val (running, run) = rememberMacroRunner()
   var name by remember(m.id) { mutableStateOf(m.name) }
@@ -336,6 +338,34 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Un
   var editIcon by remember { mutableStateOf(false) }
   fun save(steps: List<MacroStep> = m.steps, newName: String = m.name) =
     Macros.save(context, m.copy(name = newName.trim().ifEmpty { m.name }, steps = steps))
+
+  DisposableEffect(m.id, m.name, m.locked) {
+    pageBar.title = m.name
+    pageBar.back = onBack
+    pageBar.action = {
+      Row {
+        IconButton(onClick = {
+          Macros.save(context, m.copy(locked = !m.locked))
+          refreshWidgets(context)
+          Toast.makeText(context, if (!m.locked) "Fingerprint lock enabled" else "Fingerprint lock removed", Toast.LENGTH_SHORT).show()
+        }) {
+          Icon(
+            if (m.locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
+            if (m.locked) "Protected with fingerprint" else "Protect with fingerprint",
+            tint = if (m.locked) Jn.Red else Jn.White,
+          )
+        }
+        IconButton(onClick = {
+          val copy = Macros.duplicate(context, m)
+          onSelectId(copy.id)
+        }) { Icon(Icons.Filled.ContentCopy, "Duplicate macro", tint = Jn.White) }
+        IconButton(onClick = { askDelete = true }) {
+          Icon(Icons.Filled.Delete, "Delete macro", tint = Jn.Red)
+        }
+      }
+    }
+    onDispose { pageBar.clear() }
+  }
 
   var shownOnWidgets by remember(m.id) { mutableStateOf(m.name to m.icon) }
   LaunchedEffect(m.name, m.icon) {
@@ -350,28 +380,8 @@ private fun MacroEditor(m: Macro, onBack: () -> Unit, onSelectId: (String) -> Un
     save(if (index < 0) m.steps + s else m.steps.toMutableList().also { it[index] = s })
 
   Column(Modifier.fillMaxSize().background(Jn.Black)) {
-    Header(m.name, onBack, "Back to macros") {
-      IconButton(onClick = {
-        Macros.save(context, m.copy(locked = !m.locked))
-        refreshWidgets(context)
-        Toast.makeText(context, if (!m.locked) "Fingerprint lock enabled" else "Fingerprint lock removed", Toast.LENGTH_SHORT).show()
-      }) {
-        Icon(
-          if (m.locked) Icons.Filled.Lock else Icons.Filled.LockOpen,
-          if (m.locked) "Protected with fingerprint" else "Protect with fingerprint",
-          tint = if (m.locked) Jn.Red else Jn.White,
-        )
-      }
-      IconButton(onClick = {
-        val copy = Macros.duplicate(context, m)
-        onSelectId(copy.id)
-      }) { Icon(Icons.Filled.ContentCopy, "Duplicate macro", tint = Jn.White) }
-      IconButton(onClick = { askDelete = true }) {
-        Icon(Icons.Filled.Delete, "Delete macro", tint = Jn.Red)
-      }
-    }
     Column(
-      Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Ui.ScreenPadding),
+      Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = Ui.ScreenPadding, vertical = 8.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
       Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -704,7 +714,7 @@ private fun KeyPickerDialog(title: String, onDismiss: () -> Unit, onPick: (Int) 
       LazyColumn(Modifier.height(420.dp)) {
         Vk.catalog.forEach { (group, keys) ->
           item(key = group) { SectionTitle(group) }
-          items(keys.chunked(3), key = { group + it.first() }) { row ->
+          itemsIndexed(keys.chunked(3), key = { idx, _ -> "$group|$idx" }) { _, row ->
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(bottom = 6.dp)) {
               row.forEach { vk ->
                 OutlinedButton(
@@ -830,7 +840,7 @@ private fun AppStepDialog(initial: MacroStep.LaunchApp?, onDismiss: () -> Unit, 
               contentPadding = PaddingValues(6.dp),
               verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              items(filtered, key = { it.path + "|" + it.name }) { app ->
+              itemsIndexed(filtered, key = { idx, app -> "$idx|${app.path}|${app.name}" }) { _, app ->
                 val selected = trimmedPath == app.path
                 val itemShape = RoundedCornerShape(8.dp)
                 Column(
