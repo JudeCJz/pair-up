@@ -1143,8 +1143,9 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
         let streams = shared.clone();
         let _ = std::thread::Builder::new().name("streams".into()).spawn(move || crate::stream::run(streams));
         crate::update::start(shared.clone());
-        // First start, or it was open when Pair Up restarted.
-        if crate::proto::test_port().is_none() && shared.lock().unwrap().cfg.setup != crate::setup::DONE {
+        // First start, or it was open when Pair Up restarted (never pop open on --autostart).
+        let autostart = std::env::args().any(|a| a == ARG_AUTOSTART);
+        if !autostart && crate::proto::test_port().is_none() && shared.lock().unwrap().cfg.setup != crate::setup::DONE {
             open_hub(hwnd, "#pair");
         }
 
