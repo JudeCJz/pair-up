@@ -5,6 +5,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import android.os.SystemClock
 import android.hardware.Sensor
 import android.hardware.SensorManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material3.FilterChip
@@ -88,6 +94,7 @@ fun TouchpadScreen() {
     context.getSystemService(SensorManager::class.java)?.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null
   }
   var airMouse by rememberSaveable { mutableStateOf(false) }
+  var showKeyboard by rememberSaveable { mutableStateOf(false) }
   val airMouseOn = airMouse && hasGyro
   val airMouseState = remember { AirMouseState() }
 
@@ -99,6 +106,42 @@ fun TouchpadScreen() {
       // Side strip: scroll wheel on top, air-cursor toggle below for easy thumb access.
       Column(Modifier.width(52.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ScrollStrip(Modifier.fillMaxWidth().weight(1f))
+        run {
+          val cs = MaterialTheme.colorScheme
+          Surface(
+            onClick = {
+              com.pairup.app.ui.ClickSound.play(com.pairup.app.ui.ClickTone.SOFT)
+              showKeyboard = !showKeyboard
+            },
+            shape = RoundedCornerShape(Ui.KeyRadius),
+            color = Color.Transparent,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(54.dp)
+              .neuSurface(pressed = showKeyboard, cornerRadius = Ui.KeyRadius, color = Jn.Card, pressedColor = cs.primary),
+          ) {
+            Column(
+              Modifier.fillMaxSize().padding(horizontal = 2.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.Center,
+            ) {
+              Icon(
+                Icons.Filled.Keyboard,
+                if (showKeyboard) "Hide keyboard" else "Show keyboard",
+                tint = if (showKeyboard) cs.onPrimary else cs.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                "Keys",
+                fontSize = 10.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (showKeyboard) cs.onPrimary else cs.onSurfaceVariant,
+                maxLines = 1,
+              )
+            }
+          }
+        }
         if (hasGyro) {
           val cs = MaterialTheme.colorScheme
           Surface(
@@ -144,7 +187,22 @@ fun TouchpadScreen() {
         }
       }
     }
-    MouseButtons()
+    AnimatedVisibility(
+      visible = !showKeyboard,
+      enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+      exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
+    ) {
+      MouseButtons()
+    }
+    AnimatedVisibility(
+      visible = showKeyboard,
+      enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
+      exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
+    ) {
+      PortraitKeyboard(onRotate = {
+        AppNav.go = Go.Page("keyboard")
+      })
+    }
   }
 }
 

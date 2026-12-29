@@ -63,6 +63,9 @@ pub const GAMEPAD_OFF: u8 = 0x31;
 /// game's rumble vibrates the phone. Sent on change, non-zero values repeated every 1.5 s.
 pub const RUMBLE: u8 = 0x32;
 pub const SYSTEM: u8 = 0x40;
+/// Phone sends lock-screen PIN/password (UTF-8); PC answers UNLOCK_REPLY status u8.
+pub const UNLOCK: u8 = 0x41;
+pub const UNLOCK_REPLY: u8 = 0x42;
 /// Phone asks for what's playing + volume; PC answers MEDIA_INFO_REPLY.
 pub const MEDIA_INFO: u8 = 0x50;
 pub const MEDIA_INFO_REPLY: u8 = 0x51;
@@ -81,6 +84,7 @@ pub const CAP_FILES_WAITING: u8 = 4;
 pub const CAP_FILE_BROWSE: u8 = 8;
 pub const CAP_CAMERA: u8 = 16;
 pub const CAP_TASKS: u8 = 32;
+pub const CAP_UNLOCK: u8 = 64;
 pub const CAP_SIGNIN: u8 = 128;
 
 /// v1.9, second byte group of PING: bit 0 = the phone reads the feature byte at the end of PONG,
@@ -89,6 +93,7 @@ pub const PING_FEATURES: u8 = 1;
 pub const PING_AIR: u8 = 2;
 pub const FEAT_INPUT: u8 = 1;
 pub const FEAT_DIRECT: u8 = 2;
+pub const FEAT_LOCKED: u8 = 4;
 
 // TCP streams (same port). Hello: "PR" 2 kind id u64 | seal(aad = those 12 bytes, "hello").
 // Then every message both ways is one frame: len u32 | seal(aad = [direction, kind], data).

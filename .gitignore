@@ -1,5 +1,5 @@
 # Rust
-desktop/target/
+target/
 
 # Cloudflare's local cache (holds account details)
 .wrangler/

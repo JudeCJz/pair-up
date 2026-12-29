@@ -91,6 +91,7 @@ import com.pairup.app.ui.screens.AppNav
 import com.pairup.app.ui.screens.ConnectScreen
 import com.pairup.app.ui.screens.Go
 import com.pairup.app.ui.screens.GamepadScreen
+import com.pairup.app.ui.screens.KeyboardScreen
 import com.pairup.app.data.Transfers
 import com.pairup.app.ui.screens.MoreNav
 import com.pairup.app.ui.screens.MoreScreen
@@ -212,6 +213,7 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
   var settingsSection by rememberSaveable { mutableStateOf<String?>(null) }
   var showSheet by rememberSaveable { mutableStateOf(false) }
   var showGamepad by rememberSaveable { mutableStateOf(false) }
+  var showKeyboard by rememberSaveable { mutableStateOf(false) }
   var streamingScreen by rememberSaveable { mutableStateOf(false) }
   var screenDisplayIndex by rememberSaveable { mutableIntStateOf(0) }
   val state by app.conn.state.collectAsState()
@@ -243,6 +245,7 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
     val full = FULL_PAGES[key]
     when {
       key == "gamepad" -> showGamepad = true
+      key == "keyboard" -> showKeyboard = true
       key == "screenshot" && key !in pages -> scope.launch { Transfers.screenshot(context) }
       key in pages -> { MoreNav.page = null; tab = key }
       full != null -> com.pairup.app.tasks.ExtraScreens.show(full)
@@ -258,6 +261,7 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
     showSettings = false
     streamingScreen = false
     showGamepad = false
+    showKeyboard = false
     editTabs = false
     when (go) {
       is Go.Page -> openPage(go.key)
@@ -306,6 +310,11 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
 
   if (showGamepad) {
     GamepadScreen(onExit = { showGamepad = false })
+    return
+  }
+
+  if (showKeyboard) {
+    KeyboardScreen(onExit = { showKeyboard = false })
     return
   }
 

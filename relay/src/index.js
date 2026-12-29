@@ -1,12 +1,12 @@
 /**
- * Pair Up zero-trust E2EE WebSocket relay (Cloudflare Worker + Durable Object).
+ * Pair Up v2.0.0 zero-trust E2EE WebSocket relay (Cloudflare Worker + Durable Object).
  *
- * All PR2 packets and stream frames are already AES-256-GCM encrypted between phone and PC.
- * This relay only routes opaque binary frames by room ID (pcId) and 2-byte phone slot:
- *   Phone -> DO: [type(1B) | payload...]
- *   DO -> PC:    [slot(2B LE) | type(1B) | payload...]
- *   PC -> DO:    [slot(2B LE) | type(1B) | payload...]
- *   DO -> Phone: [type(1B) | payload...]
+ * Pure opaque binary packet forwarder for QUIC UDP datagrams (Protocol v3) and legacy PR2 frames
+ * over WSS, using 2-byte little-endian phone slot multiplexing:
+ *   Phone -> DO: [opaque binary packet...]
+ *   DO -> PC:    [slot(2B LE) | opaque binary packet...]
+ *   PC -> DO:    [slot(2B LE) | opaque binary packet...]
+ *   DO -> Phone: [opaque binary packet...]
  *   DO -> PC on phone disconnect: [slot(2B LE) | 0x03]
  */
 

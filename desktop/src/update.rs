@@ -239,16 +239,8 @@ pub fn apply(target: &Path) -> u32 {
     if copied && crate::unlock::service_installed() && crate::tray::is_admin() {
         crate::unlock::install(); // also restarts the service with the new version
     }
-    // Start again whatever happened: an old Pair Up is better than none.
-    let elevated = crate::unlock::service_installed() && (0..20).any(|_| {
-        crate::lockclient::start_elevated() || {
-            std::thread::sleep(Duration::from_millis(250));
-            false
-        }
-    });
-    if !elevated {
-        let _ = std::process::Command::new(target).arg(crate::tray::ARG_AUTOSTART).spawn();
-    }
+    // Start again as a standard unprivileged user process.
+    let _ = std::process::Command::new(target).arg(crate::tray::ARG_AUTOSTART).spawn();
     !copied as u32
 }
 

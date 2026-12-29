@@ -4,7 +4,7 @@
 //! with SendInput from here; it goes to the PairUpUnlock service instead, which hands it to
 //! its helper on the lock screen. When the session isn't locked nothing changes.
 
-use crate::lockinput::{encode, Ev};
+use crate::lockinput::Ev;
 use crate::unlock::{self, wipe, ST_FAILED, ST_NOT_SET_UP};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -91,36 +91,104 @@ pub fn installed() -> bool {
 /// service instead (the caller must then not use SendInput).
 pub fn route(ev: impl FnOnce() -> Ev) -> bool {
     if SIGNIN.load(Ordering::Acquire) {
-        // Swallowed (true) unless nobody is signed in and the sign-in screen has the input.
-        return !unlock::signin_gate_ok();
+        if !unlock::signin_gate_ok() {
+            return true;
+        }
+        for req in encode_requests(&ev()) {
+            let _ = sender().try_send(req);
+        }
+        return true;
     }
     if DIRECT.load(Ordering::Acquire) || !locked() || !installed() {
         return false;
     }
     // Never blocks the network thread: if the service is slow, extra input is dropped.
-    let _ = sender().try_send(encode(&[ev()]));
+    for req in encode_requests(&ev()) {
+        let _ = sender().try_send(req);
+    }
     true
 }
 
-fn sender() -> &'static SyncSender<Vec<u8>> {
-    static TX: OnceLock<SyncSender<Vec<u8>>> = OnceLock::new();
+fn encode_requests(ev: &Ev) -> Vec<unlock::PipeRequest> {
+    let mut out = Vec::new();
+    let mut base = unlock::PipeRequest::zeroed();
+    base.kind = unlock::PIPE_KIND_INPUT;
+    match ev {
+        Ev::Move(x, y) => {
+            base.ev_tag = 1;
+            base.v1 = *x as i32;
+            base.v2 = *y as i32;
+            out.push(base);
+        }
+        Ev::Abs(x, y) => {
+            base.ev_tag = 2;
+            base.v1 = *x as i32;
+            base.v2 = *y as i32;
+            out.push(base);
+        }
+        Ev::Button(b, down) => {
+            base.ev_tag = 3;
+            base.b0 = *b;
+            base.b1 = *down as u8;
+            out.push(base);
+        }
+        Ev::Scroll(v, h) => {
+            base.ev_tag = 4;
+            base.v1 = *v as i32;
+            base.v2 = *h as i32;
+            out.push(base);
+        }
+        Ev::Key(vk, down) => {
+            base.ev_tag = 5;
+            base.v1 = *vk as i32;
+            base.b0 = *down as u8;
+            out.push(base);
+        }
+        Ev::Tap(vk) => {
+            base.ev_tag = 6;
+            base.v1 = *vk as i32;
+            out.push(base);
+        }
+        Ev::Combo(vks) => {
+            let n = vks.len().min(8);
+            if n > 0 {
+                base.ev_tag = 7;
+                base.b0 = n as u8;
+                for (i, &vk) in vks[..n].iter().enumerate() {
+                    base.combo_vks[i] = vk;
+                }
+                out.push(base);
+            }
+        }
+        Ev::Text(s) => {
+            for unit in s.encode_utf16() {
+                let mut r = base;
+                r.ev_tag = 8;
+                r.v1 = unit as i32;
+                out.push(r);
+            }
+        }
+    }
+    out
+}
+
+fn sender() -> &'static SyncSender<unlock::PipeRequest> {
+    static TX: OnceLock<SyncSender<unlock::PipeRequest>> = OnceLock::new();
     TX.get_or_init(|| {
-        let (tx, rx) = sync_channel::<Vec<u8>>(256);
+        let (tx, rx) = sync_channel::<unlock::PipeRequest>(256);
         let _ = std::thread::Builder::new().name("lock-input".into()).spawn(move || {
             let mut conn: Option<Pipe> = None;
             let mut last_try: Option<Instant> = None;
-            for batch in rx {
+            for req in rx {
                 if conn.is_none() && last_try.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
                     last_try = Some(Instant::now());
                     conn = connect(false).ok();
                 }
                 if let Some(p) = &conn {
-                    let mut msg = Vec::with_capacity(1 + batch.len());
-                    msg.push(unlock::MSG_INPUT);
-                    msg.extend_from_slice(&batch);
+                    let mut msg = req.to_bytes();
                     let mut n = 0u32;
                     let ok = unsafe { WriteFile(p.0, msg.as_ptr(), msg.len() as u32, &mut n, std::ptr::null_mut()) } != 0;
-                    wipe(&mut msg); // may hold typed text
+                    wipe(&mut msg);
                     if !ok {
                         conn = None; // service restarted: reconnect on the next event
                     }
@@ -206,22 +274,22 @@ fn io(h: HANDLE, write: bool, buf: &mut [u8], timeout_ms: u32) -> Option<u32> {
 /// Types the PIN / password on the lock screen (blocking, up to ~15 s). Returns a UNLOCK_REPLY
 /// status: 0 typed, 1 not locked, 2 not set up, 3 failed.
 pub fn unlock(secret: &[u8]) -> u8 {
-    if secret.is_empty() || secret.len() > unlock::MAX_SECRET || std::str::from_utf8(secret).is_err() {
+    let Some(mut req) = unlock::PipeRequest::unlock(secret) else {
         return ST_FAILED;
-    }
-    if signin_mode() {
-        return unlock::signin_unlock(secret);
-    }
-    if !unlock::service_installed() {
+    };
+    if !signin_mode() && !unlock::service_installed() {
+        wipe(&mut req.secret);
         return ST_NOT_SET_UP;
     }
     let p = match connect(true) {
         Ok(p) => p,
-        Err(s) => return s,
+        Err(s) => {
+            wipe(&mut req.secret);
+            return s;
+        }
     };
-    let mut msg = Vec::with_capacity(1 + secret.len());
-    msg.push(unlock::MSG_UNLOCK);
-    msg.extend_from_slice(secret);
+    let mut msg = req.to_bytes();
+    wipe(&mut req.secret);
     let sent = io(p.0, true, &mut msg, 3000) == Some(msg.len() as u32);
     wipe(&mut msg);
     if !sent {
@@ -232,18 +300,6 @@ pub fn unlock(secret: &[u8]) -> u8 {
         Some(1) if reply[0] <= ST_FAILED => reply[0],
         _ => ST_FAILED,
     }
-}
-
-/// v1.4.1: asks the service to start Pair Up as administrator (from Program Files) in this
-/// session. True when it did: this normal-rights copy should then exit.
-pub fn start_elevated() -> bool {
-    let Ok(p) = connect(true) else { return false };
-    let mut msg = [unlock::MSG_LAUNCH];
-    if io(p.0, true, &mut msg, 3000) != Some(1) {
-        return false;
-    }
-    let mut reply = [ST_FAILED];
-    io(p.0, false, &mut reply, 10_000) == Some(1) && reply[0] == unlock::ST_TYPED
 }
 
 // ---------- UNLOCK resend handling ----------

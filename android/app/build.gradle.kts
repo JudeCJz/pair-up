@@ -10,8 +10,8 @@ android {
     applicationId = "com.pairup.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 210
-    versionName = "1.10.0"
+    versionCode = 300
+    versionName = "2.0.0"
   }
 
   buildTypes {

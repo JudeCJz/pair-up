@@ -10,6 +10,7 @@ mod clip;
 mod config;
 mod crypto;
 mod direct;
+mod dpapi;
 mod draw;
 mod files;
 mod find;
@@ -27,6 +28,7 @@ mod pace;
 mod projector;
 mod proto;
 mod qr;
+mod quic;
 mod relay;
 mod screen;
 mod server;
@@ -38,6 +40,7 @@ mod term;
 mod touch;
 mod transfer;
 mod tray;
+mod ui;
 mod unlock;
 mod update;
 mod voice;
@@ -152,20 +155,8 @@ fn main() {
             _ => {}
         }
     }
-    // With lock screen control set up, Pair Up runs as administrator via the service. A
-    // normal-rights start (Start menu, Run key, installer) asks the service for the elevated
-    // Program Files copy and leaves. Only when that copy is this same version.
-    let from_service = std::env::args().any(|a| a == unlock::ARG_FROM_SERVICE);
-    if proto::test_port().is_none()
-        && !from_service
-        && !tray::is_admin()
-        && !tray::already_running()
-        && unlock::service_installed()
-        && unlock::copy_is_current()
-        && lockclient::start_elevated()
-    {
-        return;
-    }
+    // Phase 1.2: PairUp.exe always runs as an unprivileged standard user process for all
+    // networking, UI, file browsing, media, chat, and MCP operations.
     if proto::test_port().is_none() && !tray::single_instance() {
         return;
     }
@@ -194,5 +185,18 @@ fn main() {
     bigcursor::repair();
     clip::start_watcher();
     web::start(shared.clone());
-    tray::run(shared, |hwnd| UI_HWND.store(hwnd, Ordering::Release));
+
+    let autostart = std::env::args().any(|a| a == tray::ARG_AUTOSTART);
+    let setup_pending = shared.lock().unwrap().cfg.setup != setup::DONE;
+    let start_visible = !autostart;
+    let start_tab = if setup_pending { ui::Tab::Pair } else { ui::Tab::Chat };
+
+    let tray_shared = shared.clone();
+    std::thread::Builder::new()
+        .name("tray".into())
+        .spawn(move || tray::run(tray_shared, |hwnd| UI_HWND.store(hwnd, Ordering::Release)))
+        .expect("spawn tray thread");
+
+    ui::run(shared, start_visible, start_tab);
+    std::process::exit(0);
 }

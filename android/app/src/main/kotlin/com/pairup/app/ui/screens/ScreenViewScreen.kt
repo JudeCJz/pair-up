@@ -38,8 +38,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardBackspace
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
+import android.widget.Toast
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Mouse
@@ -52,9 +55,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.input.pointer.PointerInputChange
 import android.os.SystemClock
+import com.pairup.app.MainActivity
 import com.pairup.app.SpeakerService
 import com.pairup.app.SpeakerState
+import com.pairup.app.actions.DeviceAuth
 import kotlinx.coroutines.delay
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -157,6 +163,7 @@ private class ScreenPlayer(
   private val onConfig: (Int, Int) -> Unit,
   private val onCursor: (Int, Int) -> Unit,
   private val onStatus: (String?) -> Unit,
+  private val onLocked: (Boolean) -> Unit = {},
 ) {
   private class Session(
     val surface: Surface,
@@ -371,6 +378,7 @@ private class ScreenPlayer(
           val len = buf.size
           when (pkt.type) {
             1 -> { // CONFIG
+              onLocked(false)
               w = (buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)
               h = (buf[2].toInt() and 0xFF) or ((buf[3].toInt() and 0xFF) shl 8)
               runCatching { codec?.stop() }
@@ -422,6 +430,11 @@ private class ScreenPlayer(
                 sess.lastKeyRequest = 0L
                 requestKeyframe(sess)
               }
+            }
+            5 -> { // LOCKED
+              onLocked(buf.isNotEmpty() && buf[0].toInt() != 0)
+              status(null)
+              failures = 0
             }
           }
         }
@@ -518,12 +531,14 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   var targetCursor by remember { mutableStateOf(Offset(-1f, -1f)) }
   var displayCursor by remember { mutableStateOf(Offset(-1f, -1f)) }
   var status by remember { mutableStateOf<String?>("Connecting…") }
-  // false = automatic: as sharp as the connection allows. true = never above 540p (saves data).
-  var half by rememberSaveable { mutableStateOf(false) }
+  var pcLocked by remember { mutableStateOf(false) }
+  var showSetPin by remember { mutableStateOf(false) }
+  val caps by conn.caps.collectAsState()
+  val pc by app.prefs.pc.collectAsState()
+  val hasUnlockSecret by app.prefs.unlockSecretSet.collectAsState()
   var typing by rememberSaveable { mutableStateOf(false) }
-  // The full PC keyboard under the picture, and the search panel (apps + open windows) over it.
+  // The full PC keyboard under the picture.
   var keysOn by rememberSaveable { mutableStateOf(false) }
-  var appsOpen by rememberSaveable { mutableStateOf(false) }
   // Mouse mode: relative pointer (moves with the finger), tap = click, hold = left button held
   // (drag), two-finger tap = right click, pinch zooms the picture.
   // Touch mode: fingers go to Windows as real multi-touch (pinch/scroll/swipe inside PC apps).
@@ -545,40 +560,7 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   var drawMode by rememberSaveable { mutableStateOf(false) }
   var drawColor by rememberSaveable { mutableIntStateOf(0) }
   var drawWidth by rememberSaveable { mutableIntStateOf(1) }
-  var gamepadOn by rememberSaveable { mutableStateOf(false) }
-  val gamepadOpacity by app.prefs.gamepadOverlayOpacity.collectAsState()
-  val pad = remember { Pad() }
   val s = settings()
-  val lifecycle = LocalLifecycleOwner.current.lifecycle
-
-  pad.tiltOn = s.tiltSteering
-  TiltSensor(enabled = gamepadOn && s.tiltSteering) { pad.tilt = it }
-  LaunchedEffect(gamepadOn) {
-    if (!gamepadOn) return@LaunchedEffect
-    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-      var last: PadState? = null
-      var lastSent = 0L
-      while (true) {
-        val st = pad.snapshot()
-        val now = SystemClock.uptimeMillis()
-        if (st != last || now - lastSent >= 200L) {
-          conn.gamepad(st)
-          last = st
-          lastSent = now
-        }
-        kotlinx.coroutines.withTimeoutOrNull(200L) { pad.awaitChange() }
-        delay(4L)
-      }
-    }
-  }
-  DisposableEffect(gamepadOn) {
-    onDispose {
-      if (gamepadOn) {
-        pad.clear()
-        conn.gamepadOff()
-      }
-    }
-  }
   // Shown on the phone until Undo / Clear. The PC draws the very same strokes (same coordinates)
   // into the video, so keeping our copy hides the stream's lag and lines up exactly; the sender
   // replays them if its stream has to reconnect, so both sides stay the same.
@@ -594,7 +576,7 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   // One drawing layer per monitor: the PC puts it over the monitor being viewed when it opens.
   val draw = remember(display) { DrawClient(context.applicationContext) { msg -> toast = msg } }
   DisposableEffect(draw) { onDispose { draw.close() } }
-  // Set by the quality button: what to show while the new stream starts.
+  // Set by monitor switch: what to show while the new stream starts.
   var switchLabel by remember { mutableStateOf<String?>(null) }
 
   val player = remember {
@@ -612,7 +594,20 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
         }
       },
       onStatus = { status = it },
+      onLocked = { pcLocked = it },
     )
+  }
+
+  LaunchedEffect(Unit) {
+    conn.unlockReply.collect { st ->
+      val msg = when (st) {
+        Proto.UNLOCK_TYPED -> "Unlock sent to ${pc?.name ?: "PC"}"
+        Proto.UNLOCK_NOT_LOCKED -> "PC is already unlocked"
+        Proto.UNLOCK_NOT_SET_UP -> "Lock screen service is not set up on PC"
+        else -> "Could not type on PC lock screen"
+      }
+      toast = msg
+    }
   }
 
   // Smooth 120 Hz cursor interpolation at display refresh rate.
@@ -648,7 +643,6 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
 
   BackHandler(onBack = {
     when {
-      appsOpen -> appsOpen = false
       keysOn && !dockOpen && !colorsOpen -> keysOn = false
       dockOpen || colorsOpen -> { dockOpen = false; colorsOpen = false }
       typing -> typing = false
@@ -670,8 +664,8 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
     }
   }
   // Stream only while visible: nothing is captured or sent with the app in the background.
-  LifecycleStartEffect(surface, half, display) {
-    surface?.let { player.start(it, half, display, switchLabel ?: "Connecting…") }
+  LifecycleStartEffect(surface, display) {
+    surface?.let { player.start(it, false, display, switchLabel ?: "Connecting…") }
     switchLabel = null
     onStopOrDispose { player.stop() }
   }
@@ -743,12 +737,11 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
           val first = awaitFirstDown(requireUnconsumed = false)
           // Started on the dock or the typing bar (they claim their touches): never for the PC.
           if (first.isConsumed) return@awaitEachGesture
-          if (dockOpen || colorsOpen || typing || appsOpen) {
+          if (dockOpen || colorsOpen || typing) {
             // Touching outside the open dock / typing bar just closes it; nothing reaches the PC.
             dockOpen = false
             colorsOpen = false
             typing = false
-            appsOpen = false
             first.consume()
             while (true) {
               val ev = awaitPointerEvent()
@@ -1038,113 +1031,28 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
         Text(it, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
       }
     }
-    if (gamepadOn) {
-      val density = LocalDensity.current
-      BoxWithConstraints(
-        Modifier.fillMaxSize()
-          .windowInsetsPadding(WindowInsets.displayCutout)
-          .padding(horizontal = 12.dp, vertical = 8.dp)
-          .graphicsLayer { alpha = gamepadOpacity },
-      ) {
-        val w = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val h = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val minPx = with(density) { MinPiece.toPx() }
-        val aspect = w / h
-        Piece.entries.forEach { p ->
-          val sp = clampSpot(p, defaultSpot(p, aspect), w, h, minPx)
-          val ph = sp.size * h
-          val pw = ph * p.aspect
-          val hDp = with(density) { ph.toDp() }
-          val wDp = with(density) { pw.toDp() }
-          val x = (sp.x * w - pw / 2f).roundToInt()
-          val y = (sp.y * h - ph / 2f).roundToInt()
-          key(p) {
-            Box(Modifier.offset { IntOffset(x, y) }.size(wDp, hDp)) {
-              PieceContent(p, pad, hDp, consumeTouch = true)
-            }
-          }
-        }
-      }
-      val sliderBlink = remember { androidx.compose.animation.core.Animatable(1f) }
-      var sliderBlinking by remember { mutableStateOf(false) }
-      LaunchedEffect(gamepadOn) {
-        if (!gamepadOn) return@LaunchedEffect
-        sliderBlinking = true
-        repeat(2) {
-          sliderBlink.animateTo(1f, androidx.compose.animation.core.tween(160))
-          sliderBlink.animateTo(0.2f, androidx.compose.animation.core.tween(160))
-        }
-        sliderBlink.animateTo(1f, androidx.compose.animation.core.tween(160))
-        sliderBlink.animateTo(gamepadOpacity, androidx.compose.animation.core.tween(180))
-        sliderBlinking = false
-      }
-      Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = Color(0xCC111318),
-        modifier = Modifier
-          .align(Alignment.BottomStart)
-          .windowInsetsPadding(WindowInsets.displayCutout)
-          .padding(start = 12.dp, bottom = 10.dp)
-          .graphicsLayer { alpha = if (sliderBlinking) sliderBlink.value else gamepadOpacity }
-          .claimTouches(),
-      ) {
-        Row(
-          Modifier.padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text("${(gamepadOpacity * 100).roundToInt()}%", color = Color.White, style = MaterialTheme.typography.labelMedium)
-          Slider(
-            value = gamepadOpacity,
-            onValueChange = { app.prefs.setGamepadOverlayOpacity(it) },
-            valueRange = 0.2f..1.0f,
-            modifier = Modifier.width(120.dp).height(32.dp),
-          )
-          IconButton(onClick = { gamepadOn = false }, modifier = Modifier.size(32.dp)) {
-            Icon(Icons.Filled.Close, "Close gamepad overlay", tint = Color.White, modifier = Modifier.size(18.dp))
-          }
-        }
-      }
-    }
     if (typing) {
       QuickTyping(
         modifier = Modifier
           .align(Alignment.TopCenter)
           .windowInsetsPadding(WindowInsets.displayCutout)
           .padding(top = 10.dp),
+        onSwapToQwerty = { typing = false; keysOn = true },
         onDismiss = { typing = false },
       )
-    }
-
-    if (appsOpen) {
-      Surface(
-        modifier = Modifier.align(Alignment.CenterStart).windowInsetsPadding(WindowInsets.displayCutout)
-          .imePadding().padding(8.dp).widthIn(max = 430.dp).fillMaxHeight().claimTouches(),
-        shape = RoundedCornerShape(18.dp),
-        color = Jn.Black.copy(alpha = 0.94f),
-      ) {
-        com.pairup.app.tasks.AppsPanel(onClose = { appsOpen = false }) { name ->
-          appsOpen = false
-          toast = "Opening ${name.take(30)}"
-        }
-      }
     }
 
     val soundOn = speaker is SpeakerState.Playing || speaker is SpeakerState.Connecting
     val items = buildList {
       add(DockItem(Icons.Filled.Close, "Exit screen view") { dockOpen = false; onExit() })
-      add(DockItem(Icons.Filled.Search, "Search apps and windows", active = appsOpen) {
-        appsOpen = !appsOpen
-        typing = false
-        keysOn = false
+      add(DockItem(Icons.Filled.Keyboard, if (typing || keysOn) "Hide keyboard" else "Keyboard", active = typing || keysOn) {
+        if (typing || keysOn) {
+          typing = false
+          keysOn = false
+        } else {
+          typing = true
+        }
         drawMode = false
-        dockOpen = false
-      })
-      add(DockItem(Icons.Filled.Keyboard, if (keysOn) "Hide PC keyboard" else "PC keyboard with F keys", active = keysOn) {
-        keysOn = !keysOn
-        typing = false
-        appsOpen = false
-        gamepadOn = false
         dockOpen = false
       })
       add(DockItem(
@@ -1178,24 +1086,6 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
         if (soundOn) SpeakerService.stop(context) else SpeakerService.startForScreen(context)
         toast = if (soundOn) "Sound off" else "Sound on phone"
       })
-      add(DockItem(
-        if (half) Icons.Filled.Sd else Icons.Filled.Hd,
-        if (half) "Saving data, up to 540p (tap for automatic)" else "Automatic quality, now ${video?.height ?: 0}p (tap to save data)",
-      ) {
-        switchLabel = if (half) "Automatic quality…" else "Saving data…"
-        half = !half
-        dockOpen = false
-      })
-      add(DockItem(Icons.Filled.TextFields, if (typing) "Hide phone keyboard" else "Type with the phone keyboard", active = typing) {
-        typing = !typing
-        appsOpen = false
-        dockOpen = false
-      })
-      add(DockItem(Icons.Filled.SportsEsports, if (gamepadOn) "Hide gamepad" else "Gamepad overlay", active = gamepadOn) {
-        gamepadOn = !gamepadOn
-        keysOn = false
-        dockOpen = false
-      })
       if (displays.size > 1) {
         val pos = displays.indexOfFirst { it.index == display }.coerceAtLeast(0)
         val cur = displays[pos]
@@ -1219,6 +1109,72 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
       if (scale > 1.02f) add(DockItem(Icons.Filled.ZoomOutMap, "Fit to screen") {
         scale = 1f; pan = Offset.Zero; dockOpen = false
       })
+    }
+    if (pcLocked) {
+      Box(
+        Modifier
+          .fillMaxSize()
+          .background(Color(0xE60B0D11))
+          .claimTouches(),
+        contentAlignment = Alignment.Center,
+      ) {
+        Column(
+          horizontalAlignment = Alignment.CenterHorizontally,
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+          modifier = Modifier.padding(24.dp),
+        ) {
+          Icon(Icons.Filled.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+          Text("PC is locked", style = MaterialTheme.typography.titleMedium, color = Color.White)
+          Text(
+            "Streaming pauses while Windows is on the lock screen.",
+            style = MaterialTheme.typography.bodySmall,
+            color = Color(0xAAFFFFFF),
+          )
+          Button(onClick = {
+            val unlockReady = caps and Proto.CAP_UNLOCK != 0
+            when {
+              !unlockReady -> Toast.makeText(context, "Install Lock screen control service in PC Settings", Toast.LENGTH_LONG).show()
+              !DeviceAuth.available(context) -> Toast.makeText(context, "Set a phone screen lock first", Toast.LENGTH_SHORT).show()
+              !hasUnlockSecret -> {
+                (activity as? MainActivity)?.promptAuth("Save Windows PIN / password", "Verify with your phone's lock") { r ->
+                  if (r == DeviceAuth.Result.OK) showSetPin = true
+                }
+              }
+              else -> {
+                (activity as? MainActivity)?.promptAuth("Unlock ${pc?.name ?: "PC"}", "Use fingerprint to unlock your PC") { r ->
+                  if (r == DeviceAuth.Result.OK) {
+                    val secret = app.prefs.loadUnlockSecret()
+                    if (secret != null) {
+                      conn.unlock(secret)
+                      secret.fill(0)
+                    } else {
+                      showSetPin = true
+                    }
+                  }
+                }
+              }
+            }
+          }) {
+            Icon(Icons.Filled.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Unlock PC")
+          }
+        }
+      }
+    }
+    if (showSetPin && pc != null) {
+      SetPcPinDialog(
+        pcName = pc!!.name,
+        hasExisting = hasUnlockSecret,
+        onDismiss = { showSetPin = false },
+        onSaved = {
+          val secret = app.prefs.loadUnlockSecret()
+          if (secret != null) {
+            conn.unlock(secret)
+            secret.fill(0)
+          }
+        },
+      )
     }
     ScreenDock(
       Modifier.fillMaxSize()
@@ -1255,7 +1211,11 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
     val left = low.filter { it.centerX() < constraints.maxWidth / 2 }.maxOfOrNull { it.right } ?: 0
     val right = low.filter { it.centerX() >= constraints.maxWidth / 2 }.maxOfOrNull { constraints.maxWidth - it.left } ?: 0
     with(LocalDensity.current) {
-      ScreenKeyboard(Modifier.fillMaxWidth().height(height.toDp()).padding(start = left.toDp(), end = right.toDp()))
+      ScreenKeyboard(
+        Modifier.fillMaxWidth().height(height.toDp()).padding(start = left.toDp(), end = right.toDp()),
+        onExit = { keysOn = false },
+        onPhoneKeys = { keysOn = false; typing = true },
+      )
     }
   }
   }
@@ -1287,7 +1247,7 @@ private fun VideoSurface(onSurface: (Surface?) -> Unit) {
 
 /** Minimalistic floating typing pill at the top of screen view; disappears when dismissed. */
 @Composable
-private fun QuickTyping(modifier: Modifier, onDismiss: () -> Unit) {
+private fun QuickTyping(modifier: Modifier, onSwapToQwerty: () -> Unit, onDismiss: () -> Unit) {
   val conn = app.conn
   val mark = "​"
   var value by remember { mutableStateOf(TextFieldValue(mark, TextRange(1))) }
@@ -1336,6 +1296,9 @@ private fun QuickTyping(modifier: Modifier, onDismiss: () -> Unit) {
       }
       IconButton(onClick = { conn.tap(Vk.ENTER); onDismiss() }, modifier = Modifier.size(30.dp)) {
         Icon(Icons.AutoMirrored.Filled.KeyboardReturn, "Enter", tint = Color.White, modifier = Modifier.size(16.dp))
+      }
+      IconButton(onClick = onSwapToQwerty, modifier = Modifier.size(30.dp)) {
+        Icon(Icons.Filled.Keyboard, "Switch to QWERTY PC keyboard", tint = Color.White, modifier = Modifier.size(16.dp))
       }
       IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
         Icon(Icons.Filled.Close, "Close keyboard", tint = Color(0xAAFFFFFF), modifier = Modifier.size(16.dp))
