@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -84,7 +85,7 @@ private class Aim(context: Context) {
   fun start() {
     if (on) return
     on = true
-    motion.start()
+    if (useGyro && motion.available) motion.start()
     send(true)
   }
 
@@ -95,7 +96,16 @@ private class Aim(context: Context) {
     send(false)
   }
 
-  private fun send(show: Boolean) {
+  @Volatile var useGyro = true
+
+  fun drag(dxNorm: Float, dyNorm: Float) {
+    LaserSpot.x = (LaserSpot.x + dxNorm * style.speed).coerceIn(0f, 1f)
+    LaserSpot.y = (LaserSpot.y + dyNorm * style.speed).coerceIn(0f, 1f)
+    val now = SystemClock.uptimeMillis()
+    if (now - sentAt >= 12) { sentAt = now; send(true) }
+  }
+
+  fun send(show: Boolean) {
     val s = style
     app.conn.laser(show, (LaserSpot.x * 65535).roundToInt(), (LaserSpot.y * 65535).roundToInt(), s.size, s.argb(), s.ring)
   }
@@ -116,17 +126,23 @@ internal fun LaserPointer() {
   aim.style = style
   var held by remember { mutableStateOf(false) }
   var locked by remember { mutableStateOf(false) }
+  var airAim by remember { mutableStateOf(aim.available) }
+  aim.useGyro = airAim && aim.available
   val haptic by rememberUpdatedState(rememberHaptic())
   val active = held || locked
 
   SectionTitle("Laser pointer")
-  if (!aim.available) {
-    Note("This phone has no gyroscope, so it can't point in the air.")
-    return
-  }
-  DisposableEffect(active) {
+  DisposableEffect(active, airAim) {
     if (active) aim.start()
     onDispose { aim.stop() }
+  }
+  androidx.compose.runtime.LaunchedEffect(active, airAim) {
+    if (active && (!airAim || !aim.available)) {
+      while (true) {
+        aim.send(true)
+        kotlinx.coroutines.delay(250)
+      }
+    }
   }
   // Leaving the app must not leave a circle on the slides.
   LifecycleStartEffect(Unit) { onStopOrDispose { locked = false; held = false; aim.stop() } }
@@ -136,22 +152,36 @@ internal fun LaserPointer() {
     Modifier.fillMaxWidth().height(150.dp)
       .then(if (active) Modifier.neuPressed(Ui.SurfaceRadius) else Modifier.neuRaised(Ui.SurfaceRadius, elevation = 5.dp))
       .clip(shape)
-      .semantics { contentDescription = "Hold and move the phone to point" }
+      .semantics { contentDescription = "Hold and drag or move the phone to point" }
       .pointerInput(Unit) {
         awaitEachGesture {
-          awaitFirstDown().consume()
+          val down = awaitFirstDown()
+          down.consume()
+          var lastPos = down.position
           held = true
           haptic()
+          aim.send(true)
           try {
-            // The thumb drifts while the arm moves: keep every move, or the page would scroll and
-            // the pointer would let go.
+            // Keep every move so the page does not scroll while dragging the laser.
             while (true) {
               val ev = awaitPointerEvent()
+              val moved = ev.changes.firstOrNull { it.pressed }
+              if (moved != null && lastPos != Offset.Unspecified) {
+                val dx = moved.position.x - lastPos.x
+                val dy = moved.position.y - lastPos.y
+                if (dx != 0f || dy != 0f) {
+                  val w = size.width.coerceAtLeast(1).toFloat()
+                  val h = size.height.coerceAtLeast(1).toFloat()
+                  aim.drag(dx / w, dy / h)
+                }
+                lastPos = moved.position
+              }
               ev.changes.forEach { it.consume() }
               if (ev.changes.none { it.pressed }) break
             }
           } finally {
             held = false
+            if (!locked) aim.send(false)
           }
         }
       },
@@ -159,13 +189,24 @@ internal fun LaserPointer() {
   ) {
     val c = Color(style.argb())
     val rim = Color(0xFF000000.toInt() or LaserColors[style.color.coerceIn(0, LaserColors.lastIndex)])
+    val hint = when {
+      active && airAim && aim.available -> "Move phone or drag to point"
+      active -> "Drag to point"
+      airAim && aim.available -> "Hold and move phone, or drag"
+      else -> "Touch and drag to point"
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
       Box(Modifier.size((style.size / 9f + 18f).dp).background(if (style.ring) Color.Transparent else c, CircleShape).border(2.dp, rim, CircleShape))
-      Text(if (active) "Move the phone to point" else "Hold and move the phone", color = if (active) Jn.White else Jn.Muted, style = MaterialTheme.typography.bodyMedium)
+      Text(hint, color = if (active) Jn.White else Jn.Muted, style = MaterialTheme.typography.bodyMedium)
     }
   }
   Column(Modifier.fillMaxWidth().neuRaised(Ui.KeyRadius, elevation = 4.dp).clip(RoundedCornerShape(Ui.KeyRadius)).padding(horizontal = 14.dp, vertical = 8.dp)) {
     Toggle("Keep it on without holding", locked) { locked = it }
+    if (aim.available) {
+      Toggle("Air aiming (gyroscope)", airAim) { airAim = it }
+    } else {
+      Note("No gyroscope on this phone; touch drag is active.", Modifier.padding(vertical = 4.dp))
+    }
     Text(
       "Move it to the middle of the screen",
       Modifier.fillMaxWidth().clickable { haptic(); LaserSpot.x = 0.5f; LaserSpot.y = 0.5f }.padding(vertical = 10.dp),

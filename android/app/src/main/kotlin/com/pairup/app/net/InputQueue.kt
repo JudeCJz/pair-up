@@ -168,9 +168,9 @@ class InputQueue(private val nextNumber: () -> Int) {
   }
 
   companion object {
-    const val PRESS_MS = 1500L
+    const val PRESS_MS = 3500L
     const val KEEP_MS = 5000L
-    const val REBASE_MS = 2000L
+    const val REBASE_MS = 5000L
     private const val PACE_MS = 4L
     private const val RELAY_PACE_MS = 12L
     private const val ASK_MS = 40L

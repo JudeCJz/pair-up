@@ -14,6 +14,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** A shell running on the PC. [last] = its last line of text, [onPc] = also open in a window there. */
 data class TermSession(val id: Int, val shell: Int, val onPc: Boolean, val minutes: Int, val last: String)
 
+/** A running terminal window on the PC that can be attached (snatched) via op 15/16. */
+data class PcTerminal(val pid: Int, val kind: Int, val title: String)
+
 /**
  * The phone's view of the PC's shells (stream kind 29). The shells live on the PC: leaving the
  * page, locking the phone or losing the link only closes this view, and [resume] opens the same
@@ -62,6 +65,21 @@ object Terminal {
     Thread({ run(c, v, id, shell) }, "pairup-term").apply { isDaemon = true }.start()
   }
 
+  /** Attaches to an existing running terminal on the PC by [pid] (op 16). */
+  fun snatchPcTerminal(context: Context, pid: Int, cols: Int = size.first, rows: Int = size.second) {
+    detach()
+    current.value = 0
+    size = cols to rows
+    val v = View()
+    view = v
+    note.value = null
+    synchronized(lock) { screen = TermScreen(size.first, size.second) }
+    version.value++
+    state.value = State.CONNECTING
+    val c = context.applicationContext
+    Thread({ run(c, v, 0, 0, snatchPid = pid) }, "pairup-term").apply { isDaemon = true }.start()
+  }
+
   /** Closes the view; the shell goes on. */
   fun detach() {
     val v = view ?: return
@@ -83,7 +101,7 @@ object Terminal {
     view?.out?.offer(le(5).put(2).putShort(cols.toShort()).putShort(rows.toShort()).array())
   }
 
-  private fun run(context: Context, v: View, wanted: Int, shell: Int) {
+  private fun run(context: Context, v: View, wanted: Int, shell: Int, snatchPid: Int = 0) {
     var id = wanted
     var tries = 0
     while (!v.gone) {
@@ -95,8 +113,11 @@ object Terminal {
         s.setReadTimeout(15_000)
         val (c, r) = size
         s.send(
-          if (id != 0) le(9).put(12).putInt(id).putShort(c.toShort()).putShort(r.toShort()).array()
-          else le(6).put(11).put(shell.toByte()).putShort(c.toShort()).putShort(r.toShort()).array(),
+          when {
+            id != 0 -> le(9).put(12).putInt(id).putShort(c.toShort()).putShort(r.toShort()).array()
+            snatchPid != 0 -> le(9).put(16).putInt(snatchPid).putShort(c.toShort()).putShort(r.toShort()).array()
+            else -> le(6).put(11).put(shell.toByte()).putShort(c.toShort()).putShort(r.toShort()).array()
+          },
         )
         val f = s.recv()
         answered = true
@@ -219,6 +240,24 @@ object Terminal {
   fun end(context: Context, id: Int): Boolean = command(context, 13, id).also { refresh(context) }
 
   fun showOnPc(context: Context, id: Int): Boolean = command(context, 14, id).also { refresh(context) }
+
+  /** Lists running terminal processes on the PC (op 15). */
+  fun listPcTerminals(context: Context): List<PcTerminal> =
+    ask(context, byteArrayOf(15)) { r ->
+      if (r.isEmpty()) throw IOException("Couldn't list PC terminals")
+      if (r[0].toInt() == -1) throw IOException("Terminal is turned off in Pair Up on this PC")
+      if (r[0].toInt() != 0) throw IOException("Couldn't list PC terminals")
+      if (r.size < 2) return@ask emptyList()
+      val bb = ByteBuffer.wrap(r).order(ByteOrder.LITTLE_ENDIAN)
+      bb.position(2)
+      val count = r[1].toInt() and 0xFF
+      List(count) {
+        val pid = bb.int
+        val kind = bb.get().toInt() and 0xFF
+        val title = RequestClient.str(bb, r)
+        PcTerminal(pid, kind, title)
+      }
+    }
 
   private fun command(context: Context, op: Int, id: Int): Boolean =
     runCatching { ask(context, le(5).put(op.toByte()).putInt(id).array()) { it.firstOrNull()?.toInt() == 0 } }.getOrDefault(false)

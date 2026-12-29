@@ -391,7 +391,7 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
         },
         title = { if (barTitle.isNotEmpty()) TabHeader(barTitle) },
         actions = {
-          if (!floating) SearchButton(searchIn)
+          SearchButton(searchIn)
           PcButton(state, onClick = { ClickSound.play(ClickTone.SOFT); showSheet = true })
           IconButton(onClick = { ClickSound.play(ClickTone.ACTION); showSettings = true }) {
             Icon(Icons.Filled.Settings, contentDescription = "Settings")
@@ -400,31 +400,36 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
       )
     },
     bottomBar = {
-      TabBar(
-        tabs + MORE_TAB,
-        active = tab,
-        modifier = Modifier.background(Jn.Black).navigationBarsPadding(),
-        onLongClick = { ClickSound.play(ClickTone.ACTION); editTabs = true },
-      ) { key ->
-        ClickSound.play(ClickTone.TAB)
-        val target = pages.indexOf(key)
-        when {
-          target < 0 -> openPage(key)
-          target != pagerState.currentPage -> {
-            pendingPillTarget = target
-            tab = key
-            scope.launch {
-              try {
-                pagerState.animateScrollToPage(target)
-              } finally {
-                if (pendingPillTarget == target) pendingPillTarget = -1
+      val hideTabBar = (morePage ?: tab) == "touchpad" && com.pairup.app.ui.screens.TouchpadNav.keyboardOpen
+      if (!hideTabBar) {
+        TabBar(
+          tabs + MORE_TAB,
+          active = tab,
+          modifier = Modifier.background(Jn.Black).navigationBarsPadding(),
+          onLongClick = { ClickSound.play(ClickTone.ACTION); editTabs = true },
+        ) { key ->
+          ClickSound.play(ClickTone.TAB)
+          val target = pages.indexOf(key)
+          when {
+            target < 0 -> openPage(key)
+            target != pagerState.currentPage -> {
+              pendingPillTarget = target
+              tab = key
+              scope.launch {
+                try {
+                  pagerState.animateScrollToPage(target)
+                } finally {
+                  if (pendingPillTarget == target) pendingPillTarget = -1
+                }
               }
             }
+            // Its tab again: from a page in More back to the tools.
+            tab == key && key == MORE_TAB -> MoreNav.page = null
+            else -> tab = key
           }
-          // Its tab again: from a page in More back to the tools.
-          tab == key && key == MORE_TAB -> MoreNav.page = null
-          else -> tab = key
         }
+      } else {
+        Spacer(Modifier.background(Jn.Black).navigationBarsPadding())
       }
     },
   ) { padding ->
@@ -452,19 +457,17 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
           }
         }
         if (subAction != null) {
-          Surface(
-            shape = RoundedCornerShape(999.dp),
-            color = Color(0xE6181A20),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Jn.Border),
+          Box(
             modifier = Modifier
               .align(Alignment.BottomEnd)
-              .padding(end = 14.dp, bottom = 14.dp),
+              .padding(end = 14.dp, bottom = 14.dp)
+              .neuRaised(999.dp, elevation = 6.dp, color = Jn.Card)
+              .clip(RoundedCornerShape(999.dp)),
           ) {
             Row(
               Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
               verticalAlignment = Alignment.CenterVertically,
             ) {
-              SearchButton(searchIn)
               subAction()
             }
           }
@@ -637,36 +640,7 @@ private fun ConnectionSheet(pc: SavedPc, state: LinkState, onDismiss: () -> Unit
       Gap(8)
       HorizontalDivider(Modifier.padding(horizontal = 24.dp))
       SavedPcsList(current = pc, state = state, onPicked = onDismiss)
-      // ListItem has its own 16dp inset; 8dp more lines it up with the 24dp header.
-      val inset = Modifier.padding(horizontal = 8.dp)
-      ListItem(modifier = inset, headlineContent = { Text("Address") }, supportingContent = { Text(pc.host) })
-      ListItem(
-        modifier = inset,
-        headlineContent = { Text("Gamepad") },
-        supportingContent = {
-          Text(
-            when {
-              !online -> "Unknown until connected"
-              caps and Proto.CAP_GAMEPAD != 0 -> "Ready"
-              else -> "Driver missing on the PC. Right-click the tray icon, then \"Gamepad: install driver\"."
-            },
-          )
-        },
-      )
-      ListItem(
-        modifier = inset,
-        headlineContent = { Text("Power controls") },
-        supportingContent = {
-          Text(
-            when {
-              !online -> "Unknown until connected"
-              caps and Proto.CAP_POWER != 0 -> "Allowed"
-              else -> "Turned off on the PC. Tick \"$POWER_LABEL\" in its tray menu."
-            },
-          )
-        },
-      )
-      Gap(8)
+      Gap(12)
       FlowRow(Modifier.padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         val userOff by app.conn.userDisconnected.collectAsState()
         OutlinedButton(onClick = { app.conn.start(pc); onDismiss() }) { Text(if (userOff) "Connect" else "Reconnect") }

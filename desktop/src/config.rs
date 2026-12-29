@@ -91,6 +91,10 @@ pub fn relay_address(copied: &str) -> Option<String> {
     (host.ends_with(".workers.dev") && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.')).then(|| u.clone())
 }
 
+pub fn normalize_device_name(name: &str) -> String {
+    name.trim().to_ascii_lowercase()
+}
+
 /// %APPDATA%\PairUp, where the settings, the chat and the local API's address live.
 pub fn dir() -> PathBuf {
     let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
@@ -162,11 +166,29 @@ impl Config {
                 _ => {}
             }
         }
+        cfg.dedup_devices();
         cfg
+    }
+
+    /// Keeps only the latest entry per normalized (trimmed, case-insensitive) device name.
+    pub fn dedup_devices(&mut self) -> bool {
+        let before = self.devices.len();
+        let mut seen = std::collections::HashSet::new();
+        let mut kept = Vec::with_capacity(self.devices.len());
+        for d in self.devices.drain(..).rev() {
+            let key = normalize_device_name(&d.name);
+            if seen.insert(key) {
+                kept.push(d);
+            }
+        }
+        kept.reverse();
+        self.devices = kept;
+        self.devices.len() != before
     }
 
     pub fn load() -> Config {
         let mut had_plaintext = false;
+        let mut had_dups = false;
         let mut cfg = match std::fs::read_to_string(path()) {
             Ok(text) => {
                 had_plaintext = text.lines().any(|l| {
@@ -174,11 +196,14 @@ impl Config {
                         .and_then(|v| v.split('|').nth(1))
                         .is_some_and(|k| !k.starts_with(crate::dpapi::PREFIX_USER) && !k.starts_with(crate::dpapi::PREFIX_MACHINE))
                 });
-                Config::parse(&text)
+                let line_devices = text.lines().filter(|l| l.starts_with("device=")).count();
+                let parsed = Config::parse(&text);
+                had_dups = parsed.devices.len() < line_devices;
+                parsed
             }
             Err(_) => Config { first_run: true, setup: 1, ..Config::empty() },
         };
-        let mut dirty = had_plaintext;
+        let mut dirty = had_plaintext || had_dups;
         if cfg.relay_id.is_empty() {
             cfg.relay_id = new_qr_code();
             dirty = true;
@@ -228,6 +253,7 @@ impl Config {
         if !found {
             cfg.power_allowed = false;
         }
+        cfg.dedup_devices();
         cfg
     }
 
@@ -324,5 +350,16 @@ mod tests {
         assert_eq!(super::normalize_relay_url("  wss://relay.example.com/  "), "wss://relay.example.com");
         let c = Config::parse("pin=1234\nrelay_url=HTTPS://my-worker.workers.dev/\n");
         assert_eq!(c.relay_url, "wss://my-worker.workers.dev");
+    }
+
+    #[test]
+    fn dedups_devices_by_normalized_name() {
+        let c = Config::parse(&format!(
+            "device=0000000000000001|{KEY}|Pixel 8\ndevice=0000000000000002|{KEY}|iPhone\ndevice=0000000000000003|{KEY}|  pixel 8 \n"
+        ));
+        assert_eq!(c.devices.len(), 2);
+        assert_eq!(c.devices[0].token, 2);
+        assert_eq!(c.devices[1].token, 3);
+        assert_eq!(c.devices[1].name, "  pixel 8 ");
     }
 }

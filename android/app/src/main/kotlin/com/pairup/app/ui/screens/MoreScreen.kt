@@ -30,9 +30,11 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -63,6 +65,8 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Speaker
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
@@ -160,16 +164,16 @@ fun MoreScreen(onOpen: (String) -> Unit, onEditTabs: () -> Unit) {
   fun open(key: String) = if (key == "pc_camera") takePcPhoto() else onOpen(key)
   val tabs by com.pairup.app.ui.app.prefs.mainTabs.collectAsState()
   val order by com.pairup.app.ui.app.prefs.moreOrder.collectAsState()
-  val shown = order.filter { it !in tabs }
-  // Square tiles first, then the cards that open up: like that everything lines up, whatever the order.
-  val tiles = shown.filter { it !in WIDE }
-  val cards = shown.filter { it in WIDE }
+  val moreHidden by com.pairup.app.ui.app.prefs.moreHidden.collectAsState()
+  var editHidden by remember { mutableStateOf(false) }
+  var showStatsDetail by remember { mutableStateOf(false) }
+  val shown = order.filter { it !in tabs && it !in moreHidden }
   fun moved(list: List<String>, from: Int, to: Int) = list.toMutableList().apply { add(to, removeAt(from)) }
   val scroll = rememberScrollState()
   LaunchedEffect(MoreNav.pending) {
     val key = MoreNav.pending ?: return@LaunchedEffect
     MoreNav.pending = null
-    if (key in WIDE) scroll.animateScrollTo(scroll.maxValue) else open(key)
+    open(key)
   }
   Column(
     Modifier.fillMaxSize().verticalScroll(scroll).padding(Ui.ScreenPadding),
@@ -179,15 +183,29 @@ fun MoreScreen(onOpen: (String) -> Unit, onEditTabs: () -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
       val line = stats?.let { s ->
         listOfNotNull(
-          "CPU ${s.cpu}%", "RAM ${s.ramPercent}%",
-          s.gpu?.let { "GPU $it%" }, s.gpuTemp?.let { "$it°C" },
+          "CPU ${s.cpu}%" + (s.cpuTemp?.let { " $it°C" } ?: ""),
+          "RAM ${s.ramPercent}%",
+          if (s.gpu != null || s.gpuTemp != null) {
+            "GPU " + listOfNotNull(s.gpu?.let { "$it%" }, s.gpuTemp?.let { "$it°C" }).joinToString(" ")
+          } else null,
           s.battery?.let { "BAT $it%" + if (s.charging) "+" else "" },
         ).joinToString("  ")
       }
       Text(
-        line ?: "Tools", Modifier.weight(1f), fontFamily = com.pairup.app.ui.dotFamily(), style = MaterialTheme.typography.titleMedium,
-        maxLines = 1, autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 16.sp),
+        line ?: "Tools",
+        Modifier.weight(1f).clickable(enabled = stats != null) { showStatsDetail = !showStatsDetail },
+        fontFamily = com.pairup.app.ui.dotFamily(),
+        style = MaterialTheme.typography.titleMedium,
+        maxLines = 1,
+        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 16.sp),
       )
+      androidx.compose.material3.IconButton(onClick = { ClickSound.play(ClickTone.SOFT); editHidden = true }) {
+        Icon(
+          if (moreHidden.isNotEmpty()) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+          "Show or hide tools",
+          tint = if (moreHidden.isNotEmpty()) Jn.Red else Jn.White,
+        )
+      }
       androidx.compose.material3.IconButton(onClick = { ClickSound.play(ClickTone.SOFT); onEditTabs() }) {
         Icon(Icons.Filled.Edit, "Choose the main tabs", tint = Jn.White)
       }
@@ -202,33 +220,102 @@ fun MoreScreen(onOpen: (String) -> Unit, onEditTabs: () -> Unit) {
         )
       }
     }
-    val moveTile = { a: Int, b: Int -> com.pairup.app.ui.app.prefs.setMoreOrder(moved(tiles, a, b) + cards + tabs) }
+    if (showStatsDetail) {
+      stats?.let { s ->
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .neuRaised(Ui.KeyRadius, elevation = 3.dp, color = Jn.Card)
+            .clip(RoundedCornerShape(Ui.KeyRadius))
+            .clickable { showStatsDetail = false }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+              "CPU: ${s.cpu}%${s.cpuTemp?.let { " ($it°C)" } ?: ""}",
+              color = Jn.White,
+              style = MaterialTheme.typography.labelMedium,
+            )
+            Text(
+              "GPU: ${s.gpu?.let { "$it%" } ?: "N/A"}${s.gpuTemp?.let { " ($it°C)" } ?: ""}",
+              color = Jn.White,
+              style = MaterialTheme.typography.labelMedium,
+            )
+          }
+          Column(verticalArrangement = Arrangement.spacedBy(2.dp), horizontalAlignment = Alignment.End) {
+            val usedGb = "%.1f".format(s.ramUsedMb / 1024f)
+            val totalGb = "%.0f".format(s.ramTotalMb / 1024f)
+            Text("RAM: ${s.ramPercent}% ($usedGb/$totalGb GB)", color = Jn.White, style = MaterialTheme.typography.labelMedium)
+            Text(
+              s.battery?.let { "Battery: $it%${if (s.charging) " (charging)" else ""}" } ?: "Battery: AC",
+              color = Jn.White,
+              style = MaterialTheme.typography.labelMedium,
+            )
+          }
+        }
+      }
+    }
+    val moveItem = { a: Int, b: Int ->
+      com.pairup.app.ui.app.prefs.setMoreOrder(moved(shown, a, b) + tabs + moreHidden.filter { it !in tabs })
+    }
     if (list) {
-      ReorderableColumn(tiles, onMove = moveTile, verticalArrangement = Arrangement.spacedBy(8.dp)) { _, key, dragging ->
+      ReorderableColumn(shown, onMove = moveItem, verticalArrangement = Arrangement.spacedBy(8.dp)) { _, key, dragging ->
         androidx.compose.runtime.key(key) {
           ToolRow(moreIcon(key), if (key == "pc_camera" && pcCameraBusy) "Taking a photo…" else com.pairup.app.data.Prefs.MORE_ITEM_LABELS[key] ?: key, dragging) { open(key) }
         }
       }
     } else {
-      ReorderableGrid(tiles, onMove = moveTile) { key, dragging ->
+      ReorderableGrid(shown, onMove = moveItem) { key, dragging ->
         Tile(moreIcon(key), if (key == "pc_camera" && pcCameraBusy) "Taking…" else toolName(key), dragging) { open(key) }
       }
     }
-    ReorderableColumn(
-      cards,
-      onMove = { a, b -> com.pairup.app.ui.app.prefs.setMoreOrder(tiles + moved(cards, a, b) + tabs) },
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-      handle = 56.dp,
-    ) { _, key, _ ->
-      androidx.compose.runtime.key(key) {
-        when (key) {
-          "media" -> MediaCard()
-          "speaker" -> SpeakerCard()
-          "clipboard" -> ClipboardCard(onOpenHistory = { clipboardHistory = it })
+  }
+  if (editHidden) {
+    val moreItems = order.filter { it !in tabs }
+    androidx.compose.material3.AlertDialog(
+      onDismissRequest = { editHidden = false },
+      containerColor = Jn.Dialog,
+      titleContentColor = Jn.White,
+      title = { Text("Show or hide tools") },
+      text = {
+        Column(
+          Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+          verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+          moreItems.forEach { key ->
+            val hidden = key in moreHidden
+            val label = com.pairup.app.data.Prefs.MORE_ITEM_LABELS[key] ?: key
+            Row(
+              Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { com.pairup.app.ui.app.prefs.setMoreHidden(key, !hidden) }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Icon(moreIcon(key), null, tint = if (hidden) Jn.Muted else Jn.White, modifier = Modifier.size(18.dp))
+              Spacer(Modifier.width(12.dp))
+              Text(label, color = if (hidden) Jn.Muted else Jn.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+              Icon(
+                if (hidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                if (hidden) "Show $label" else "Hide $label",
+                tint = if (hidden) Jn.Muted else Jn.White,
+                modifier = Modifier.size(20.dp),
+              )
+            }
+          }
         }
-      }
-    }
-    Note("Hold a tool and drag it to rearrange. The pencil above chooses the main tabs.")
+      },
+      confirmButton = {
+        TextButton(onClick = { editHidden = false }) { Text("Done", color = Jn.White) }
+      },
+      dismissButton = {
+        if (moreHidden.isNotEmpty()) {
+          TextButton(onClick = { com.pairup.app.ui.app.prefs.resetMoreHidden() }) { Text("Reset", color = Jn.Red) }
+        }
+      },
+    )
   }
   pcPhotoPreview?.let { img ->
     androidx.compose.material3.AlertDialog(
@@ -297,14 +384,15 @@ private fun ClipboardTab() {
   val scope = rememberCoroutineScope()
   val cm = remember(context) { context.getSystemService(ClipboardManager::class.java) }
   var items by remember { mutableStateOf<List<String>>(emptyList()) }
+  var loaded by remember { mutableStateOf(false) }
   var note by remember { mutableStateOf<String?>(null) }
   var busy by remember { mutableStateOf(false) }
   fun load() {
     scope.launch {
       busy = true
       runCatching { withContext(Dispatchers.IO) { Streams.getPcClipboardHistory(context) } }
-        .onSuccess { items = it; note = null }
-        .onFailure { note = if (it is Streams.NotPaired) "Pair with a PC first." else "Can't reach the PC" }
+        .onSuccess { items = it; note = null; loaded = true }
+        .onFailure { note = if (it is Streams.NotPaired) "Pair with a PC first." else "Can't reach the PC"; loaded = true }
       busy = false
     }
   }
@@ -345,15 +433,21 @@ private fun ClipboardTab() {
     }
     note?.let { Note(it, Modifier.padding(horizontal = Ui.ScreenPadding, vertical = 6.dp)) }
     Box(Modifier.weight(1f).fillMaxWidth()) {
-      ClipboardHistoryScreen(
-        items = items, onBack = {},
-        onCopy = { entry ->
-          ClickSound.play(ClickTone.SOFT)
-          cm?.setPrimaryClip(ClipData.newPlainText("From PC", entry))
-          Toast.makeText(context, "Copied to phone", Toast.LENGTH_SHORT).show()
-        },
-        onRefresh = ::load,
-      )
+      if (!loaded && items.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+          CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+      } else {
+        ClipboardHistoryScreen(
+          items = items, onBack = {},
+          onCopy = { entry ->
+            ClickSound.play(ClickTone.SOFT)
+            cm?.setPrimaryClip(ClipData.newPlainText("From PC", entry))
+            Toast.makeText(context, "Copied to phone", Toast.LENGTH_SHORT).show()
+          },
+          onRefresh = ::load,
+        )
+      }
     }
   }
 }
@@ -409,6 +503,7 @@ private fun Tile(icon: ImageVector, name: String, dragging: Boolean, onClick: ()
   Column(
     Modifier
       .fillMaxSize()
+      .aspectRatio(1f)
       .neuRaised(Ui.KeyRadius, elevation = if (dragging) 8.dp else 4.dp, color = if (dragging) Jn.Raised else Jn.Card)
       .clip(RoundedCornerShape(Ui.KeyRadius))
       .clickable(onClick = onClick)
@@ -707,10 +802,12 @@ private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
                 busy = false
               }
             },
-          ) { Text("View PC clipboard history") }
-          if (busy) {
-            Spacer(Modifier.height(8.dp))
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+          ) {
+            if (busy) {
+              CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+              Spacer(Modifier.width(8.dp))
+            }
+            Text("View PC clipboard history")
           }
           result?.let {
             Spacer(Modifier.height(8.dp))
@@ -769,7 +866,7 @@ private fun ClipboardHistoryScreen(
         contentPadding = PaddingValues(Ui.ScreenPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp),
       ) {
-        itemsIndexed(filtered, key = { _, pair -> pair.index }) { _, (idx, entry) ->
+        itemsIndexed(filtered, key = { _, pair -> "${pair.index}:${pair.value.hashCode()}" }) { _, (idx, entry) ->
           val expanded = expandedIdx == idx
           NeuCard(onClick = { onCopy(entry) }, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

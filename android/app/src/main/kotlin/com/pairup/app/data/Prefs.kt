@@ -333,6 +333,21 @@ class Prefs(context: Context) {
     _moreOrder.value = norm
     sp.edit().putString("more_order", norm.joinToString(",")).apply()
   }
+
+  private val _moreHidden = MutableStateFlow(
+    sp.getString("more_hidden", null)?.split(',')?.filter { it in MORE_ITEM_LABELS }?.toSet().orEmpty(),
+  )
+  val moreHidden: StateFlow<Set<String>> = _moreHidden.asStateFlow()
+  fun setMoreHidden(key: String, hidden: Boolean) {
+    if (key !in MORE_ITEM_LABELS) return
+    val next = if (hidden) _moreHidden.value + key else _moreHidden.value - key
+    _moreHidden.value = next
+    sp.edit().putString("more_hidden", next.joinToString(",")).apply()
+  }
+  fun resetMoreHidden() {
+    _moreHidden.value = emptySet()
+    sp.edit().remove("more_hidden").apply()
+  }
   // /v1.4 A prefs
 
   private val _laser = MutableStateFlow(

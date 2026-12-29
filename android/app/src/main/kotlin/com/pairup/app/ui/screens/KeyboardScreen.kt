@@ -89,7 +89,7 @@ private const val REPEAT_EVERY_MS = 55L
  * - hold it while pressing other keys = a normal chord (Ctrl+C with two fingers),
  * - long press on its own = locked down (lit red) until tapped again; keys pressed meanwhile combine with it.
  */
-private class Modifiers(private val conn: Connection) {
+private class Modifiers(private val conn: Connection, private val localOnly: Boolean = false) {
   val state = mutableStateMapOf<Int, Mod>().apply { Vk.modifiers.forEach { put(it, Mod.OFF) } }
   /** Modifiers a finger is on right now (so Shift held shows the shifted labels). */
   val pressed = mutableStateMapOf<Int, Boolean>()
@@ -103,7 +103,7 @@ private class Modifiers(private val conn: Connection) {
       unlocking.add(vk) // the tap that unlocks it; released on lift
       return
     }
-    conn.keyDown(vk)
+    if (!localOnly) conn.keyDown(vk)
     used[vk] = false
   }
 
@@ -142,6 +142,7 @@ private class Modifiers(private val conn: Connection) {
    */
   private fun release(vk: Int, suppressMenu: Boolean = used[vk] != true) {
     state[vk] = Mod.OFF
+    if (localOnly) return
     if ((vk == Vk.WIN || vk == Vk.ALT) && suppressMenu && used[vk] != true) {
       conn.keyDown(VK_NONE)
       conn.keyUp(VK_NONE)
@@ -150,44 +151,112 @@ private class Modifiers(private val conn: Connection) {
   }
 }
 
-private class KeyboardModel(private val conn: Connection) {
-  val mods = Modifiers(conn)
+private class KeyboardModel(private val conn: Connection, private val onTermInput: ((String) -> Unit)? = null) {
+  val mods = Modifiers(conn, localOnly = onTermInput != null)
   var caps by mutableStateOf(false)
     private set
   private val held = LinkedHashSet<Int>()
 
   val shift get() = mods.state[Vk.SHIFT] == Mod.LOCKED || mods.pressed[Vk.SHIFT] == true
+  val ctrl get() = mods.state[Vk.CTRL] == Mod.LOCKED || mods.pressed[Vk.CTRL] == true
+  val alt get() = mods.state[Vk.ALT] == Mod.LOCKED || mods.pressed[Vk.ALT] == true
 
   fun down(vk: Int) {
     held.add(vk)
-    conn.keyDown(vk)
+    val term = onTermInput
+    if (term != null) {
+      vkToTermSeq(vk, shift, ctrl, alt, caps)?.let(term)
+    } else {
+      conn.keyDown(vk)
+    }
   }
 
   fun repeat(vk: Int) {
-    if (vk in held) conn.keyDown(vk)
+    if (vk !in held) return
+    val term = onTermInput
+    if (term != null) {
+      vkToTermSeq(vk, shift, ctrl, alt, caps)?.let(term)
+    } else {
+      conn.keyDown(vk)
+    }
   }
 
   fun up(vk: Int) {
     if (!held.remove(vk)) return
-    conn.keyUp(vk)
+    if (onTermInput == null) conn.keyUp(vk)
     mods.afterKey()
   }
 
   fun capsDown() {
     held.add(Vk.CAPS)
-    conn.keyDown(Vk.CAPS)
+    if (onTermInput == null) conn.keyDown(Vk.CAPS)
     caps = !caps
   }
 
   fun capsUp() {
-    if (held.remove(Vk.CAPS)) conn.keyUp(Vk.CAPS)
+    if (held.remove(Vk.CAPS) && onTermInput == null) conn.keyUp(Vk.CAPS)
   }
 
   fun releaseAll() {
-    held.toList().forEach { conn.keyUp(it) }
+    if (onTermInput == null) held.toList().forEach { conn.keyUp(it) }
     held.clear()
     mods.releaseAll()
   }
+}
+
+private fun vkToTermSeq(vk: Int, shift: Boolean, ctrl: Boolean, alt: Boolean, caps: Boolean): String? {
+  val seq = when (vk) {
+    in 0x41..0x5A -> {
+      if (ctrl) ((vk - 0x40).toChar()).toString()
+      else {
+        val c = vk.toChar()
+        if (shift xor caps) c.toString() else c.lowercaseChar().toString()
+      }
+    }
+    in 0x30..0x39 -> {
+      if (shift) ")!@#$%^&*("[vk - 0x30].toString() else vk.toChar().toString()
+    }
+    Vk.BACKTICK -> if (shift) "~" else "`"
+    Vk.MINUS -> if (shift) "_" else "-"
+    Vk.PLUS -> if (shift) "+" else "="
+    Vk.LBRACKET -> when { ctrl -> "\u001b"; shift -> "{"; else -> "[" }
+    Vk.RBRACKET -> when { ctrl -> "\u001d"; shift -> "}"; else -> "]" }
+    Vk.BACKSLASH -> when { ctrl -> "\u001c"; shift -> "|"; else -> "\\" }
+    Vk.SEMICOLON -> if (shift) ":" else ";"
+    Vk.QUOTE -> if (shift) "\"" else "'"
+    Vk.COMMA -> if (shift) "<" else ","
+    Vk.PERIOD -> if (shift) ">" else "."
+    Vk.SLASH -> if (shift) "?" else "/"
+    Vk.ENTER -> "\r"
+    Vk.BACK -> "\u007f"
+    Vk.TAB -> if (shift) "\u001b[Z" else "\t"
+    Vk.ESC -> "\u001b"
+    Vk.SPACE -> if (ctrl) "\u0000" else " "
+    Vk.UP -> "\u001b[A"
+    Vk.DOWN -> "\u001b[B"
+    Vk.RIGHT -> "\u001b[C"
+    Vk.LEFT -> "\u001b[D"
+    Vk.HOME -> "\u001b[H"
+    Vk.END -> "\u001b[F"
+    Vk.INSERT -> "\u001b[2~"
+    Vk.DELETE -> "\u001b[3~"
+    Vk.PGUP -> "\u001b[5~"
+    Vk.PGDN -> "\u001b[6~"
+    Vk.f(1) -> "\u001bOP"
+    Vk.f(2) -> "\u001bOQ"
+    Vk.f(3) -> "\u001bOR"
+    Vk.f(4) -> "\u001bOS"
+    Vk.f(5) -> "\u001b[15~"
+    Vk.f(6) -> "\u001b[17~"
+    Vk.f(7) -> "\u001b[18~"
+    Vk.f(8) -> "\u001b[19~"
+    Vk.f(9) -> "\u001b[20~"
+    Vk.f(10) -> "\u001b[21~"
+    Vk.f(11) -> "\u001b[23~"
+    Vk.f(12) -> "\u001b[24~"
+    else -> null
+  } ?: return null
+  return if (alt && !seq.startsWith("\u001b")) "\u001b$seq" else seq
 }
 
 private enum class Kind { KEY, MOD, CAPS }
@@ -242,9 +311,13 @@ private enum class PortraitPage { ABC, SYM, FN }
 
 /** Compact 5-row portrait PC keyboard embedded inside [TouchpadScreen]. */
 @Composable
-internal fun PortraitKeyboard(onRotate: () -> Unit, modifier: Modifier = Modifier) {
+internal fun PortraitKeyboard(
+  onRotate: () -> Unit,
+  modifier: Modifier = Modifier,
+  onTermInput: ((String) -> Unit)? = null,
+) {
   val conn = app.conn
-  val kb = remember { KeyboardModel(conn) }
+  val kb = remember(onTermInput) { KeyboardModel(conn, onTermInput) }
   val state by conn.state.collectAsState()
   var page by remember { mutableStateOf(PortraitPage.ABC) }
 

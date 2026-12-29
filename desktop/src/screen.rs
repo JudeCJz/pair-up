@@ -272,6 +272,20 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                         std::thread::sleep(Duration::from_millis(250));
                         continue;
                     }
+                    Err(e)
+                        if matches!(
+                            e.code(),
+                            DXGI_ERROR_ACCESS_LOST
+                                | DXGI_ERROR_MODE_CHANGE_IN_PROGRESS
+                                | DXGI_ERROR_NOT_CURRENTLY_AVAILABLE
+                                | DXGI_ERROR_SESSION_DISCONNECTED
+                        ) =>
+                    {
+                        // Fullscreen transitions / resolution changes: drop and re-acquire duplicator.
+                        cap = None;
+                        std::thread::sleep(Duration::from_millis(150));
+                        continue;
+                    }
                     Err(e) => return Err(err(e)),
                 };
                 let cursor = cap.as_ref().unwrap().cursor();
@@ -658,7 +672,14 @@ impl Capture {
             match dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(false),
-                Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => {
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        DXGI_ERROR_ACCESS_LOST
+                            | DXGI_ERROR_MODE_CHANGE_IN_PROGRESS
+                            | DXGI_ERROR_NOT_CURRENTLY_AVAILABLE
+                    ) =>
+                {
                     self.dup = None;
                     return Ok(false);
                 }
@@ -937,6 +958,15 @@ impl Capture {
             match dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        DXGI_ERROR_ACCESS_LOST | DXGI_ERROR_MODE_CHANGE_IN_PROGRESS
+                    ) =>
+                {
+                    self.dup = None;
+                    return Ok(None);
+                }
                 Err(e) => return Err(e),
             }
             let mut full: Option<ID3D11Texture2D> = None;

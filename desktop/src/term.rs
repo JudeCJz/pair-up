@@ -9,6 +9,9 @@
 //!                                1 cmd), on_pc u8, age_min u32, last line (u16 len + UTF-8)`; repeatable
 //!   `[13, id u32]`               end it -> `[0]` / `[1]`; repeatable
 //!   `[14, id u32]`               show it in a window on the PC -> `[0]` / `[1]`; repeatable
+//!   `[15]`                       list running laptop consoles -> `[0] count u8`, per item
+//!                                `pid u32, kind u8 (0 PowerShell, 1 cmd, 2 other), title (u16 len + UTF-8)`; repeatable
+//!   `[16, pid u32, cols u16, rows u16]`  snatch/link running laptop console -> `[0, id u32]`, then attached; `[1] + UTF-8 error`
 //!   `[11, shell, cols u16, rows u16]`  new session, `[12, id u32, cols u16, rows u16]` open one
 //!                                -> `[0, id u32]`, then attached; `[1] + UTF-8 error`
 //!   `[0 or 1 = shell, cols, rows]`     1.5.0 phones: attached to a new one that ends with the stream
@@ -45,6 +48,7 @@ struct Pty {
     input: HANDLE,
     output: HANDLE,
     process: HANDLE,
+    pid: u32,
 }
 
 fn coord(cols: u16, rows: u16) -> COORD {
@@ -128,7 +132,7 @@ fn start(cmdline: &str, cols: u16, rows: u16) -> Result<Pty, String> {
             return Err(format!("Can't start the shell (error {e})"));
         }
         CloseHandle(pi.hThread);
-        Ok(Pty { con, input: in_w, output: out_r, process: pi.hProcess })
+        Ok(Pty { con, input: in_w, output: out_r, process: pi.hProcess, pid: pi.dwProcessId })
     }
 }
 
@@ -191,10 +195,12 @@ struct State {
 pub struct Session {
     id: u32,
     shell: u8,
+    pid: u32,
     started: Instant,
     con: usize,
     input: Mutex<usize>,
-    process: usize,
+    snatch_tx: Option<Mutex<std::process::ChildStdin>>,
+    process: Mutex<usize>,
     st: Mutex<State>,
 }
 
@@ -263,10 +269,12 @@ impl Session {
         let s = Arc::new(Session {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             shell,
+            pid: pty.pid,
             started: Instant::now(),
             con: pty.con as usize,
             input: Mutex::new(pty.input as usize),
-            process: pty.process as usize,
+            snatch_tx: None,
+            process: Mutex::new(pty.process as usize),
             st: Mutex::new(State {
                 size: (cols, rows),
                 log: VecDeque::new(),
@@ -278,8 +286,9 @@ impl Session {
         });
         // The console outlives the shell, so its output never ends by itself: watch the process.
         let w = s.clone();
+        let proc_h = pty.process as usize;
         let _ = std::thread::Builder::new().name("term-wait".into()).spawn(move || {
-            unsafe { WaitForSingleObject(w.process as HANDLE, INFINITE) };
+            unsafe { WaitForSingleObject(proc_h as HANDLE, INFINITE) };
             // Not under the lock: closing waits for the reader, which needs it.
             w.st.lock().unwrap().closed = true;
             unsafe { ClosePseudoConsole(w.con as HPCON) };
@@ -324,7 +333,11 @@ impl Session {
             let mut i = self.input.lock().unwrap();
             CloseHandle(*i as HANDLE);
             *i = 0;
-            CloseHandle(self.process as HANDLE);
+            let mut p = self.process.lock().unwrap();
+            if *p != 0 {
+                CloseHandle(*p as HANDLE);
+                *p = 0;
+            }
         }
     }
 
@@ -333,7 +346,13 @@ impl Session {
             return;
         }
         st.size = size;
-        unsafe { ResizePseudoConsole(self.con as HPCON, coord(size.0, size.1)) };
+        if self.con != 0 {
+            unsafe { ResizePseudoConsole(self.con as HPCON, coord(size.0, size.1)) };
+        } else if let Some(tx) = &self.snatch_tx {
+            if let Ok(mut w) = tx.lock() {
+                let _ = write_frame(&mut *w, &size_frame(2, size));
+            }
+        }
         st.push(Entry::Size(size.0, size.1));
         st.broadcast(&size_frame(3, size));
     }
@@ -377,9 +396,15 @@ impl Session {
                         self.resize(&mut st, want);
                     }
                 }
-                let h = self.input.lock().unwrap();
-                if *h != 0 {
-                    write_all(*h as HANDLE, &f[1..]);
+                if let Some(tx) = &self.snatch_tx {
+                    if let Ok(mut w) = tx.lock() {
+                        let _ = write_frame(&mut *w, f);
+                    }
+                } else {
+                    let h = self.input.lock().unwrap();
+                    if *h != 0 {
+                        write_all(*h as HANDLE, &f[1..]);
+                    }
                 }
             }
             Some(2) => {
@@ -398,8 +423,12 @@ impl Session {
     }
 
     fn end(&self) {
-        if !self.st.lock().unwrap().closed {
-            unsafe { TerminateProcess(self.process as HANDLE, 0) };
+        let st = self.st.lock().unwrap();
+        if !st.closed {
+            let p = self.process.lock().unwrap();
+            if *p != 0 {
+                unsafe { TerminateProcess(*p as HANDLE, 0) };
+            }
         }
     }
 
@@ -495,10 +524,24 @@ pub fn serve(mut s: Secure, allowed: bool) -> std::io::Result<()> {
                 let done = r.u32().and_then(find).is_some_and(show_on_pc);
                 s.send(&ok(done))?
             }
+            15 => s.send(&list_laptop_consoles())?,
             _ => {
                 let made = match op {
                     12 => r.u32().and_then(find).ok_or_else(|| "That terminal has ended".to_string()),
                     11 => Ok(r.u8().unwrap_or(0)).and_then(|sh| Session::create(sh, 80, 30)),
+                    16 => {
+                        let pid = r.u32().unwrap_or(0);
+                        let c = r.u16().unwrap_or(80).clamp(20, 400);
+                        let rw = r.u16().unwrap_or(30).clamp(5, 200);
+                        return match Session::snatch(pid, c, rw) {
+                            Ok(x) => attached(s, x, (c, rw), false),
+                            Err(e) => {
+                                let mut out = vec![1];
+                                out.extend_from_slice(e.as_bytes());
+                                s.send(&out)
+                            }
+                        };
+                    }
                     _ => Session::create(op, 80, 30),
                 };
                 let size = (r.u16().unwrap_or(80).clamp(20, 400), r.u16().unwrap_or(30).clamp(5, 200));
@@ -691,6 +734,514 @@ pub fn run_viewer(title: &str) {
     }
 }
 
+// ---------------------------------------------------------------- terminal snatch (attach to running console)
+
+pub const ARG_SNATCH: &str = "--term-snatch";
+
+fn find_window_title(target_pid: u32) -> Option<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible};
+    struct Ctx {
+        pid: u32,
+        title: Option<String>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> i32 {
+        let ctx = &mut *(lparam as *mut Ctx);
+        let mut wpid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut wpid);
+        if wpid == ctx.pid && IsWindowVisible(hwnd) != 0 {
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if len > 0 {
+                let t = String::from_utf16_lossy(&buf[..len as usize]).trim().to_string();
+                if !t.is_empty() {
+                    ctx.title = Some(t);
+                    return 0;
+                }
+            }
+        }
+        1
+    }
+    let mut ctx = Ctx { pid: target_pid, title: None };
+    unsafe {
+        EnumWindows(Some(cb), &mut ctx as *mut Ctx as LPARAM);
+    }
+    ctx.title
+}
+
+fn list_laptop_consoles() -> Vec<u8> {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    let own_pid = std::process::id();
+    let active_pids: Vec<u32> = SESSIONS.lock().unwrap().iter().map(|s| s.pid).collect();
+    let mut items: Vec<(u32, u8, String)> = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return vec![0, 0];
+        }
+        let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+        pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut pe) != 0 {
+            loop {
+                let pid = pe.th32ProcessID;
+                if pid != 0 && pid != own_pid && pe.th32ParentProcessID != own_pid && !active_pids.contains(&pid) {
+                    let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                    let exe = String::from_utf16_lossy(&pe.szExeFile[..end]);
+                    let lower = exe.to_ascii_lowercase();
+                    let kind = match lower.as_str() {
+                        "powershell.exe" | "pwsh.exe" => Some(0u8),
+                        "cmd.exe" => Some(1u8),
+                        "bash.exe" | "wsl.exe" | "sh.exe" | "zsh.exe" | "fish.exe" => Some(2u8),
+                        _ => None,
+                    };
+                    if let Some(k) = kind {
+                        let label = match k {
+                            0 => "PowerShell",
+                            1 => "Command Prompt",
+                            _ => exe.as_str(),
+                        };
+                        let title = find_window_title(pid).unwrap_or_else(|| format!("{label} (PID {pid})"));
+                        let title: String = title.chars().take(120).collect();
+                        items.push((pid, k, title));
+                        if items.len() >= 255 {
+                            break;
+                        }
+                    }
+                }
+                if Process32NextW(snap, &mut pe) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+    }
+    let mut out = vec![0, items.len() as u8];
+    for (pid, kind, title) in items {
+        out.extend_from_slice(&pid.to_le_bytes());
+        out.push(kind);
+        out.extend_from_slice(&(title.len() as u16).to_le_bytes());
+        out.extend_from_slice(title.as_bytes());
+    }
+    out
+}
+
+fn detect_shell_kind(pid: u32) -> u8 {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return 2;
+        }
+        let mut buf = [0u16; 260];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(h);
+        if !ok || len == 0 {
+            return 2;
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let exe = path.rsplit(['\\', '/']).next().unwrap_or("").to_ascii_lowercase();
+        match exe.as_str() {
+            "powershell.exe" | "pwsh.exe" => 0,
+            "cmd.exe" => 1,
+            _ => 2,
+        }
+    }
+}
+
+impl Session {
+    fn snatch(pid: u32, cols: u16, rows: u16) -> Result<Arc<Session>, String> {
+        use std::os::windows::io::AsRawHandle;
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        if pid == 0 {
+            return Err("Invalid process ID".into());
+        }
+        {
+            let all = SESSIONS.lock().unwrap();
+            if let Some(existing) = all.iter().find(|s| s.pid == pid && !s.st.lock().unwrap().closed) {
+                return Ok(existing.clone());
+            }
+            if all.len() >= MAX_SESSIONS {
+                return Err(format!("{MAX_SESSIONS} terminals are open already. End one first."));
+            }
+        }
+        let shell_kind = detect_shell_kind(pid);
+        let exe = std::env::current_exe().map_err(|_| "Cannot locate PairUp.exe".to_string())?;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = Command::new(exe)
+            .arg(ARG_SNATCH)
+            .arg(pid.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Cannot start snatch helper: {e}"))?;
+        let to = child.stdin.take().ok_or_else(|| "Missing helper stdin".to_string())?;
+        let mut from = child.stdout.take().ok_or_else(|| "Missing helper stdout".to_string())?;
+        let init = read_frame(&mut from).ok_or_else(|| {
+            let _ = child.kill();
+            "Could not attach to console".to_string()
+        })?;
+        let init_size = match init.first() {
+            Some(3) => {
+                let mut r = Reader::new(&init[1..]);
+                (
+                    r.u16().unwrap_or(cols).clamp(20, 400),
+                    r.u16().unwrap_or(rows).clamp(5, 200),
+                )
+            }
+            Some(1) => {
+                let msg = String::from_utf8_lossy(&init[1..]).to_string();
+                let _ = child.kill();
+                return Err(msg);
+            }
+            _ => {
+                let _ = child.kill();
+                return Err("Unexpected helper handshake".into());
+            }
+        };
+
+        let proc_handle = child.as_raw_handle() as usize;
+        let s = Arc::new(Session {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            shell: shell_kind,
+            pid,
+            started: Instant::now(),
+            con: 0,
+            input: Mutex::new(0),
+            snatch_tx: Some(Mutex::new(to)),
+            process: Mutex::new(proc_handle),
+            st: Mutex::new(State {
+                size: init_size,
+                log: VecDeque::new(),
+                log_bytes: 0,
+                first_size: init_size,
+                clients: Vec::new(),
+                closed: false,
+            }),
+        });
+        {
+            let mut all = SESSIONS.lock().unwrap();
+            if all.len() >= MAX_SESSIONS {
+                let _ = child.kill();
+                return Err(format!("{MAX_SESSIONS} terminals are open already. End one first."));
+            }
+            all.push(s.clone());
+        }
+        let s_out = s.clone();
+        let _ = std::thread::Builder::new().name("term-snatch-out".into()).spawn(move || {
+            while let Some(f) = read_frame(&mut from) {
+                match f.first() {
+                    Some(1) if f.len() > 1 => {
+                        let mut st = s_out.st.lock().unwrap();
+                        st.push(Entry::Data(f[1..].to_vec()));
+                        st.broadcast(&f);
+                    }
+                    Some(3) => {
+                        let mut r = Reader::new(&f[1..]);
+                        if let (Some(c), Some(rw)) = (r.u16(), r.u16()) {
+                            let sz = (c.clamp(20, 400), rw.clamp(5, 200));
+                            let mut st = s_out.st.lock().unwrap();
+                            st.size = sz;
+                            st.push(Entry::Size(sz.0, sz.1));
+                            st.broadcast(&f);
+                        }
+                    }
+                    Some(2) => break,
+                    _ => {}
+                }
+            }
+            SESSIONS.lock().unwrap().retain(|x| x.id != s_out.id);
+            {
+                let mut st = s_out.st.lock().unwrap();
+                st.closed = true;
+                *s_out.process.lock().unwrap() = 0;
+                st.broadcast(&[2]);
+                st.clients.clear();
+            }
+            let _ = child.wait();
+        });
+        Ok(s)
+    }
+}
+
+fn read_console_snapshot(con_out: HANDLE) -> Option<((u16, u16), String)> {
+    unsafe {
+        let mut csbi: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+        if GetConsoleScreenBufferInfo(con_out, &mut csbi) == 0 {
+            return None;
+        }
+        let cols = (csbi.srWindow.Right - csbi.srWindow.Left + 1).max(1) as u16;
+        let rows = (csbi.srWindow.Bottom - csbi.srWindow.Top + 1).max(1) as u16;
+        let buf_size = COORD { X: cols as i16, Y: rows as i16 };
+        let mut cells = vec![std::mem::zeroed::<CHAR_INFO>(); (cols as usize) * (rows as usize)];
+        let mut region = csbi.srWindow;
+        if ReadConsoleOutputW(con_out, cells.as_mut_ptr(), buf_size, COORD { X: 0, Y: 0 }, &mut region) == 0 {
+            return None;
+        }
+        let mut lines: Vec<String> = Vec::with_capacity(rows as usize);
+        for row in 0..rows as usize {
+            let start = row * cols as usize;
+            let row_u16: Vec<u16> = cells[start..start + cols as usize]
+                .iter()
+                .map(|c| c.Char.UnicodeChar)
+                .collect();
+            let s = String::from_utf16_lossy(&row_u16);
+            lines.push(s.trim_end().to_string());
+        }
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        let cur_row = (csbi.dwCursorPosition.Y - csbi.srWindow.Top + 1).max(1);
+        let cur_col = (csbi.dwCursorPosition.X - csbi.srWindow.Left + 1).max(1);
+        let mut text = lines.join("\r\n");
+        text.push_str(&format!("\x1b[{cur_row};{cur_col}H"));
+        Some(((cols.clamp(20, 400), rows.clamp(5, 200)), text))
+    }
+}
+
+fn push_key_event(events: &mut Vec<INPUT_RECORD>, vk: u16, ch: u16, ctrl: u32) {
+    for down in [1i32, 0i32] {
+        let mut rec: INPUT_RECORD = unsafe { std::mem::zeroed() };
+        rec.EventType = KEY_EVENT as u16;
+        rec.Event.KeyEvent = KEY_EVENT_RECORD {
+            bKeyDown: down,
+            wRepeatCount: 1,
+            wVirtualKeyCode: vk,
+            wVirtualScanCode: 0,
+            uChar: KEY_EVENT_RECORD_0 { UnicodeChar: ch },
+            dwControlKeyState: ctrl,
+        };
+        events.push(rec);
+    }
+}
+
+fn inject_console_input(con_in: HANDLE, bytes: &[u8]) {
+    const SHIFT_PRESSED: u32 = 0x0010;
+    const LEFT_CTRL_PRESSED: u32 = 0x0008;
+    let text = String::from_utf8_lossy(bytes);
+    let chars: Vec<char> = text.chars().collect();
+    let mut events: Vec<INPUT_RECORD> = Vec::with_capacity(chars.len() * 2);
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\x1b' {
+            if i + 2 < chars.len() && chars[i + 1] == '[' {
+                match chars[i + 2] {
+                    'A' => { push_key_event(&mut events, 0x26, 0, 0); i += 3; continue; }
+                    'B' => { push_key_event(&mut events, 0x28, 0, 0); i += 3; continue; }
+                    'C' => { push_key_event(&mut events, 0x27, 0, 0); i += 3; continue; }
+                    'D' => { push_key_event(&mut events, 0x25, 0, 0); i += 3; continue; }
+                    'H' => { push_key_event(&mut events, 0x24, 0, 0); i += 3; continue; }
+                    'F' => { push_key_event(&mut events, 0x23, 0, 0); i += 3; continue; }
+                    'Z' => { push_key_event(&mut events, 0x09, 0x09, SHIFT_PRESSED); i += 3; continue; }
+                    '3' if i + 3 < chars.len() && chars[i + 3] == '~' => {
+                        push_key_event(&mut events, 0x2E, 0, 0);
+                        i += 4;
+                        continue;
+                    }
+                    '5' if i + 3 < chars.len() && chars[i + 3] == '~' => {
+                        push_key_event(&mut events, 0x21, 0, 0);
+                        i += 4;
+                        continue;
+                    }
+                    '6' if i + 3 < chars.len() && chars[i + 3] == '~' => {
+                        push_key_event(&mut events, 0x22, 0, 0);
+                        i += 4;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+            push_key_event(&mut events, 0x1B, 0x1B, 0);
+            i += 1;
+            continue;
+        }
+        match c {
+            '\r' => {
+                push_key_event(&mut events, 0x0D, 0x0D, 0);
+                if chars.get(i + 1) == Some(&'\n') {
+                    i += 1;
+                }
+            }
+            '\n' => push_key_event(&mut events, 0x0D, 0x0D, 0),
+            '\x08' | '\x7f' => push_key_event(&mut events, 0x08, 0x08, 0),
+            '\t' => push_key_event(&mut events, 0x09, 0x09, 0),
+            '\x01'..='\x1a' => {
+                let code = c as u32;
+                let vk = ('A' as u32 + (code - 1)) as u16;
+                push_key_event(&mut events, vk, code as u16, LEFT_CTRL_PRESSED);
+            }
+            _ => {
+                let mut buf = [0u16; 2];
+                for &u in c.encode_utf16(&mut buf).iter() {
+                    push_key_event(&mut events, 0, u, 0);
+                }
+            }
+        }
+        i += 1;
+    }
+    if !events.is_empty() {
+        let mut written = 0u32;
+        unsafe {
+            WriteConsoleInputW(con_in, events.as_ptr(), events.len() as u32, &mut written);
+        }
+    }
+}
+
+fn try_resize_console(con_out: HANDLE, cols: u16, rows: u16) -> Option<(u16, u16)> {
+    unsafe {
+        let mut csbi: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+        if GetConsoleScreenBufferInfo(con_out, &mut csbi) == 0 {
+            return None;
+        }
+        let max_sz = GetLargestConsoleWindowSize(con_out);
+        let target_cols = (cols as i16).clamp(20, max_sz.X.max(20));
+        let target_rows = (rows as i16).clamp(5, max_sz.Y.max(5));
+        let cur_w = csbi.srWindow.Right - csbi.srWindow.Left + 1;
+        let cur_h = csbi.srWindow.Bottom - csbi.srWindow.Top + 1;
+        if target_cols < cur_w || target_rows < cur_h {
+            let sr = SMALL_RECT {
+                Left: 0,
+                Top: 0,
+                Right: target_cols.min(cur_w) - 1,
+                Bottom: target_rows.min(cur_h) - 1,
+            };
+            SetConsoleWindowInfo(con_out, 1, &sr);
+        }
+        let new_buf = COORD {
+            X: target_cols.max(csbi.dwSize.X),
+            Y: csbi.dwSize.Y.max(target_rows),
+        };
+        SetConsoleScreenBufferSize(con_out, new_buf);
+        let sr = SMALL_RECT {
+            Left: 0,
+            Top: 0,
+            Right: target_cols - 1,
+            Bottom: target_rows - 1,
+        };
+        SetConsoleWindowInfo(con_out, 1, &sr);
+        let mut after: CONSOLE_SCREEN_BUFFER_INFO = std::mem::zeroed();
+        if GetConsoleScreenBufferInfo(con_out, &mut after) != 0 {
+            let ac = (after.srWindow.Right - after.srWindow.Left + 1).clamp(20, 400) as u16;
+            let ar = (after.srWindow.Bottom - after.srWindow.Top + 1).clamp(5, 200) as u16;
+            Some((ac, ar))
+        } else {
+            None
+        }
+    }
+}
+
+/// [ARG_SNATCH] mode: attaches to an existing console process `pid`, streams screen buffer diffs
+/// to stdout, and injects stdin key frames via `WriteConsoleInputW`.
+pub fn run_snatch(pid_str: &str) {
+    use std::fs::File;
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::*;
+    let Ok(pid) = pid_str.trim().parse::<u32>() else { return };
+    unsafe {
+        let mut from = File::from_raw_handle(GetStdHandle(STD_INPUT_HANDLE) as _);
+        let to = Arc::new(Mutex::new(File::from_raw_handle(GetStdHandle(STD_OUTPUT_HANDLE) as _)));
+        if AttachConsole(pid) == 0 {
+            let e = GetLastError();
+            let mut err = vec![1u8];
+            err.extend_from_slice(format!("Could not attach to console (error {e})").as_bytes());
+            let _ = write_frame(&mut *to.lock().unwrap(), &err);
+            return;
+        }
+        SetConsoleCtrlHandler(None, 1);
+        let open = |n: &str| {
+            CreateFileW(
+                wide(n).as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                null(),
+                OPEN_EXISTING,
+                0,
+                null_mut(),
+            )
+        };
+        let (con_in, con_out) = (open("CONIN$"), open("CONOUT$"));
+        if con_in == INVALID_HANDLE_VALUE || con_out == INVALID_HANDLE_VALUE {
+            let mut err = vec![1u8];
+            err.extend_from_slice(b"Could not open console handles");
+            let _ = write_frame(&mut *to.lock().unwrap(), &err);
+            return;
+        }
+        let Some((mut last_size, mut last_snap)) = read_console_snapshot(con_out) else {
+            let mut err = vec![1u8];
+            err.extend_from_slice(b"Could not read console buffer");
+            let _ = write_frame(&mut *to.lock().unwrap(), &err);
+            return;
+        };
+        if write_frame(&mut *to.lock().unwrap(), &size_frame(3, last_size)).is_err() {
+            return;
+        }
+        if !last_snap.is_empty() {
+            let mut f = vec![1u8];
+            f.extend_from_slice(b"\x1b[2J\x1b[H");
+            f.extend_from_slice(last_snap.as_bytes());
+            if write_frame(&mut *to.lock().unwrap(), &f).is_err() {
+                return;
+            }
+        }
+        let hin = con_in as usize;
+        let hout = con_out as usize;
+        let to_rx = to.clone();
+        std::thread::spawn(move || {
+            while let Some(f) = read_frame(&mut from) {
+                match f.first() {
+                    Some(1) if f.len() > 1 => {
+                        inject_console_input(hin as HANDLE, &f[1..]);
+                    }
+                    Some(2) => {
+                        let mut r = Reader::new(&f[1..]);
+                        if let (Some(c), Some(rw)) = (r.u16(), r.u16()) {
+                            let req = (c.clamp(20, 400), rw.clamp(5, 200));
+                            if let Some(actual) = try_resize_console(hout as HANDLE, req.0, req.1) {
+                                if actual != req {
+                                    let _ = write_frame(&mut *to_rx.lock().unwrap(), &size_frame(3, actual));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            std::process::exit(0);
+        });
+        let proc_h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
+        loop {
+            std::thread::sleep(Duration::from_millis(60));
+            if proc_h != null_mut() && WaitForSingleObject(proc_h, 0) != WAIT_TIMEOUT {
+                let _ = write_frame(&mut *to.lock().unwrap(), &[2]);
+                break;
+            }
+            let Some((sz, snap)) = read_console_snapshot(con_out) else {
+                let _ = write_frame(&mut *to.lock().unwrap(), &[2]);
+                break;
+            };
+            if sz != last_size {
+                last_size = sz;
+                if write_frame(&mut *to.lock().unwrap(), &size_frame(3, sz)).is_err() {
+                    break;
+                }
+            }
+            if snap != last_snap {
+                last_snap = snap;
+                let mut f = vec![1u8];
+                f.extend_from_slice(b"\x1b[2J\x1b[H");
+                f.extend_from_slice(last_snap.as_bytes());
+                if write_frame(&mut *to.lock().unwrap(), &f).is_err() {
+                    break;
+                }
+            }
+        }
+        if proc_h != null_mut() {
+            CloseHandle(proc_h);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -779,5 +1330,12 @@ mod tests {
     #[test]
     fn plain_text() {
         assert_eq!(plain("\u{1b}[31mred\u{1b}[0m\r\n\u{1b}]0;title\u{7}C:\\>"), "red\nC:\\>");
+    }
+
+    #[test]
+    fn lists_laptop_consoles() {
+        let out = list_laptop_consoles();
+        assert!(out.len() >= 2);
+        assert_eq!(out[0], 0);
     }
 }

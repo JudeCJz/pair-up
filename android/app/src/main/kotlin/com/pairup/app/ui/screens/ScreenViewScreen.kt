@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Hd
 import androidx.compose.material.icons.filled.Sd
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -558,6 +560,8 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   var dockOpen by remember { mutableStateOf(false) }
   var colorsOpen by remember { mutableStateOf(false) }
   var drawMode by rememberSaveable { mutableStateOf(false) }
+  var gamepadOn by rememberSaveable { mutableStateOf(false) }
+  val pad = remember { Pad() }
   var drawColor by rememberSaveable { mutableIntStateOf(0) }
   var drawWidth by rememberSaveable { mutableIntStateOf(1) }
   val s = settings()
@@ -641,9 +645,31 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
     }
   }
 
+  LaunchedEffect(gamepadOn) {
+    if (!gamepadOn) {
+      conn.gamepadOff()
+      return@LaunchedEffect
+    }
+    var last: com.pairup.app.net.PadState? = null
+    var lastAt = 0L
+    while (true) {
+      val now = SystemClock.uptimeMillis()
+      val st = pad.snapshot()
+      if (st != last || now - lastAt >= 200) {
+        conn.gamepad(st)
+        last = st
+        lastAt = now
+      }
+      kotlinx.coroutines.withTimeoutOrNull(200L) { pad.awaitChange() }
+      delay(4)
+    }
+  }
+  DisposableEffect(Unit) { onDispose { conn.gamepadOff() } }
+
   BackHandler(onBack = {
     when {
       keysOn && !dockOpen && !colorsOpen -> keysOn = false
+      gamepadOn && !dockOpen && !colorsOpen -> gamepadOn = false
       dockOpen || colorsOpen -> { dockOpen = false; colorsOpen = false }
       typing -> typing = false
       drawMode -> drawMode = false
@@ -730,6 +756,7 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   Column(Modifier.fillMaxSize().background(Color.Black)) {
   Box(
     Modifier.fillMaxWidth().weight(1f).background(Color.Black)
+      .systemGestureExclusion()
       .onSizeChanged { area = it }
       .pointerInput(Unit) {
         val slop = viewConfiguration.touchSlop
@@ -1072,6 +1099,15 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
         dockOpen = false
         if (drawMode) toast = "Draw: one finger draws, two fingers zoom"
       })
+      add(DockItem(Icons.Filled.SportsEsports, if (gamepadOn) "Hide gamepad" else "Gamepad", active = gamepadOn) {
+        gamepadOn = !gamepadOn
+        if (gamepadOn) {
+          drawMode = false
+          typing = false
+          keysOn = false
+        }
+        dockOpen = false
+      })
       if (!drawMode && strokes.isNotEmpty()) add(DockItem(Icons.Filled.DeleteSweep, "Clear drawings") {
         strokes.clear(); draw.clear(); dockOpen = false
       })
@@ -1175,6 +1211,35 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
           }
         },
       )
+    }
+    if (gamepadOn) {
+      BoxWithConstraints(
+        Modifier
+          .fillMaxSize()
+          .windowInsetsPadding(WindowInsets.displayCutout)
+          .padding(horizontal = 12.dp, vertical = 8.dp),
+      ) {
+        val density = LocalDensity.current
+        val w = constraints.maxWidth.toFloat()
+        val h = constraints.maxHeight.toFloat()
+        val minPx = with(density) { MinPiece.toPx() }
+        val ready = w > 0f && h > 0f && constraints.hasBoundedWidth && constraints.hasBoundedHeight
+        val aspect = if (ready) w / h else 2f
+        if (ready) Piece.entries.forEach { p ->
+          androidx.compose.runtime.key(p) {
+            val spot = clampSpot(p, defaultSpot(p, aspect), w, h, minPx)
+            val pw = spot.size * h * p.aspect
+            val ph = spot.size * h
+            val left = spot.x * w - pw / 2f
+            val top = spot.y * h - ph / 2f
+            val wDp = with(density) { pw.toDp() }
+            val hDp = with(density) { ph.toDp() }
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(left.roundToInt(), top.roundToInt()) }.size(wDp, hDp)) {
+              PieceContent(p, pad, hDp, consumeTouch = true)
+            }
+          }
+        }
+      }
     }
     ScreenDock(
       Modifier.fillMaxSize()

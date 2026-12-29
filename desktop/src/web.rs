@@ -324,12 +324,15 @@ fn hub_status(shared: &Arc<Mutex<Shared>>) -> J {
     let firewall_ok = crate::setup::is_reachable();
     let ips = crate::tray::local_ips();
     let s = shared.lock().unwrap();
-    let devices: Vec<J> = s
-        .cfg
-        .devices
-        .iter()
-        .map(|d| J::obj().with("token", d.token.to_string()).with("name", d.name.clone()))
-        .collect();
+    let mut seen_names = std::collections::HashSet::new();
+    let mut devices: Vec<J> = Vec::new();
+    for d in s.cfg.devices.iter().rev() {
+        let norm = crate::config::normalize_device_name(&d.name);
+        if seen_names.insert(norm) {
+            devices.push(J::obj().with("token", d.token.to_string()).with("name", d.name.clone()));
+        }
+    }
+    devices.reverse();
     J::obj()
         .with("pc", chat::pc_name())
         .with("version", env!("CARGO_PKG_VERSION"))

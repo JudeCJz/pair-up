@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -85,6 +86,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.pairup.app.ui.Jn
@@ -164,8 +166,12 @@ fun ChatScreen(onBack: () -> Unit) {
         Text("No messages yet", color = Jn.Muted, style = MaterialTheme.typography.bodyMedium)
       }
     } else {
-      LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(messages, key = { it.id }) { Bubble(it) }
+      LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxWidth(), contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        itemsIndexed(messages, key = { _, m -> m.id }) { i, m ->
+          val prev = messages.getOrNull(i - 1)
+          val showSender = prev == null || prev.from != m.from || (m.from != "phone" && prev.who != m.who)
+          Bubble(m, showSender = showSender)
+        }
         items(outgoing, key = { "o${it.cid}" }) { Sending(it) }
       }
     }
@@ -217,33 +223,37 @@ private fun Sending(o: Outgoing) {
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun Bubble(m: ChatMsg) {
+private fun Bubble(m: ChatMsg, showSender: Boolean) {
   val context = LocalContext.current
   val clipboard = LocalClipboardManager.current
   val scope = rememberCoroutineScope()
   val mine = m.from == "phone"
   var menu by remember { mutableStateOf(false) }
-  Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
-    if (!mine) {
-      Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)) {
-        Text(m.who.ifEmpty { m.from }, color = Jn.Muted, style = MaterialTheme.typography.labelSmall)
-        if (m.from == "ai") {
-          Spacer(Modifier.size(6.dp))
-          Text("AI", color = Jn.Red, style = MaterialTheme.typography.labelSmall, modifier = Modifier.border(1.dp, Jn.Red, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
-        }
-      }
-    }
+  val timeText = timeFormat.format(Date(m.ts)) + if (m.dur > 0) "  /  ${m.dur / 60000}:${"%02d".format(m.dur / 1000 % 60)}" else ""
+  Column(
+    Modifier.fillMaxWidth().padding(top = if (showSender) 5.dp else 0.dp),
+    horizontalAlignment = if (mine) Alignment.End else Alignment.Start,
+  ) {
     Box {
       Column(
         Modifier
           .widthIn(max = 300.dp)
-          .clip(RoundedCornerShape(16.dp))
+          .clip(RoundedCornerShape(14.dp))
           .background(if (mine) Jn.Raised else Jn.Card)
-          .border(1.dp, if (mine) Jn.Red else Jn.Border, RoundedCornerShape(16.dp))
+          .border(1.dp, if (mine) Jn.Red else Jn.Border, RoundedCornerShape(14.dp))
           .combinedClickable(onClick = {}, onLongClick = { menu = true })
-          .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+          .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
       ) {
+        if (!mine && showSender) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(m.who.ifEmpty { m.from }, color = Jn.Red, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+            if (m.from == "ai") {
+              Spacer(Modifier.size(6.dp))
+              Text("AI", color = Jn.Red, style = MaterialTheme.typography.labelSmall, modifier = Modifier.border(1.dp, Jn.Red, RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
+            }
+          }
+        }
         when (m.kind) {
           "image" -> ImagePart(m)
           "video" -> FileRow(m, Icons.Filled.Videocam, "Video")
@@ -251,6 +261,13 @@ private fun Bubble(m: ChatMsg) {
           "file" -> FileRow(m, Icons.AutoMirrored.Filled.InsertDriveFile, null)
         }
         if (m.text.isNotEmpty()) Text(linked(m.text), color = Jn.White, style = MaterialTheme.typography.bodyMedium)
+        Text(
+          timeText,
+          color = Jn.Muted,
+          style = MaterialTheme.typography.labelSmall,
+          fontSize = 10.sp,
+          modifier = Modifier.align(Alignment.End),
+        )
       }
       DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
         if (m.text.isNotEmpty()) DropdownMenuItem(text = { Text("Copy text") }, onClick = { clipboard.setText(AnnotatedString(m.text)); menu = false })
@@ -261,10 +278,6 @@ private fun Bubble(m: ChatMsg) {
         DropdownMenuItem(text = { Text("Delete") }, onClick = { menu = false; ChatClient.deleteWithUndo(m.id) })
       }
     }
-    Text(
-      timeFormat.format(Date(m.ts)) + if (m.dur > 0) "  /  ${m.dur / 60000}:${"%02d".format(m.dur / 1000 % 60)}" else "",
-      color = Jn.Muted, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
-    )
   }
 }
 

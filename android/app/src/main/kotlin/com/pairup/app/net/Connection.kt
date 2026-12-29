@@ -220,6 +220,7 @@ data class PcStats(
   val gpu: Int?,
   val gpuTemp: Int?,
   val uptimeMin: Int,
+  val cpuTemp: Int? = null,
 ) {
   val ramPercent get() = if (ramTotalMb > 0) ramUsedMb * 100 / ramTotalMb else 0
 
@@ -235,7 +236,8 @@ data class PcStats(
       val gpu = bb.get().toInt() and 0xFF
       val temp = bb.get().toInt() and 0xFF
       val up = bb.int
-      return PcStats(cpu, used, total, bat.takeIf { it != 255 }, chg, gpu.takeIf { it != 255 }, temp.takeIf { it != 255 }, up)
+      val cpuTemp = if (p.size >= 18) (bb.get().toInt() and 0xFF).takeIf { it != 255 } else null
+      return PcStats(cpu, used, total, bat.takeIf { it != 255 }, chg, gpu.takeIf { it != 255 }, temp.takeIf { it != 255 }, up, cpuTemp)
     }
   }
 }
@@ -589,7 +591,7 @@ class Connection(private val context: Context) {
   private fun moveStreams(now: Long) {
     if (_route.value != Route.LAN) {
       lanSince = 0L
-      if (streamsHome && silent(lastLanPong, now) > 3000) {
+      if (streamsHome && silent(lastLanPong, now) > 6000) {
         streamsHome = false
         Streams.leaveLan()
       }
@@ -912,7 +914,7 @@ class Connection(private val context: Context) {
   private companion object {
     const val TICK_MS = 250L
     /** Without an answer for this long (several pings), another way takes over. */
-    const val SWITCH_MS = 1500L
+    const val SWITCH_MS = 3000L
   }
 
   private fun Int.clampShort(): Short = coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()

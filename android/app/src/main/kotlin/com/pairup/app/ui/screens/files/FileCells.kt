@@ -166,7 +166,8 @@ private fun Details(cell: FileCell) {
 
 @Composable
 private fun DriveUsageBar(total: Long, free: Long) {
-  val used = total - free.coerceIn(0L, total)
+  val freeClamped = free.coerceIn(0L, total)
+  val used = total - freeClamped
   val part = (used.toDouble() / total).toFloat().coerceIn(0f, 1f)
   Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
     LinearProgressIndicator(
@@ -176,7 +177,7 @@ private fun DriveUsageBar(total: Long, free: Long) {
       trackColor = Jn.Border,
     )
     Text(
-      "${FileKinds.formatSize(used)} / ${FileKinds.formatSize(total)}",
+      "${FileKinds.formatSize(freeClamped)} free out of ${FileKinds.formatSize(total)}",
       style = MaterialTheme.typography.labelSmall, color = Jn.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
     )
   }

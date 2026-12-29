@@ -18,10 +18,12 @@ pub struct Sample {
     pub gpu: u8,
     pub gpu_temp: u8,
     pub uptime_min: u32,
+    /// Celsius, 255 = unknown
+    pub cpu_temp: u8,
 }
 
 impl Sample {
-    /// cpu u8, ram used u32, ram total u32 (MB), battery u8, charging u8, gpu u8, gpu temp u8, uptime u32 (min)
+    /// cpu u8, ram used u32, ram total u32 (MB), battery u8, charging u8, gpu u8, gpu temp u8, uptime u32 (min), cpu temp u8
     pub fn encode(&self) -> Vec<u8> {
         let mut v = vec![self.cpu];
         v.extend_from_slice(&self.ram_used_mb.to_le_bytes());
@@ -31,6 +33,7 @@ impl Sample {
         v.push(self.gpu);
         v.push(self.gpu_temp);
         v.extend_from_slice(&self.uptime_min.to_le_bytes());
+        v.push(self.cpu_temp);
         v
     }
 }
@@ -133,7 +136,39 @@ impl Stats {
                 gpu,
                 gpu_temp,
                 uptime_min: (GetTickCount64() / 60_000) as u32,
+                cpu_temp: 255,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_encode_layout_18_bytes() {
+        let s = Sample {
+            cpu: 42,
+            ram_used_mb: 8192,
+            ram_total_mb: 16384,
+            battery: 88,
+            charging: true,
+            gpu: 35,
+            gpu_temp: 64,
+            uptime_min: 1234,
+            cpu_temp: 58,
+        };
+        let b = s.encode();
+        assert_eq!(b.len(), 18);
+        assert_eq!(b[0], 42);
+        assert_eq!(u32::from_le_bytes(b[1..5].try_into().unwrap()), 8192);
+        assert_eq!(u32::from_le_bytes(b[5..9].try_into().unwrap()), 16384);
+        assert_eq!(b[9], 88);
+        assert_eq!(b[10], 1);
+        assert_eq!(b[11], 35);
+        assert_eq!(b[12], 64);
+        assert_eq!(u32::from_le_bytes(b[13..17].try_into().unwrap()), 1234);
+        assert_eq!(b[17], 58);
     }
 }

@@ -593,11 +593,20 @@ impl Server {
         }
         self.pin_fails = 0;
         let token = crate::config::random_u64();
-        // Re-pairing the same phone replaces its old entry (matched by id, not name,
-        // so two phones of the same model never unpair each other).
-        if old_token != 0 {
-            sh.cfg.devices.retain(|d| d.token != old_token);
-            self.ciphers.remove(&old_token);
+        let norm_name = crate::config::normalize_device_name(&name);
+        // Replace any prior entry for this phone (by old_token or normalized name) so re-pairing
+        // never creates duplicate entries in config.txt or the Pair Phone list.
+        let mut removed_tokens = Vec::new();
+        sh.cfg.devices.retain(|d| {
+            let dup = (old_token != 0 && d.token == old_token)
+                || crate::config::normalize_device_name(&d.name) == norm_name;
+            if dup {
+                removed_tokens.push(d.token);
+            }
+            !dup
+        });
+        for t in removed_tokens {
+            self.ciphers.remove(&t);
         }
         let relay_info = if sh.cfg.relay_enabled && !sh.cfg.relay_url.is_empty() && !sh.cfg.relay_id.is_empty() {
             Some((sh.cfg.relay_id.clone(), crate::config::normalize_relay_url(&sh.cfg.relay_url)))

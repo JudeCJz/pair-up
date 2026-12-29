@@ -148,6 +148,7 @@ fn main() {
             update::ARG_TEST => return,
             mcp::ARG => return mcp::run_stdio(),
             term::ARG_VIEW => return term::run_viewer(&std::env::args().nth(2).unwrap_or_default()),
+            term::ARG_SNATCH => return term::run_snatch(&std::env::args().nth(2).unwrap_or_default()),
             update::ARG_APPLY => {
                 let target = std::env::args_os().nth(2).unwrap_or_default();
                 std::process::exit(update::apply(std::path::Path::new(&target)) as i32)

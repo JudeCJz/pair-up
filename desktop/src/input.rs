@@ -130,11 +130,8 @@ pub fn scroll_far(v: i32, h: i32) {
 
 fn in_steps(mut a: i32, mut b: i32, go: impl Fn(i16, i16)) {
     const MAX: i32 = i16::MAX as i32;
-    for _ in 0..8 {
+    while a != 0 || b != 0 {
         let (x, y) = (a.clamp(-MAX, MAX), b.clamp(-MAX, MAX));
-        if (x, y) == (0, 0) {
-            return;
-        }
         go(x as i16, y as i16);
         (a, b) = (a - x, b - y);
     }

@@ -36,10 +36,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Laptop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -72,6 +77,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.pairup.app.ui.LeaveHandler
@@ -108,6 +114,8 @@ fun TerminalScreen(onBack: () -> Unit) {
   val current by Terminal.current.collectAsState()
   val scope = rememberCoroutineScope()
   var choosing by remember { mutableStateOf(false) }
+  var showSnatch by remember { mutableStateOf(false) }
+  var showPcKeyboard by rememberSaveable { mutableStateOf(false) }
   var checked by remember { mutableStateOf(false) }
   var busy by remember { mutableStateOf(false) }
 
@@ -177,6 +185,9 @@ fun TerminalScreen(onBack: () -> Unit) {
         ) { Text(if (live) "Live" else "Line", color = if (live) Jn.Red else Jn.Muted) }
         TextButton(onClick = { fontSp = (fontSp - 1).coerceAtLeast(8) }, modifier = Modifier.width(48.dp)) { Text("A-", color = Jn.Muted) }
         TextButton(onClick = { fontSp = (fontSp + 1).coerceAtMost(20) }, modifier = Modifier.width(48.dp)) { Text("A+", color = Jn.Muted) }
+        IconButton(onClick = { showPcKeyboard = !showPcKeyboard }) {
+          Icon(Icons.Filled.Keyboard, "PC keyboard", tint = if (showPcKeyboard) Jn.Red else Jn.White)
+        }
         IconButton(onClick = {
           val text = Terminal.read { t -> t.lines.joinToString("\n") { String(it.chars, 0, it.used()) }.trimEnd() }
           context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
@@ -218,6 +229,18 @@ fun TerminalScreen(onBack: () -> Unit) {
           }
         }
         IconButton(onClick = { choosing = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Filled.Add, "New terminal", tint = Jn.White) }
+        Row(
+          Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Jn.Card)
+            .clickable { showSnatch = true }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Icon(Icons.Filled.Laptop, null, tint = Jn.White, modifier = Modifier.size(14.dp))
+          Text("Snatch from PC", color = Jn.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+        }
       }
 
       BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().background(TermBack).padding(horizontal = 6.dp, vertical = 4.dp)) {
@@ -244,6 +267,11 @@ fun TerminalScreen(onBack: () -> Unit) {
               TextButton(onClick = { start(0) }) { Text("PowerShell", color = Jn.Red) }
               TextButton(onClick = { start(1) }) { Text("Command Prompt", color = Jn.Red) }
               if (choosing) TextButton(onClick = { choosing = false }) { Text("Cancel", color = Jn.Muted) }
+            }
+            TextButton(onClick = { choosing = false; showSnatch = true }) {
+              Icon(Icons.Filled.Laptop, null, tint = Jn.White, modifier = Modifier.size(16.dp))
+              Spacer(Modifier.width(6.dp))
+              Text("Snatch from PC", color = Jn.White)
             }
           }
         } else if (state != Terminal.State.RUNNING) {
@@ -303,6 +331,13 @@ fun TerminalScreen(onBack: () -> Unit) {
           }
         }
       }
+      if (showPcKeyboard) {
+        com.pairup.app.ui.screens.PortraitKeyboard(
+          onRotate = { showPcKeyboard = false },
+          modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+          onTermInput = { seq -> if (on) Terminal.send(seq) },
+        )
+      }
       if (live) LiveInput(on) else Row(
         Modifier.fillMaxWidth().padding(start = 8.dp, end = 4.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -338,6 +373,90 @@ fun TerminalScreen(onBack: () -> Unit) {
       }
     }
   }
+  if (showSnatch) {
+    SnatchPcTerminalDialog(
+      onDismiss = { showSnatch = false },
+      onPick = { item ->
+        showSnatch = false
+        choosing = false
+        Terminal.snatchPcTerminal(context, item.pid)
+      },
+    )
+  }
+}
+
+@Composable
+private fun SnatchPcTerminalDialog(
+  onDismiss: () -> Unit,
+  onPick: (PcTerminal) -> Unit,
+) {
+  val context = LocalContext.current
+  var items by remember { mutableStateOf<List<PcTerminal>>(emptyList()) }
+  var loading by remember { mutableStateOf(true) }
+  var error by remember { mutableStateOf<String?>(null) }
+
+  LaunchedEffect(Unit) {
+    loading = true
+    error = null
+    runCatching { withContext(Dispatchers.IO) { Terminal.listPcTerminals(context) } }
+      .onSuccess { items = it; loading = false }
+      .onFailure { error = it.message ?: "Can't list PC terminals"; loading = false }
+  }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = Jn.Dialog,
+    titleContentColor = Jn.White,
+    title = { Text("Snatch from PC") },
+    text = {
+      Box(Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 320.dp)) {
+        when {
+          loading -> CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
+          error != null -> Text(error!!, color = Jn.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.align(Alignment.Center))
+          items.isEmpty() -> Text("No running terminals found on the PC.", color = Jn.Muted, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.align(Alignment.Center))
+          else -> LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            items(items.size, key = { items[it].pid }) { i ->
+              val item = items[i]
+              val kindLabel = when (item.kind) {
+                0 -> "PowerShell"
+                1 -> "cmd"
+                else -> "Terminal"
+              }
+              Row(
+                Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(Jn.Card)
+                  .clickable { onPick(item) }
+                  .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Icon(Icons.Filled.Laptop, null, tint = Jn.Red, modifier = Modifier.size(18.dp))
+                Column(Modifier.weight(1f)) {
+                  Text(
+                    item.title.ifBlank { kindLabel },
+                    color = Jn.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  Text(
+                    "$kindLabel  PID ${item.pid}",
+                    color = Jn.Muted,
+                    style = MaterialTheme.typography.labelSmall,
+                  )
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      TextButton(onClick = onDismiss) { Text("Close", color = Jn.Muted) }
+    },
+  )
 }
 
 /**

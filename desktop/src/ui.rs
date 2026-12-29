@@ -36,6 +36,23 @@ static TARGET_TAB: AtomicU8 = AtomicU8::new(0);
 pub fn show(tab: Tab) {
     TARGET_TAB.store(tab as u8, Ordering::Release);
     SHOW_PENDING.store(true, Ordering::Release);
+    unsafe {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_RESTORE,
+            SW_SHOW, WM_NULL,
+        };
+        let title: Vec<u16> = "PairUp Hub\0".encode_utf16().collect();
+        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !hwnd.is_null() {
+            if IsIconic(hwnd) != 0 {
+                ShowWindow(hwnd, SW_RESTORE);
+            } else {
+                ShowWindow(hwnd, SW_SHOW);
+            }
+            SetForegroundWindow(hwnd);
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+        }
+    }
     if let Some(ctx) = EGUI_CTX.get() {
         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -92,32 +109,38 @@ struct Palette {
     red: Color32,
     mine: Color32,
     ok: Color32,
+    hi: Color32,
+    lo: Color32,
 }
 
 fn palette(dark: bool) -> Palette {
     if dark {
         Palette {
-            bg: Color32::from_rgb(0x00, 0x00, 0x00),
-            card: Color32::from_rgb(0x14, 0x14, 0x14),
-            raised: Color32::from_rgb(0x1D, 0x1D, 0x1D),
-            line: Color32::from_rgb(0x2A, 0x2A, 0x2A),
-            ink: Color32::from_rgb(0xF2, 0xF2, 0xF2),
-            muted: Color32::from_rgb(0x8E, 0x8E, 0x8E),
-            red: Color32::from_rgb(0xE8, 0x37, 0x2C),
-            mine: Color32::from_rgb(0x2A, 0x12, 0x10),
-            ok: Color32::from_rgb(0x3E, 0xCF, 0x5B),
+            bg: Color32::from_rgb(0x1A, 0x1B, 0x1E),
+            card: Color32::from_rgb(0x25, 0x28, 0x2E),
+            raised: Color32::from_rgb(0x2D, 0x31, 0x38),
+            line: Color32::from_rgb(0x2B, 0x2E, 0x36),
+            ink: Color32::from_rgb(0xF2, 0xF3, 0xF5),
+            muted: Color32::from_rgb(0xA0, 0xA4, 0xAB),
+            red: Color32::from_rgb(0xFF, 0x2E, 0x2E),
+            mine: Color32::from_rgb(0x38, 0x1E, 0x21),
+            ok: Color32::from_rgb(0x35, 0xC4, 0x6A),
+            hi: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+            lo: Color32::from_rgba_unmultiplied(0, 0, 0, 75),
         }
     } else {
         Palette {
-            bg: Color32::from_rgb(0xF4, 0xF4, 0xF4),
-            card: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            raised: Color32::from_rgb(0xEC, 0xEC, 0xEC),
-            line: Color32::from_rgb(0xD6, 0xD6, 0xD6),
-            ink: Color32::from_rgb(0x16, 0x16, 0x16),
-            muted: Color32::from_rgb(0x6C, 0x6C, 0x6C),
-            red: Color32::from_rgb(0xE8, 0x37, 0x2C),
-            mine: Color32::from_rgb(0xFD, 0xE7, 0xE4),
+            bg: Color32::from_rgb(0xEE, 0xF0, 0xF4),
+            card: Color32::from_rgb(0xF7, 0xF8, 0xFA),
+            raised: Color32::from_rgb(0xE4, 0xE6, 0xEB),
+            line: Color32::from_rgb(0xD5, 0xD8, 0xE0),
+            ink: Color32::from_rgb(0x1A, 0x1B, 0x1E),
+            muted: Color32::from_rgb(0x62, 0x66, 0x6F),
+            red: Color32::from_rgb(0xE5, 0x28, 0x28),
+            mine: Color32::from_rgb(0xFD, 0xE8, 0xE8),
             ok: Color32::from_rgb(0x16, 0xA3, 0x4A),
+            hi: Color32::from_rgba_unmultiplied(255, 255, 255, 200),
+            lo: Color32::from_rgba_unmultiplied(166, 175, 195, 90),
         }
     }
 }
@@ -309,10 +332,18 @@ impl eframe::App for PairUpApp {
             if paired_now {
                 s.qr_paired = false;
             }
+            let mut seen_names = std::collections::HashSet::new();
+            let mut dedup_devices: Vec<String> = Vec::new();
+            for d in s.cfg.devices.iter().rev() {
+                if seen_names.insert(config::normalize_device_name(&d.name)) {
+                    dedup_devices.push(d.name.clone());
+                }
+            }
+            dedup_devices.reverse();
             (
                 s.connected.clone(),
                 s.cfg.pin.clone(),
-                s.cfg.devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>(),
+                dedup_devices,
                 (
                     s.cfg.files_allowed,
                     s.cfg.power_allowed,
@@ -336,27 +367,12 @@ impl eframe::App for PairUpApp {
         egui::SidePanel::left("sidebar")
             .resizable(false)
             .exact_width(232.0)
-            .frame(egui::Frame::NONE.fill(p.card).inner_margin(Margin::symmetric(12, 16)).stroke(Stroke::new(1.0_f32, p.line)))
+            .frame(egui::Frame::NONE.fill(p.card).inner_margin(Margin::symmetric(12, 14)).stroke(Stroke::new(1.0_f32, p.line)))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(4.0);
-                    if let Some(tex) = &self.logo_tex {
-                        ui.image((tex.id(), Vec2::splat(30.0)));
-                    } else {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, CornerRadius::same(8), p.red);
-                        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "P", egui::FontId::proportional(14.0), Color32::WHITE);
-                    }
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("PairUp").strong().size(15.0).color(p.ink));
-                        ui.label(RichText::new(concat!("V", env!("CARGO_PKG_VERSION"))).font(egui::FontId::new(10.0, FontFamily::Monospace)).color(p.muted));
-                    });
-                });
-                ui.add_space(16.0);
+                ui.add_space(4.0);
 
                 for (t, label) in [(Tab::Chat, "Chat & Files"), (Tab::Pair, "Pair Phone"), (Tab::Settings, "Settings & Controls")] {
-                    if nav_item(ui, p, label, self.tab == t).clicked() {
+                    if nav_item(ui, p, t, label, self.tab == t).clicked() {
                         self.tab = t;
                         if t == Tab::Pair && self.qr_tex.is_none() {
                             self.refresh_qr(ctx);
@@ -366,14 +382,22 @@ impl eframe::App for PairUpApp {
                 }
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    let theme_btn = egui::Button::new(RichText::new("Light / Dark Theme").size(12.0).color(p.ink))
-                        .fill(p.bg)
-                        .corner_radius(8.0)
-                        .min_size(Vec2::new(ui.available_width(), 34.0));
-                    if ui.add(theme_btn).clicked() {
-                        self.dark = !self.dark;
-                        apply_theme(ctx, self.dark);
-                    }
+                    ui.horizontal(|ui| {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
+                        let fill = if resp.hovered() { p.raised } else { p.bg };
+                        draw_neu_rect(ui.painter(), rect, 10.0, fill, p.line, p.hi, p.lo);
+                        let icon_col = if resp.hovered() { p.ink } else { p.muted };
+                        if self.dark {
+                            draw_sun_icon(ui.painter(), rect.center(), icon_col);
+                        } else {
+                            draw_moon_icon(ui.painter(), rect.center(), icon_col);
+                        }
+                        let tip = if self.dark { "Switch to light theme" } else { "Switch to dark theme" };
+                        if resp.on_hover_text(tip).clicked() {
+                            self.dark = !self.dark;
+                            apply_theme(ctx, self.dark);
+                        }
+                    });
                     ui.add_space(8.0);
                     egui::Frame::NONE
                         .fill(p.bg)
@@ -481,8 +505,16 @@ impl PairUpApp {
                                     ui.label(RichText::new("No messages yet. Write something, or drop a file here.").color(p.muted));
                                 });
                             }
-                            for m in msgs {
+                            let mut prev_sender: Option<(String, String)> = None;
+                            let total_msgs = msgs.len();
+                            for (idx, m) in msgs.into_iter().enumerate() {
                                 let mine = m.from == "pc";
+                                let sender_key = (m.from.clone(), m.who.clone());
+                                let is_first_in_stack = prev_sender.as_ref() != Some(&sender_key);
+                                prev_sender = Some(sender_key);
+                                if idx > 0 {
+                                    ui.add_space(if is_first_in_stack { 10.0 } else { 3.0 });
+                                }
                                 let row_id = ui.make_persistent_id(("chat_row", m.id));
                                 let prev_hover = ui.ctx().data(|d| d.get_temp::<bool>(row_id).unwrap_or(false));
                                 let row_resp = ui.with_layout(
@@ -490,13 +522,18 @@ impl PairUpApp {
                                     |ui| {
                                         ui.vertical(|ui| {
                                             let align_layout = if mine { egui::Layout::right_to_left(egui::Align::Min) } else { egui::Layout::left_to_right(egui::Align::Min) };
-                                            ui.with_layout(align_layout, |ui| {
-                                                ui.label(RichText::new(&m.who).size(12.0).color(p.muted));
-                                            });
+                                            if is_first_in_stack {
+                                                ui.with_layout(align_layout, |ui| {
+                                                    ui.label(RichText::new(&m.who).size(11.5).color(p.muted));
+                                                });
+                                                ui.add_space(2.0);
+                                            }
                                             let img_tex = if m.kind == "image" { self.chat_image(ctx, &m) } else { None };
+                                            let bubble_fill = if mine { p.mine } else { p.card };
+                                            let bubble_stroke = if mine { p.red } else { p.line };
                                             egui::Frame::NONE
-                                                .fill(if mine { p.mine } else { p.card })
-                                                .stroke(Stroke::new(1.0_f32, if mine { p.red } else { p.line }))
+                                                .fill(bubble_fill)
+                                                .stroke(Stroke::new(1.0_f32, bubble_stroke))
                                                 .corner_radius(12.0)
                                                 .inner_margin(Margin::symmetric(12, 8))
                                                 .show(ui, |ui| {
@@ -518,23 +555,27 @@ impl PairUpApp {
                                                     if !m.text.is_empty() {
                                                         ui.label(RichText::new(&m.text).color(p.ink));
                                                     }
-                                                });
-                                            ui.with_layout(align_layout, |ui| {
-                                                ui.label(RichText::new(format_time_12h(m.ts)).size(11.0).color(p.muted));
-                                                if prev_hover {
-                                                    if ui.add(egui::Button::new(RichText::new("Delete").size(11.0).color(p.red)).frame(false)).clicked() {
-                                                        if chat::delete(m.id, |_| true) {
-                                                            self.img_cache.remove(&m.id);
+                                                    ui.add_space(2.0);
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        ui.spacing_mut().item_spacing.x = 8.0;
+                                                        ui.label(RichText::new(format_time_12h(m.ts)).size(10.5).color(p.muted));
+                                                        if prev_hover {
+                                                            if ui.add(egui::Button::new(RichText::new("Delete").size(10.5).color(p.red)).frame(false)).clicked() {
+                                                                if chat::delete(m.id, |_| true) {
+                                                                    self.img_cache.remove(&m.id);
+                                                                }
+                                                            }
                                                         }
-                                                    }
-                                                }
-                                            });
+                                                    });
+                                                });
                                         });
                                     },
                                 ).response;
                                 let hovered = row_resp.hovered() || ui.rect_contains_pointer(row_resp.rect);
                                 ui.ctx().data_mut(|d| d.insert_temp(row_id, hovered));
-                                ui.add_space(8.0);
+                                if idx + 1 == total_msgs {
+                                    ui.add_space(4.0);
+                                }
                             }
                         });
                     });
@@ -923,21 +964,52 @@ fn handle_edge_resize(ctx: &egui::Context) {
     }
 }
 
-fn nav_item(ui: &mut egui::Ui, p: Palette, label: &str, active: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), egui::Sense::click());
-    let fill = if active { p.raised } else if resp.hovered() { p.raised } else { Color32::TRANSPARENT };
-    let border = if active { Stroke::new(1.0_f32, p.line) } else { Stroke::NONE };
-    ui.painter().rect(rect, CornerRadius::same(10), fill, border, egui::StrokeKind::Inside);
-    let dot_center = Pos2::new(rect.left() + 16.0, rect.center().y);
-    ui.painter().circle_filled(dot_center, 3.0, if active { p.red } else { p.line });
+fn draw_neu_rect(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    fill: Color32,
+    line: Color32,
+    hi: Color32,
+    lo: Color32,
+) {
+    let r = CornerRadius::same(radius.round() as u8);
+    painter.rect_filled(rect.translate(Vec2::new(1.0, 2.0)), r, lo);
+    painter.rect(rect, r, fill, Stroke::new(1.0_f32, line), egui::StrokeKind::Inside);
+    let top_l = Pos2::new(rect.left() + radius * 0.6, rect.top() + 1.0);
+    let top_r = Pos2::new(rect.right() - radius * 0.6, rect.top() + 1.0);
+    if top_r.x > top_l.x {
+        painter.line_segment([top_l, top_r], Stroke::new(1.0_f32, hi));
+    }
+}
+
+fn nav_item(ui: &mut egui::Ui, p: Palette, tab: Tab, label: &str, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), egui::Sense::click());
+    if active {
+        draw_neu_rect(ui.painter(), rect, 10.0, p.raised, p.line, p.hi, p.lo);
+    } else if resp.hovered() {
+        ui.painter().rect(rect, CornerRadius::same(10), p.raised, Stroke::NONE, egui::StrokeKind::Inside);
+    }
+    let icon_center = Pos2::new(rect.left() + 20.0, rect.center().y);
+    let icon_col = if active { p.red } else if resp.hovered() { p.ink } else { p.muted };
+    match tab {
+        Tab::Chat => draw_chat_icon(ui.painter(), icon_center, icon_col),
+        Tab::Pair => draw_phone_icon(ui.painter(), icon_center, icon_col),
+        Tab::Settings => draw_sliders_icon(ui.painter(), icon_center, icon_col),
+    }
     let text_color = if active || resp.hovered() { p.ink } else { p.muted };
-    let font = if active { egui::FontId::proportional(14.0) } else { egui::FontId::proportional(14.0) };
-    ui.painter().text(Pos2::new(rect.left() + 30.0, rect.center().y), egui::Align2::LEFT_CENTER, label, font, text_color);
+    ui.painter().text(
+        Pos2::new(rect.left() + 38.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        egui::FontId::proportional(14.0),
+        text_color,
+    );
     resp
 }
 
 fn card_frame(ui: &mut egui::Ui, p: Palette, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Frame::NONE
+    let resp = egui::Frame::NONE
         .fill(p.card)
         .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(14.0)
@@ -946,6 +1018,12 @@ fn card_frame(ui: &mut egui::Ui, p: Palette, body: impl FnOnce(&mut egui::Ui)) {
             ui.set_width(ui.available_width());
             body(ui);
         });
+    let r = resp.response.rect;
+    let top_l = Pos2::new(r.left() + 10.0, r.top() + 1.0);
+    let top_r = Pos2::new(r.right() - 10.0, r.top() + 1.0);
+    if top_r.x > top_l.x {
+        ui.painter().line_segment([top_l, top_r], Stroke::new(1.0_f32, p.hi));
+    }
 }
 
 fn divider(ui: &mut egui::Ui, p: Palette) {
@@ -983,25 +1061,26 @@ fn pill_switch(ui: &mut egui::Ui, p: Palette, on: &mut bool) -> egui::Response {
     if resp.clicked() {
         *on = !*on;
     }
-    let track_fill = if *on { p.red } else { p.raised };
+    let track_fill = if *on { p.red } else { p.bg };
     let track_stroke = Stroke::new(1.0_f32, if *on { p.red } else { p.line });
     ui.painter().rect(rect, CornerRadius::same(12), track_fill, track_stroke, egui::StrokeKind::Inside);
     let thumb_x = if *on { rect.right() - 12.0 } else { rect.left() + 12.0 };
+    let thumb_c = Pos2::new(thumb_x, rect.center().y);
+    ui.painter().circle_filled(thumb_c + Vec2::new(0.0, 1.0), 9.0, p.lo);
     let thumb_color = if *on { Color32::WHITE } else { p.ink };
-    ui.painter().circle_filled(Pos2::new(thumb_x, rect.center().y), 9.0, thumb_color);
+    ui.painter().circle_filled(thumb_c, 9.0, thumb_color);
     resp
 }
 
 fn action_button(ui: &mut egui::Ui, p: Palette, primary: bool, label: &str) -> egui::Response {
     let fill = if primary { p.red } else { p.raised };
     let fg = if primary { Color32::WHITE } else { p.ink };
-    let mut btn = egui::Button::new(RichText::new(label).size(13.0).color(fg))
+    let border = if primary { p.red } else { p.line };
+    let btn = egui::Button::new(RichText::new(label).size(13.0).color(fg))
         .fill(fill)
-        .corner_radius(9.0)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(10.0)
         .min_size(Vec2::new(0.0, 36.0));
-    if primary {
-        btn = btn.stroke(Stroke::new(1.0_f32, p.red));
-    }
     ui.add(btn)
 }
 
@@ -1084,6 +1163,88 @@ fn draw_send_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
     painter.line_segment([mid, bottom], s);
     painter.line_segment([bottom, tip], s);
     painter.line_segment([tip, mid], s);
+}
+
+/// Lucide `sun` icon (24x24 viewBox scaled to 18px).
+fn draw_sun_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.7_f32, color);
+    let sc = 18.0_f32 / 24.0_f32;
+    let pt = |x: f32, y: f32| Pos2::new(c.x + (x - 12.0) * sc, c.y + (y - 12.0) * sc);
+    painter.circle_stroke(c, 4.0 * sc, s);
+    for (x1, y1, x2, y2) in [
+        (12.0, 2.0, 12.0, 4.0),
+        (12.0, 20.0, 12.0, 22.0),
+        (4.93, 4.93, 6.34, 6.34),
+        (17.66, 17.66, 19.07, 19.07),
+        (2.0, 12.0, 4.0, 12.0),
+        (20.0, 12.0, 22.0, 12.0),
+        (6.34, 17.66, 4.93, 19.07),
+        (19.07, 4.93, 17.66, 6.34),
+    ] {
+        painter.line_segment([pt(x1, y1), pt(x2, y2)], s);
+    }
+}
+
+/// Lucide `moon` icon (24x24 viewBox scaled to 18px).
+fn draw_moon_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.7_f32, color);
+    let sc = 18.0_f32 / 24.0_f32;
+    let pt = |x: f32, y: f32| Pos2::new(c.x + (x - 12.0) * sc, c.y + (y - 12.0) * sc);
+    let pi = std::f32::consts::PI;
+    let mut pts = Vec::new();
+    // Outer crescent arc: from top (12, 3) counter-clockwise to right (21, 12)
+    for i in 0..=20 {
+        let a = -0.5 * pi - (i as f32 / 20.0) * 1.5 * pi;
+        pts.push(pt(12.0 + 8.5 * a.cos(), 12.0 + 8.5 * a.sin()));
+    }
+    // Inner cutout arc back to (12, 3)
+    for i in 0..=14 {
+        let a = 0.5 * pi - (i as f32 / 14.0) * 0.5 * pi;
+        pts.push(pt(15.5 + 5.8 * a.cos(), 8.5 + 5.8 * a.sin()));
+    }
+    pts.push(pts[0]);
+    painter.add(egui::epaint::PathShape::line(pts, s));
+}
+
+/// Lucide `message-square` icon (24x24 viewBox scaled to 17px).
+fn draw_chat_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.7_f32, color);
+    let sc = 17.0_f32 / 24.0_f32;
+    let pt = |x: f32, y: f32| Pos2::new(c.x + (x - 12.0) * sc, c.y + (y - 12.0) * sc);
+    let pts = vec![
+        pt(21.0, 15.0),
+        pt(19.0, 17.0),
+        pt(7.0, 17.0),
+        pt(3.0, 21.0),
+        pt(3.0, 5.0),
+        pt(5.0, 3.0),
+        pt(19.0, 3.0),
+        pt(21.0, 5.0),
+        pt(21.0, 15.0),
+    ];
+    painter.add(egui::epaint::PathShape::line(pts, s));
+}
+
+/// Lucide `smartphone` icon (24x24 viewBox scaled to 17px).
+fn draw_phone_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.7_f32, color);
+    let sc = 17.0_f32 / 24.0_f32;
+    let pt = |x: f32, y: f32| Pos2::new(c.x + (x - 12.0) * sc, c.y + (y - 12.0) * sc);
+    let body = Rect::from_min_max(pt(6.0, 2.0), pt(18.0, 22.0));
+    painter.rect_stroke(body, CornerRadius::same(3), s, egui::StrokeKind::Middle);
+    painter.line_segment([pt(11.0, 18.0), pt(13.0, 18.0)], s);
+}
+
+/// Lucide `sliders-horizontal` icon (24x24 viewBox scaled to 17px).
+fn draw_sliders_icon(painter: &egui::Painter, c: Pos2, color: Color32) {
+    let s = Stroke::new(1.7_f32, color);
+    let sc = 17.0_f32 / 24.0_f32;
+    let pt = |x: f32, y: f32| Pos2::new(c.x + (x - 12.0) * sc, c.y + (y - 12.0) * sc);
+    for (y, kx) in [(5.0, 9.0), (12.0, 15.0), (19.0, 8.0)] {
+        painter.line_segment([pt(3.0, y), pt(kx - 2.0, y)], s);
+        painter.line_segment([pt(kx + 2.0, y), pt(21.0, y)], s);
+        painter.circle_stroke(pt(kx, y), 2.0 * sc, s);
+    }
 }
 
 fn open_local_path(path: &std::path::Path) {

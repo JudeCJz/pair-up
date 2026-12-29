@@ -245,6 +245,71 @@ fun SettingsScreen(pc: SavedPc, onBack: () -> Unit, onChangePc: () -> Unit, onEd
         }
       }
 
+      val moreOrder by app.prefs.moreOrder.collectAsState()
+      val moreHidden by app.prefs.moreHidden.collectAsState()
+      val moreList by app.prefs.moreList.collectAsState()
+      var editMoreTools by remember { mutableStateOf(false) }
+      Category("More tools") {
+        CompactSwitch("Grid view", !moreList) { app.prefs.setMoreList(!it) }
+        RowDivider()
+        Row(
+          Modifier
+            .fillMaxWidth()
+            .clickable { editMoreTools = !editMoreTools }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          Column(Modifier.weight(1f)) {
+            Text("Arrange and hide tools", style = MaterialTheme.typography.bodyMedium, color = Jn.White)
+            Text("Shown in the More tab", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+          }
+          Icon(if (editMoreTools) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Jn.Muted)
+        }
+        if (editMoreTools) {
+          RowDivider()
+          ReorderableColumn(
+            items = moreOrder,
+            onMove = { from, to ->
+              val next = moreOrder.toMutableList()
+              next.add(to, next.removeAt(from))
+              app.prefs.setMoreOrder(next)
+            },
+          ) { idx, key, isDragging ->
+            val isHidden = key in moreHidden
+            val label = com.pairup.app.data.Prefs.MORE_ITEM_LABELS[key] ?: key
+            Column(Modifier.fillMaxWidth().background(if (isDragging) Jn.Card else Color.Transparent)) {
+              Row(
+                Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Icon(moreIcon(key), null, tint = if (isHidden) Jn.Muted else Jn.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(12.dp))
+                Text(
+                  label,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = if (isHidden) Jn.Muted else Jn.White,
+                  modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = { app.prefs.setMoreHidden(key, !isHidden) }) {
+                  Icon(
+                    if (isHidden) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                    if (isHidden) "Show $label in More" else "Hide $label from More",
+                    tint = if (isHidden) Jn.Muted else Jn.White,
+                  )
+                }
+                Icon(Icons.Rounded.DragHandle, "Long-press and drag to reorder", tint = if (isDragging) Jn.White else Jn.Muted)
+              }
+              if (idx < moreOrder.lastIndex) RowDivider()
+            }
+          }
+          RowDivider()
+          Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Long-press a row and drag to move it.", style = MaterialTheme.typography.bodySmall, color = Jn.Muted, modifier = Modifier.weight(1f))
+            TextButton(onClick = { app.prefs.resetMoreHidden() }) { Text("Reset", color = Jn.Red) }
+          }
+        }
+      }
+
       Category(S_PC) {
         Row(
           Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),

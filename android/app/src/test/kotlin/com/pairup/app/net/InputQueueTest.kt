@@ -114,9 +114,9 @@ class InputQueueTest {
 
   @Test fun outageNeitherJumpsNorClicksLate() {
     val q = queue(); val pc = Pc(); val link = Link(0f, 5, 5)
-    play(q, pc, link, 9000) { t ->
-      link.dead = t in 1000..5000
-      if (t < 8000 && t % 10 == 0L) q.move(2, 0)
+    play(q, pc, link, 11_000) { t ->
+      link.dead = t in 1000..6100
+      if (t < 10_000 && t % 10 == 0L) q.move(2, 0)
       if (t == 1200L) q.event(0x11, "down".toByteArray(), InputQueue.PRESS_MS, t)
       if (t == 1300L) q.event(0x11, "up".toByteArray(), InputQueue.KEEP_MS, t)
     }

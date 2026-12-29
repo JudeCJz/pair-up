@@ -87,6 +87,11 @@ internal class AirMouseState {
   @Volatile var aiming: Boolean = false
 }
 
+/** Shared state so AppRoot hides the bottom TabBar while Touchpad's portrait keyboard is open. */
+internal object TouchpadNav {
+  var keyboardOpen by mutableStateOf(false)
+}
+
 @Composable
 fun TouchpadScreen() {
   val context = LocalContext.current
@@ -95,6 +100,9 @@ fun TouchpadScreen() {
   }
   var airMouse by rememberSaveable { mutableStateOf(false) }
   var showKeyboard by rememberSaveable { mutableStateOf(false) }
+  androidx.compose.runtime.LaunchedEffect(showKeyboard) { TouchpadNav.keyboardOpen = showKeyboard }
+  androidx.compose.runtime.DisposableEffect(Unit) { onDispose { TouchpadNav.keyboardOpen = false } }
+  androidx.activity.compose.BackHandler(enabled = showKeyboard) { showKeyboard = false }
   val airMouseOn = airMouse && hasGyro
   val airMouseState = remember { AirMouseState() }
 
@@ -103,45 +111,9 @@ fun TouchpadScreen() {
   Column(Modifier.fillMaxSize().padding(Ui.ScreenPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
     Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
       Pad(Modifier.weight(1f).fillMaxHeight(), airMouseOn = airMouseOn, airMouseState = airMouseState)
-      // Side strip: scroll wheel on top, air-cursor toggle below for easy thumb access.
+      // Side strip: scroll wheel on top, air-cursor toggle, then keyboard toggle.
       Column(Modifier.width(52.dp).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         ScrollStrip(Modifier.fillMaxWidth().weight(1f))
-        run {
-          val cs = MaterialTheme.colorScheme
-          Surface(
-            onClick = {
-              com.pairup.app.ui.ClickSound.play(com.pairup.app.ui.ClickTone.SOFT)
-              showKeyboard = !showKeyboard
-            },
-            shape = RoundedCornerShape(Ui.KeyRadius),
-            color = Color.Transparent,
-            modifier = Modifier
-              .fillMaxWidth()
-              .height(54.dp)
-              .neuSurface(pressed = showKeyboard, cornerRadius = Ui.KeyRadius, color = Jn.Card, pressedColor = cs.primary),
-          ) {
-            Column(
-              Modifier.fillMaxSize().padding(horizontal = 2.dp),
-              horizontalAlignment = Alignment.CenterHorizontally,
-              verticalArrangement = Arrangement.Center,
-            ) {
-              Icon(
-                Icons.Filled.Keyboard,
-                if (showKeyboard) "Hide keyboard" else "Show keyboard",
-                tint = if (showKeyboard) cs.onPrimary else cs.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-              )
-              Text(
-                "Keys",
-                fontSize = 10.sp,
-                lineHeight = 11.sp,
-                fontWeight = FontWeight.Medium,
-                color = if (showKeyboard) cs.onPrimary else cs.onSurfaceVariant,
-                maxLines = 1,
-              )
-            }
-          }
-        }
         if (hasGyro) {
           val cs = MaterialTheme.colorScheme
           Surface(
@@ -180,6 +152,42 @@ fun TouchpadScreen() {
                 lineHeight = 11.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (airMouseOn) cs.onPrimary else cs.onSurfaceVariant,
+                maxLines = 1,
+              )
+            }
+          }
+        }
+        run {
+          val cs = MaterialTheme.colorScheme
+          Surface(
+            onClick = {
+              com.pairup.app.ui.ClickSound.play(com.pairup.app.ui.ClickTone.SOFT)
+              showKeyboard = !showKeyboard
+            },
+            shape = RoundedCornerShape(Ui.KeyRadius),
+            color = Color.Transparent,
+            modifier = Modifier
+              .fillMaxWidth()
+              .height(54.dp)
+              .neuSurface(pressed = showKeyboard, cornerRadius = Ui.KeyRadius, color = Jn.Card, pressedColor = cs.primary),
+          ) {
+            Column(
+              Modifier.fillMaxSize().padding(horizontal = 2.dp),
+              horizontalAlignment = Alignment.CenterHorizontally,
+              verticalArrangement = Arrangement.Center,
+            ) {
+              Icon(
+                Icons.Filled.Keyboard,
+                if (showKeyboard) "Hide keyboard" else "Show keyboard",
+                tint = if (showKeyboard) cs.onPrimary else cs.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+              )
+              Text(
+                "Keys",
+                fontSize = 10.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (showKeyboard) cs.onPrimary else cs.onSurfaceVariant,
                 maxLines = 1,
               )
             }
