@@ -1,7 +1,25 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
 }
+
+val keystoreProps = Properties().apply {
+  val f = rootProject.file("keystore.properties")
+  if (f.exists()) f.inputStream().use(::load)
+}
+fun signingProp(key: String, env: String): String? =
+  (keystoreProps.getProperty(key) ?: System.getenv(env))?.takeIf { it.isNotBlank() }
+
+val releaseStoreFile = signingProp("storeFile", "PAIRUP_KEYSTORE_PATH")
+  ?.let { path -> File(path).takeIf { it.isAbsolute } ?: rootProject.file(path) }
+val releaseStorePassword = signingProp("storePassword", "PAIRUP_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProp("keyAlias", "PAIRUP_KEY_ALIAS")
+val releaseKeyPassword = signingProp("keyPassword", "PAIRUP_KEY_PASSWORD")
+val hasReleaseSigning = releaseStoreFile != null && releaseStoreFile.exists() &&
+  releaseStorePassword != null && releaseKeyAlias != null && releaseKeyPassword != null
 
 android {
   namespace = "com.pairup.app"
@@ -14,14 +32,30 @@ android {
     versionName = "2.0.2"
   }
 
+  signingConfigs {
+    if (hasReleaseSigning) {
+      create("release") {
+        storeFile = releaseStoreFile
+        storePassword = releaseStorePassword
+        keyAlias = releaseKeyAlias
+        keyPassword = releaseKeyPassword
+      }
+    }
+  }
+
   buildTypes {
     release {
       // R8 strips unused code and icons: keeps the APK a few MB.
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Signed with the debug key so it installs directly; use your own key to publish.
-      signingConfig = signingConfigs.getByName("debug")
+      // Use the shared release keystore when configured (android/keystore.properties or PAIRUP_KEYSTORE_* env vars).
+      signingConfig = if (hasReleaseSigning) {
+        signingConfigs.getByName("release")
+      } else {
+        logger.warn("PairUp: No release keystore configured; signing release build with debug key.")
+        signingConfigs.getByName("debug")
+      }
     }
   }
   compileOptions {
