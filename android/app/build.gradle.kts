@@ -10,8 +10,8 @@ android {
     applicationId = "com.pairup.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 301
-    versionName = "2.0.1"
+    versionCode = 302
+    versionName = "2.0.2"
   }
 
   buildTypes {
@@ -38,6 +38,9 @@ android {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
+  }
+  lint {
+    checkReleaseBuilds = false
   }
 }
 

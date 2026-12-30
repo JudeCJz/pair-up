@@ -6,6 +6,14 @@ import android.content.Intent
 import android.provider.Settings as AndroidSettings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -401,35 +409,55 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
     },
     bottomBar = {
       val hideTabBar = (morePage ?: tab) == "touchpad" && com.pairup.app.ui.screens.TouchpadNav.keyboardOpen
-      if (!hideTabBar) {
-        TabBar(
-          tabs + MORE_TAB,
-          active = tab,
-          modifier = Modifier.background(Jn.Black).navigationBarsPadding(),
-          onLongClick = { ClickSound.play(ClickTone.ACTION); editTabs = true },
-        ) { key ->
-          ClickSound.play(ClickTone.TAB)
-          val target = pages.indexOf(key)
-          when {
-            target < 0 -> openPage(key)
-            target != pagerState.currentPage -> {
-              pendingPillTarget = target
-              tab = key
-              scope.launch {
-                try {
-                  pagerState.animateScrollToPage(target)
-                } finally {
-                  if (pendingPillTarget == target) pendingPillTarget = -1
+      Box(Modifier.fillMaxWidth().background(Jn.Black).navigationBarsPadding()) {
+        AnimatedVisibility(
+          visible = !hideTabBar,
+          enter = expandVertically(tween(240, easing = FastOutSlowInEasing), expandFrom = Alignment.Bottom) +
+            slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it } +
+            fadeIn(tween(180)),
+          exit = shrinkVertically(tween(220, easing = FastOutSlowInEasing), shrinkTowards = Alignment.Bottom) +
+            slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it } +
+            fadeOut(tween(140)),
+        ) {
+          val barKeys = tabs + MORE_TAB
+          val mappedPagerPos = if (pages.isNotEmpty()) {
+            val pos = (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+              .coerceIn(0f, (pages.size - 1).coerceAtLeast(0).toFloat())
+            val i0 = pos.toInt().coerceIn(0, pages.lastIndex)
+            val i1 = (i0 + 1).coerceIn(0, pages.lastIndex)
+            val frac = pos - i0
+            val k0 = barKeys.indexOf(pages[i0]).coerceAtLeast(0).toFloat()
+            val k1 = barKeys.indexOf(pages[i1]).coerceAtLeast(0).toFloat()
+            k0 + (k1 - k0) * frac
+          } else null
+          TabBar(
+            barKeys,
+            active = tab,
+            pagerPosition = mappedPagerPos,
+            isSwiping = pagerState.isScrollInProgress,
+            onLongClick = { ClickSound.play(ClickTone.ACTION); editTabs = true },
+          ) { key ->
+            ClickSound.play(ClickTone.TAB)
+            val target = pages.indexOf(key)
+            when {
+              target < 0 -> openPage(key)
+              target != pagerState.currentPage -> {
+                pendingPillTarget = target
+                tab = key
+                scope.launch {
+                  try {
+                    pagerState.animateScrollToPage(target)
+                  } finally {
+                    if (pendingPillTarget == target) pendingPillTarget = -1
+                  }
                 }
               }
+              // Its tab again: from a page in More back to the tools.
+              tab == key && key == MORE_TAB -> MoreNav.page = null
+              else -> tab = key
             }
-            // Its tab again: from a page in More back to the tools.
-            tab == key && key == MORE_TAB -> MoreNav.page = null
-            else -> tab = key
           }
         }
-      } else {
-        Spacer(Modifier.background(Jn.Black).navigationBarsPadding())
       }
     },
   ) { padding ->

@@ -1,15 +1,23 @@
 package com.pairup.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,7 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
@@ -28,7 +36,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -133,36 +141,85 @@ fun PageContent(key: String, onBack: () -> Unit, isActive: Boolean, onOpenDispla
   }
 }
 
-/** The bar at the bottom. */
+/** The floating pill bar at the bottom with a sliding active pill indicator. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun TabBar(keys: List<String>, active: String?, modifier: Modifier = Modifier, onLongClick: (() -> Unit)? = null, onClick: (String) -> Unit) {
-  Row(
-    modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp).height(50.dp),
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-    verticalAlignment = Alignment.CenterVertically,
+fun TabBar(
+  keys: List<String>,
+  active: String?,
+  modifier: Modifier = Modifier,
+  pagerPosition: Float? = null,
+  isSwiping: Boolean = false,
+  onLongClick: (() -> Unit)? = null,
+  onClick: (String) -> Unit,
+) {
+  val activeIndex = keys.indexOf(active)
+  val targetPos = (pagerPosition ?: activeIndex.coerceAtLeast(0).toFloat())
+    .coerceIn(0f, (keys.size - 1).coerceAtLeast(0).toFloat())
+  val animatedPos by animateFloatAsState(
+    targetValue = targetPos,
+    animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+    label = "pillSlide",
+  )
+  val slidePos = if (isSwiping && pagerPosition != null) targetPos else animatedPos
+
+  Box(
+    modifier = modifier
+      .fillMaxWidth()
+      .padding(horizontal = 16.dp, vertical = 8.dp),
   ) {
-    keys.forEach { key ->
-      val on = key == active
-      Column(
-        modifier = Modifier
-          .weight(1f)
-          .height(46.dp)
-          .then(if (on) Modifier.neuPressed(14.dp) else Modifier.neuRaised(14.dp, elevation = 3.dp))
-          .clip(RoundedCornerShape(14.dp))
-          .combinedClickable(onLongClickLabel = onLongClick?.let { "Choose the tabs" }, onLongClick = onLongClick) { onClick(key) }
-          .padding(horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+    BoxWithConstraints(
+      modifier = Modifier
+        .fillMaxWidth()
+        .height(54.dp)
+        .neuRaised(27.dp, elevation = 4.dp, color = Jn.Card)
+        .border(1.dp, Jn.Border, CircleShape)
+        .clip(CircleShape)
+        .padding(horizontal = 5.dp, vertical = 5.dp),
+    ) {
+      val count = keys.size.coerceAtLeast(1)
+      val slotWidth = maxWidth / count
+      if (activeIndex >= 0 || pagerPosition != null) {
+        Box(
+          Modifier
+            .width(slotWidth)
+            .fillMaxHeight()
+            .graphicsLayer { translationX = slidePos * slotWidth.toPx() }
+            .clip(CircleShape)
+            .background(Jn.Red.copy(alpha = 0.14f), CircleShape)
+            .border(1.dp, Jn.Red.copy(alpha = 0.28f), CircleShape),
+        )
+      }
+      Row(
+        modifier = Modifier.fillMaxSize(),
+        verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(moreIcon(key), contentDescription = if (on) null else toolName(key), tint = if (on) Jn.Red else Jn.Muted, modifier = Modifier.size(20.dp))
-        if (on) {
-          BasicText(
-            toolName(key),
-            style = TextStyle(color = Jn.Red, fontWeight = FontWeight.SemiBold, lineHeight = 11.sp),
-            maxLines = 1,
-            autoSize = TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = 10.sp, stepSize = 0.5.sp),
+        keys.forEach { key ->
+          val on = key == active
+          val tint by animateColorAsState(
+            targetValue = if (on) Jn.Red else Jn.Muted,
+            label = "tabTint",
           )
+          Column(
+            modifier = Modifier
+              .weight(1f)
+              .fillMaxHeight()
+              .clip(CircleShape)
+              .combinedClickable(onLongClickLabel = onLongClick?.let { "Choose the tabs" }, onLongClick = onLongClick) { onClick(key) }
+              .padding(horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+          ) {
+            Icon(moreIcon(key), contentDescription = if (on) null else toolName(key), tint = tint, modifier = Modifier.size(19.dp))
+            if (on) {
+              BasicText(
+                toolName(key),
+                style = TextStyle(color = tint, fontWeight = FontWeight.SemiBold, lineHeight = 11.sp),
+                maxLines = 1,
+                autoSize = TextAutoSize.StepBased(minFontSize = 7.sp, maxFontSize = 10.sp, stepSize = 0.5.sp),
+              )
+            }
+          }
         }
       }
     }
@@ -194,10 +251,7 @@ fun MainTabsScreen(onBack: () -> Unit) {
     },
     // The bar as it will look, where it will be.
     bottomBar = {
-      Column(Modifier.background(Jn.Black)) {
-        HorizontalDivider(color = Jn.Border)
-        TabBar(tabs + MORE_TAB, active = tabs.first(), modifier = Modifier.navigationBarsPadding()) {}
-      }
+      TabBar(tabs + MORE_TAB, active = tabs.first(), modifier = Modifier.background(Jn.Black).navigationBarsPadding()) {}
     },
   ) { padding ->
     Column(

@@ -1,2 +1,9 @@
 [env]
 CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+
+[target.x86_64-pc-windows-gnu]
+linker = "C:/Users/reube/AppData/Local/Microsoft/WinGet/Packages/BrechtSanders.WinLibs.POSIX.MSVCRT_Microsoft.Winget.Source_8wekyb3d8bbwe/mingw64/bin/x86_64-w64-mingw32-gcc.exe"
+rustflags = [
+  "-C", "link-arg=-BC:/Users/reube/.rustup/toolchains/stable-x86_64-pc-windows-gnu/lib/rustlib/x86_64-pc-windows-gnu/bin/gcc-ld",
+  "-C", "link-arg=-fuse-ld=lld",
+]

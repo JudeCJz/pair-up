@@ -5,11 +5,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import android.os.SystemClock
 import android.hardware.Sensor
 import android.hardware.SensorManager
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -195,21 +201,28 @@ fun TouchpadScreen() {
         }
       }
     }
-    AnimatedVisibility(
-      visible = !showKeyboard,
-      enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
-      exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
-    ) {
-      MouseButtons()
-    }
-    AnimatedVisibility(
-      visible = showKeyboard,
-      enter = expandVertically(expandFrom = Alignment.Bottom) + fadeIn(),
-      exit = shrinkVertically(shrinkTowards = Alignment.Bottom) + fadeOut(),
-    ) {
-      PortraitKeyboard(onRotate = {
-        AppNav.go = Go.Page("keyboard")
-      })
+    AnimatedContent(
+      targetState = showKeyboard,
+      transitionSpec = {
+        val curve = tween<androidx.compose.ui.unit.IntSize>(240, easing = FastOutSlowInEasing)
+        val slide = tween<androidx.compose.ui.unit.IntOffset>(240, easing = FastOutSlowInEasing)
+        if (targetState) {
+          (slideInVertically(slide) { it / 2 } + fadeIn(tween(200)))
+            .togetherWith(fadeOut(tween(130)))
+        } else {
+          fadeIn(tween(200, delayMillis = 40))
+            .togetherWith(slideOutVertically(slide) { it / 2 } + fadeOut(tween(150)))
+        }.using(SizeTransform(clip = true, sizeAnimationSpec = { _, _ -> curve }))
+      },
+      label = "touchpadKeyboard",
+    ) { kbOpen ->
+      if (kbOpen) {
+        PortraitKeyboard(onRotate = {
+          AppNav.go = Go.Page("keyboard")
+        })
+      } else {
+        MouseButtons()
+      }
     }
   }
 }
