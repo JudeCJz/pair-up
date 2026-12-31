@@ -71,6 +71,9 @@ object Proto {
   const val UNLOCK_NOT_LOCKED = 1
   const val UNLOCK_NOT_SET_UP = 2
   const val UNLOCK_FAILED = 3
+  const val UNLOCK_RATE_LIMITED = 4
+  const val UNLOCK_NOT_LOCAL = 5
+  const val UNLOCK_PASSWORD_FIRST = 6
   const val FEAT_LOCKED = 4
 
   const val CAP_GAMEPAD = 1
@@ -501,8 +504,12 @@ class Connection(private val context: Context) {
   }
 
   private fun ensureRelay(standby: Boolean) {
-    val pc = com.pairup.app.App.instance.prefs.pc.value ?: return
-    if (pc.relayId.isEmpty() || pc.relayUrl.isEmpty()) return
+    val prefs = com.pairup.app.App.instance.prefs
+    val pc = prefs.pc.value ?: return
+    if (!prefs.awayMode.value || prefs.usbOnly.value || pc.relayId.isEmpty() || pc.relayUrl.isEmpty()) {
+      if (RelayClient.isConnected) RelayClient.disconnect()
+      return
+    }
     RelayClient.ensureConnected(
       pc.relayUrl,
       pc.relayId,
@@ -951,7 +958,8 @@ object OneShot {
     // seqs; every resend below reuses it, so the PC acts on the request only once.
     val seq = Seq.next()
     val data = Proto.seal(sealer, pc.token, type, seq, payload)
-    val hasRelay = pc.relayId.isNotEmpty() && pc.relayUrl.isNotEmpty()
+    val prefs = com.pairup.app.App.instance.prefs
+    val hasRelay = prefs.awayMode.value && !prefs.usbOnly.value && pc.relayId.isNotEmpty() && pc.relayUrl.isNotEmpty()
     val viaRelayOnly = com.pairup.app.App.instance.conn.viaInternet || !Discovery.onLocalNetwork(context)
 
     if (!(viaRelayOnly && hasRelay)) {

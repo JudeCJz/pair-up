@@ -11,9 +11,18 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +46,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Search
@@ -220,6 +230,8 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
   var showSettings by rememberSaveable { mutableStateOf(false) }
   var settingsSection by rememberSaveable { mutableStateOf<String?>(null) }
   var showSheet by rememberSaveable { mutableStateOf(false) }
+  var popupTool by remember { mutableStateOf<String?>(null) }
+  var clipboardHistory by remember { mutableStateOf<List<String>?>(null) }
   var showGamepad by rememberSaveable { mutableStateOf(false) }
   var showKeyboard by rememberSaveable { mutableStateOf(false) }
   var streamingScreen by rememberSaveable { mutableStateOf(false) }
@@ -256,8 +268,9 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
       key == "keyboard" -> showKeyboard = true
       key == "screenshot" && key !in pages -> scope.launch { Transfers.screenshot(context) }
       key in pages -> { MoreNav.page = null; tab = key }
+      key in setOf("voice", "media", "speaker", "clipboard", "terminal", "slides", "tasks", "phone_storage", "macros", "windows", "mixer", "webcam") -> { popupTool = key }
       full != null -> com.pairup.app.tasks.ExtraScreens.show(full)
-      key == "pc_camera" || key in setOf("media", "speaker", "clipboard") -> { MoreNav.page = null; MoreNav.pending = key; tab = MORE_TAB }
+      key == "pc_camera" -> { MoreNav.page = null; MoreNav.pending = key; tab = MORE_TAB }
       else -> { MoreNav.page = key; tab = MORE_TAB }
     }
   }
@@ -326,6 +339,34 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
     return
   }
 
+  clipboardHistory?.let { items ->
+    Scaffold(
+      topBar = {
+        TopAppBar(
+          expandedHeight = 52.dp,
+          colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(containerColor = Jn.Black),
+          navigationIcon = {
+            IconButton(onClick = { clipboardHistory = null }) {
+              Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Jn.White)
+            }
+          },
+          title = { TabHeader("Clipboard") },
+        )
+      },
+      containerColor = Jn.Black,
+    ) { pad ->
+      Box(Modifier.fillMaxSize().padding(pad)) {
+        com.pairup.app.ui.screens.ClipboardPage(
+          items = items,
+          onBack = { clipboardHistory = null },
+          onNew = { clipboardHistory = it },
+          usePageBar = false,
+        )
+      }
+    }
+    return
+  }
+
   if (streamingScreen) {
     ScreenViewScreen(
       displayIndex = screenDisplayIndex,
@@ -338,8 +379,9 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
   }
 
   // Back from any tab goes to the first one before it closes the app; from a page in More to More.
-  BackHandler(enabled = tab != pages.first()) { tab = pages.first() }
-  BackHandler(enabled = tab == MORE_TAB && MoreNav.page != null) { MoreNav.page = null }
+  BackHandler(enabled = popupTool != null) { popupTool = null }
+  BackHandler(enabled = popupTool == null && tab != pages.first()) { tab = pages.first() }
+  BackHandler(enabled = popupTool == null && tab == MORE_TAB && MoreNav.page != null) { MoreNav.page = null }
 
   val pagerState = rememberPagerState(initialPage = pages.indexOf(tab).coerceAtLeast(0), pageCount = { pages.size })
   var pendingPillTarget by remember { mutableIntStateOf(-1) }
@@ -350,10 +392,8 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
       val targetTab = pages.getOrNull(page) ?: return@collect
       if (pendingPillTarget == page) {
         pendingPillTarget = -1
-      } else if (tab != targetTab) {
+      } else if (pendingPillTarget < 0 && tab != targetTab) {
         ClickSound.play(ClickTone.TAB)
-      }
-      if (tab != targetTab) {
         tab = targetTab
       }
     }
@@ -361,7 +401,7 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
 
   LaunchedEffect(tab) {
     val target = pages.indexOf(tab)
-    if (target >= 0 && pagerState.currentPage != target) {
+    if (target >= 0 && (pagerState.currentPage != target || pagerState.currentPageOffsetFraction != 0f)) {
       try {
         pagerState.animateScrollToPage(target)
       } finally {
@@ -399,7 +439,6 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
         },
         title = { if (barTitle.isNotEmpty()) TabHeader(barTitle) },
         actions = {
-          SearchButton(searchIn)
           PcButton(state, onClick = { ClickSound.play(ClickTone.SOFT); showSheet = true })
           IconButton(onClick = { ClickSound.play(ClickTone.ACTION); showSettings = true }) {
             Icon(Icons.Filled.Settings, contentDescription = "Settings")
@@ -441,16 +480,9 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
             val target = pages.indexOf(key)
             when {
               target < 0 -> openPage(key)
-              target != pagerState.currentPage -> {
+              target != pagerState.currentPage || pagerState.currentPageOffsetFraction != 0f -> {
                 pendingPillTarget = target
                 tab = key
-                scope.launch {
-                  try {
-                    pagerState.animateScrollToPage(target)
-                  } finally {
-                    if (pendingPillTarget == target) pendingPillTarget = -1
-                  }
-                }
               }
               // Its tab again: from a page in More back to the tools.
               tab == key && key == MORE_TAB -> MoreNav.page = null
@@ -522,6 +554,141 @@ private fun MainScreen(pc: SavedPc, tabState: androidx.compose.runtime.MutableSt
               openPage("phone_storage")
             },
           )
+        }
+        // Dim scrim behind the ChatGPT-style floating tool popup card.
+        androidx.compose.animation.AnimatedVisibility(
+          visible = popupTool != null,
+          enter = fadeIn(tween(160)),
+          exit = fadeOut(tween(130)),
+          modifier = Modifier.fillMaxSize(),
+        ) {
+          Box(
+            Modifier
+              .fillMaxSize()
+              .background(Color.Black.copy(alpha = 0.42f))
+              .clickable(
+                indication = null,
+                interactionSource = remember { MutableInteractionSource() },
+              ) { popupTool = null },
+          )
+        }
+        // ChatGPT-style floating rounded card for compact More tools (voice, media, speaker, clipboard).
+        var lastPopupTool by remember { mutableStateOf<String?>(null) }
+        if (popupTool != null) lastPopupTool = popupTool
+        androidx.compose.animation.AnimatedVisibility(
+          visible = popupTool != null,
+          enter = scaleIn(tween(220, easing = FastOutSlowInEasing), initialScale = 0.85f, transformOrigin = TransformOrigin.Center) +
+            slideInVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 } +
+            fadeIn(tween(180)),
+          exit = scaleOut(tween(150, easing = FastOutSlowInEasing), targetScale = 0.88f, transformOrigin = TransformOrigin.Center) +
+            fadeOut(tween(130)),
+          modifier = Modifier.align(Alignment.Center).padding(horizontal = 20.dp),
+        ) {
+          val activeTool = lastPopupTool
+          if (activeTool != null) {
+            val title = when (activeTool) {
+              "voice" -> "Microphone & voice"
+              "media" -> "Media"
+              "speaker" -> "Speaker"
+              "clipboard" -> "Clipboard"
+              "terminal" -> "Terminal"
+              "slides" -> "Slides & laser"
+              "tasks" -> "Task manager"
+              "phone_storage" -> "Phone files"
+              "macros" -> "Macros"
+              "windows" -> "Windows & apps"
+              "mixer" -> "Volume mixer"
+              "webcam" -> "Webcam"
+              else -> activeTool
+            }
+            val canMaximize = activeTool in setOf("terminal", "slides", "tasks", "macros")
+            val selfScrolling = activeTool in setOf("terminal", "tasks", "phone_storage", "macros", "windows", "mixer")
+            fun maximizeActive() {
+              val target = activeTool
+              popupTool = null
+              when (target) {
+                "terminal" -> com.pairup.app.tasks.ExtraScreens.show(com.pairup.app.tasks.ExtraScreen.TERMINAL)
+                "tasks" -> com.pairup.app.tasks.ExtraScreens.show(com.pairup.app.tasks.ExtraScreen.TASKS)
+                "slides" -> { MoreNav.page = "slides"; tab = MORE_TAB }
+                "macros" -> { MoreNav.page = "macros"; tab = MORE_TAB }
+                else -> { MoreNav.page = target; tab = MORE_TAB }
+              }
+            }
+            Column(
+              Modifier
+                .fillMaxWidth()
+                .heightIn(max = 520.dp)
+                .neuRaised(26.dp, elevation = 10.dp, color = Jn.Card)
+                .border(1.dp, Jn.Border, RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(26.dp))
+                .then(if (selfScrolling) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                .padding(horizontal = if (selfScrolling) 0.dp else 16.dp, vertical = 12.dp),
+            ) {
+              Row(
+                Modifier
+                  .fillMaxWidth()
+                  .then(if (selfScrolling) Modifier.padding(horizontal = 16.dp) else Modifier)
+                  .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  title,
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.SemiBold,
+                  color = Jn.White,
+                  modifier = Modifier.weight(1f).padding(start = 4.dp),
+                )
+                if (canMaximize) {
+                  IconButton(onClick = {
+                    ClickSound.play(ClickTone.SOFT)
+                    maximizeActive()
+                  }) {
+                    Icon(Icons.Filled.OpenInFull, "Maximize", tint = Jn.Muted, modifier = Modifier.size(18.dp))
+                  }
+                }
+                IconButton(onClick = {
+                  ClickSound.play(ClickTone.SOFT)
+                  popupTool = null
+                }) {
+                  Icon(Icons.Filled.Close, "Close", tint = Jn.Muted, modifier = Modifier.size(20.dp))
+                }
+              }
+              androidx.compose.material3.HorizontalDivider(color = Jn.Border)
+              Spacer(Modifier.height(if (selfScrolling) 0.dp else 8.dp))
+              when (activeTool) {
+                "voice" -> com.pairup.app.ui.screens.VoiceContent()
+                "media" -> com.pairup.app.ui.screens.MediaCard(embedded = true)
+                "speaker" -> com.pairup.app.ui.screens.SpeakerCard(embedded = true)
+                "clipboard" -> com.pairup.app.ui.screens.ClipboardCard(
+                  onOpenHistory = { list ->
+                    popupTool = null
+                    clipboardHistory = list
+                  },
+                )
+                "slides" -> com.pairup.app.ui.screens.Slides()
+                "terminal" -> Box(Modifier.fillMaxWidth().height(420.dp)) {
+                  com.pairup.app.tasks.TerminalScreen(onBack = { popupTool = null }, embedded = true)
+                }
+                "tasks" -> Box(Modifier.fillMaxWidth().height(420.dp)) {
+                  com.pairup.app.tasks.TaskManagerScreen(onBack = { popupTool = null }, embedded = true)
+                }
+                "phone_storage" -> Box(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                  com.pairup.app.ui.screens.PhoneStorageScreen(onBack = { popupTool = null }, embedded = true)
+                }
+                "macros" -> Box(Modifier.fillMaxWidth().height(420.dp)) {
+                  com.pairup.app.ui.screens.MacrosScreen(onBack = { popupTool = null }, embedded = true)
+                }
+                "windows" -> Box(Modifier.fillMaxWidth().height(420.dp)) {
+                  com.pairup.app.tasks.WindowsScreen(onBack = { popupTool = null }, embedded = true)
+                }
+                "mixer" -> Box(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+                  com.pairup.app.tasks.MixerScreen(onBack = { popupTool = null }, embedded = true)
+                }
+                "webcam" -> com.pairup.app.projector.ProjectorScreen(onBack = { popupTool = null }, embedded = true)
+              }
+              Spacer(Modifier.height(4.dp))
+            }
+          }
         }
       }
     }

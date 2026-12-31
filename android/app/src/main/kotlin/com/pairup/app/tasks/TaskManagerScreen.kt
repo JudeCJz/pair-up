@@ -85,7 +85,7 @@ private enum class Sort(val label: String) { CPU("CPU"), RAM("RAM") }
 
 /** JNToolz-style task manager for the PC: list every 2 s, tap a task to end it. */
 @Composable
-fun TaskManagerScreen(onBack: () -> Unit) {
+fun TaskManagerScreen(onBack: () -> Unit, embedded: Boolean = false) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -106,7 +106,7 @@ fun TaskManagerScreen(onBack: () -> Unit) {
   val state by app.conn.state.collectAsState()
   val caps by app.conn.caps.collectAsState()
 
-  LeaveHandler(onBack)
+  if (!embedded) LeaveHandler(onBack)
 
   // One stream while the screen is visible: list every 2 s (or at once on refresh), closed when hidden.
   LaunchedEffect(client) {
@@ -185,12 +185,17 @@ fun TaskManagerScreen(onBack: () -> Unit) {
   val maxCpu = shown.maxOfOrNull { it.cpuTenths } ?: 0
   val maxMem = shown.maxOfOrNull { it.memMb } ?: 0L
 
-  Box(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding()) { // safeDrawing includes the phone keyboard
+  Box(
+    Modifier
+      .fillMaxSize()
+      .background(if (embedded) Jn.Card else Jn.Black)
+      .then(if (embedded) Modifier else Modifier.safeDrawingPadding()),
+  ) { // safeDrawing includes the phone keyboard
     Column(Modifier.fillMaxSize()) {
-      Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        PageBack(onBack)
-        Column(Modifier.weight(1f)) {
-          if (!com.pairup.app.ui.LocalPageBar.current.isTab) Text("Task manager", style = MaterialTheme.typography.titleMedium, color = Jn.White)
+      Row(Modifier.fillMaxWidth().padding(top = if (embedded) 2.dp else 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!embedded) PageBack(onBack)
+        Column(Modifier.weight(1f).then(if (embedded) Modifier.padding(start = 4.dp) else Modifier)) {
+          if (!embedded && !com.pairup.app.ui.LocalPageBar.current.isTab) Text("Task manager", style = MaterialTheme.typography.titleMedium, color = Jn.White)
           if (loaded && tasks.isNotEmpty()) {
             val cpu = tasks.sumOf { it.cpuTenths }.coerceAtMost(1000)
             val mem = tasks.sumOf { it.memMb }

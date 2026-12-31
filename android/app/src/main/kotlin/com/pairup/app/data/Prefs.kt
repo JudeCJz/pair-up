@@ -252,6 +252,83 @@ class Prefs(context: Context) {
   val appLock: StateFlow<Boolean> = _appLock.asStateFlow()
   fun setAppLock(on: Boolean) { _appLock.value = on; sp.edit().putBoolean("appLock", on).apply() }
 
+  private val _phoneNameOverride = MutableStateFlow(sp.getString("phoneNameOverride", "") ?: "")
+  /** Custom display name for this phone (blank = use Android device name). */
+  val phoneNameOverride: StateFlow<String> = _phoneNameOverride.asStateFlow()
+  fun setPhoneNameOverride(name: String) {
+    val clean = name.trim().take(60)
+    _phoneNameOverride.value = clean
+    sp.edit().putString("phoneNameOverride", clean).apply()
+  }
+
+  private val _clipShareEnabled = MutableStateFlow(sp.getBoolean("clipShareEnabled", true))
+  /** Allow sending this phone's clipboard text to the paired PC. */
+  val clipShareEnabled: StateFlow<Boolean> = _clipShareEnabled.asStateFlow()
+  fun setClipShareEnabled(on: Boolean) { _clipShareEnabled.value = on; sp.edit().putBoolean("clipShareEnabled", on).apply() }
+
+  private val _clipAcceptEnabled = MutableStateFlow(sp.getBoolean("clipAcceptEnabled", true))
+  /** Allow receiving clipboard text from the paired PC. */
+  val clipAcceptEnabled: StateFlow<Boolean> = _clipAcceptEnabled.asStateFlow()
+  fun setClipAcceptEnabled(on: Boolean) { _clipAcceptEnabled.value = on; sp.edit().putBoolean("clipAcceptEnabled", on).apply() }
+
+  private val _linksFromPcEnabled = MutableStateFlow(sp.getBoolean("linksFromPcEnabled", true))
+  /** Allow opening links sent from the paired PC. */
+  val linksFromPcEnabled: StateFlow<Boolean> = _linksFromPcEnabled.asStateFlow()
+  fun setLinksFromPcEnabled(on: Boolean) { _linksFromPcEnabled.value = on; sp.edit().putBoolean("linksFromPcEnabled", on).apply() }
+
+  private val _awayMode = MutableStateFlow(sp.getBoolean("awayMode", true))
+  /** Allow connecting over mobile data / internet relay when away from Wi-Fi. */
+  val awayMode: StateFlow<Boolean> = _awayMode.asStateFlow()
+  fun setAwayMode(on: Boolean) { _awayMode.value = on; sp.edit().putBoolean("awayMode", on).apply() }
+
+  private val _usbOnly = MutableStateFlow(sp.getBoolean("usbOnly", false))
+  /** Connect to PCs only through a USB cable. */
+  val usbOnly: StateFlow<Boolean> = _usbOnly.asStateFlow()
+  fun setUsbOnly(on: Boolean) { _usbOnly.value = on; sp.edit().putBoolean("usbOnly", on).apply() }
+
+  private val _knownNetworksOnly = MutableStateFlow(sp.getBoolean("knownNetworksOnly", false))
+  /** Search for PCs automatically only on Wi-Fi networks where one was reached before. */
+  val knownNetworksOnly: StateFlow<Boolean> = _knownNetworksOnly.asStateFlow()
+  fun setKnownNetworksOnly(on: Boolean) { _knownNetworksOnly.value = on; sp.edit().putBoolean("knownNetworksOnly", on).apply() }
+
+  private val _knownNetworks = MutableStateFlow(sp.getStringSet("knownNetworks", emptySet())?.toSet() ?: emptySet())
+  val knownNetworks: StateFlow<Set<String>> = _knownNetworks.asStateFlow()
+  fun recordKnownNetwork(key: String) {
+    if (key.isBlank() || key in _knownNetworks.value) return
+    val next = _knownNetworks.value + key
+    _knownNetworks.value = next
+    sp.edit().putStringSet("knownNetworks", next).apply()
+  }
+  fun clearKnownNetworks() {
+    _knownNetworks.value = emptySet()
+    sp.edit().remove("knownNetworks").apply()
+  }
+
+  private val _stopLookingMinutes = MutableStateFlow(sp.getInt("stopLookingMinutes", 0))
+  /** Minutes before stopping background discovery (0 = Never stop). */
+  val stopLookingMinutes: StateFlow<Int> = _stopLookingMinutes.asStateFlow()
+  fun setStopLookingMinutes(mins: Int) {
+    _stopLookingMinutes.value = mins
+    sp.edit().putInt("stopLookingMinutes", mins).apply()
+  }
+
+  private val _customRelays = MutableStateFlow(
+    (sp.getString("customRelays", "") ?: "").split('\n').map { it.trim() }.filter { it.isNotEmpty() },
+  )
+  val customRelays: StateFlow<List<String>> = _customRelays.asStateFlow()
+  fun addCustomRelay(url: String) {
+    val clean = url.trim()
+    if (clean.isEmpty() || clean in _customRelays.value) return
+    val next = _customRelays.value + clean
+    _customRelays.value = next
+    sp.edit().putString("customRelays", next.joinToString("\n")).apply()
+  }
+  fun removeCustomRelay(url: String) {
+    val next = _customRelays.value.filterNot { it == url }
+    _customRelays.value = next
+    sp.edit().putString("customRelays", next.joinToString("\n")).apply()
+  }
+
   private val _unlockSecretSet = MutableStateFlow(UnlockStore.hasSecret(sp, _pc.value?.token ?: 0L))
   val unlockSecretSet: StateFlow<Boolean> = _unlockSecretSet.asStateFlow()
 
@@ -273,6 +350,10 @@ class Prefs(context: Context) {
     UnlockStore.clearSecret(sp, tok)
     _unlockSecretSet.value = false
   }
+
+  fun unlockLockoutRemainingMs(): Long = _pc.value?.token?.let { UnlockStore.lockoutRemainingMs(sp, it) } ?: 0L
+  fun recordUnlockFailure() { _pc.value?.token?.let { UnlockStore.recordFailure(sp, it) } }
+  fun recordUnlockSuccess() { _pc.value?.token?.let { UnlockStore.recordSuccess(sp, it) } }
 
   // v1.4.1 boost: real software gain in percent (100 = off .. 400), replaces 1.4.0's
   // "speakerBoostDb" (LoudnessEnhancer). First read migrates that old setting: 6 dB -> 200 %, 12 dB -> 400 %.

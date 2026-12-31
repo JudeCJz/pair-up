@@ -82,7 +82,7 @@ private const val WEBCAM_NOTE =
  * phone screen, camera or a photo to a window is on the Display tab.
  */
 @Composable
-fun ProjectorScreen(onBack: () -> Unit) {
+fun ProjectorScreen(onBack: () -> Unit, embedded: Boolean = false) {
   val context = LocalContext.current
   val activity = LocalActivity.current
   val state by Projector.state.collectAsState()
@@ -90,7 +90,7 @@ fun ProjectorScreen(onBack: () -> Unit) {
   var cameraBlocked by remember { mutableStateOf(false) }
   val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
 
-  LeaveHandler(onBack)
+  if (!embedded) LeaveHandler(onBack)
 
   val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted) ProjectorService.startCamera(context, front = true, webcam = true) else cameraBlocked = true
@@ -116,37 +116,51 @@ fun ProjectorScreen(onBack: () -> Unit) {
     ) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else startCamera()
   }
 
-  Box(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding()) {
-    Column(Modifier.fillMaxSize()) {
-      Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = Ui.ScreenPadding), verticalAlignment = Alignment.CenterVertically) {
-        PageBack(onBack)
-        PageTitle("Webcam")
+  val content: @Composable () -> Unit = {
+    Column(
+      Modifier.fillMaxWidth().padding(if (embedded) 4.dp else Ui.ScreenPadding),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      when (val s = state) {
+        ProjState.Idle -> {
+          Choice(
+            Icons.Filled.Videocam, "Start webcam",
+            if (hasCamera) "This phone becomes the PC's camera (Windows 11)" else "No camera.",
+            enabled = hasCamera,
+            onClick = ::begin,
+          )
+          Text(WEBCAM_NOTE, style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+        }
+        is ProjState.Connecting -> Running(s.mode, showing = false)
+        is ProjState.Showing -> Running(s.mode, showing = true)
+        is ProjState.Ended -> {
+          Panel {
+            Text(s.mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
+            Spacer(Modifier.size(6.dp))
+            StatusLine(s.message, Jn.Red)
+            Spacer(Modifier.size(12.dp))
+            Button(onClick = { Projector.clearEnded(); PhotoProjector.done() }, modifier = Modifier.fillMaxWidth()) { Text("OK") }
+          }
+        }
       }
-      Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Ui.ScreenPadding),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-      ) {
-        when (val s = state) {
-          ProjState.Idle -> {
-            Choice(
-              Icons.Filled.Videocam, "Start webcam",
-              if (hasCamera) "This phone becomes the PC's camera (Windows 11)" else "No camera.",
-              enabled = hasCamera,
-              onClick = ::begin,
-            )
-            Text(WEBCAM_NOTE, style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
-          }
-          is ProjState.Connecting -> Running(s.mode, showing = false)
-          is ProjState.Showing -> Running(s.mode, showing = true)
-          is ProjState.Ended -> {
-            Panel {
-              Text(s.mode.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
-              Spacer(Modifier.size(6.dp))
-              StatusLine(s.message, Jn.Red)
-              Spacer(Modifier.size(12.dp))
-              Button(onClick = { Projector.clearEnded(); PhotoProjector.done() }, modifier = Modifier.fillMaxWidth()) { Text("OK") }
-            }
-          }
+    }
+  }
+  if (embedded) {
+    content()
+  } else {
+    Box(
+      Modifier
+        .fillMaxSize()
+        .background(Jn.Black)
+        .safeDrawingPadding(),
+    ) {
+      Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = Ui.ScreenPadding), verticalAlignment = Alignment.CenterVertically) {
+          PageBack(onBack)
+          PageTitle("Webcam")
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+          content()
         }
       }
     }

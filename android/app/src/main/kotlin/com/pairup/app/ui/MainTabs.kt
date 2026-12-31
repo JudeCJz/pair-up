@@ -137,7 +137,7 @@ fun PageContent(key: String, onBack: () -> Unit, isActive: Boolean, onOpenDispla
     // As a tab the pictures folder is the page, with the screenshot button in its bar.
     "screenshot" -> com.pairup.app.ui.screens.ScreenshotsGalleryScreen(onBack = onBack)
     "chat" -> com.pairup.app.chat.ChatScreen(onBack = onBack)
-    else -> com.pairup.app.ui.screens.ToolCardPage(key)
+    else -> com.pairup.app.ui.screens.ToolCardPage(key, onBack = onBack)
   }
 }
 

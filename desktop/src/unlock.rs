@@ -83,6 +83,142 @@ pub const ST_TYPED: u8 = 0;
 pub const ST_NOT_LOCKED: u8 = 1;
 pub const ST_NOT_SET_UP: u8 = 2;
 pub const ST_FAILED: u8 = 3;
+pub const ST_RATE_LIMITED: u8 = 4;
+pub const ST_NOT_LOCAL: u8 = 5;
+pub const ST_PASSWORD_FIRST: u8 = 6;
+
+const MAX_UNLOCK_FAILS: u32 = 5;
+const UNLOCK_FAIL_WINDOW: Duration = Duration::from_secs(15 * 60);
+const UNLOCK_LOCKOUT: Duration = Duration::from_secs(15 * 60);
+const POST_BOOT_UNLOCKED_REQ: Duration = Duration::from_secs(30);
+const BOOT_GRACE_MS: u64 = 120_000;
+
+/// Only direct local-network/USB addresses are accepted for unlock.
+/// Rejects relays, public IPs, and CGNAT/Tailscale (100.64.0.0/10).
+pub fn is_local_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            if v4.is_loopback() || v4.is_private() || v4.is_link_local() {
+                return true;
+            }
+            let o = v4.octets();
+            // Explicitly reject CGNAT / Tailscale (100.64.0.0/10).
+            if o[0] == 100 && (64..=127).contains(&o[1]) {
+                return false;
+            }
+            false
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_local_ip(std::net::IpAddr::V4(mapped));
+            }
+            let s = v6.segments();
+            v6.is_loopback()
+                || (s[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+                || (s[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
+        }
+    }
+}
+
+struct FailEntry {
+    count: u32,
+    window_start: Instant,
+    locked_until: Option<Instant>,
+}
+
+struct UnlockRateLimit {
+    entries: std::collections::HashMap<u64, FailEntry>,
+}
+
+impl UnlockRateLimit {
+    fn new() -> Self {
+        Self { entries: std::collections::HashMap::new() }
+    }
+
+    fn is_locked(&self, token: u64, now: Instant) -> bool {
+        self.entries
+            .get(&token)
+            .and_then(|e| e.locked_until)
+            .is_some_and(|until| now < until)
+    }
+
+    fn record(&mut self, token: u64, status: u8, now: Instant) {
+        if status == ST_TYPED {
+            self.entries.remove(&token);
+            return;
+        }
+        if status != ST_FAILED {
+            return;
+        }
+        let e = self.entries.entry(token).or_insert(FailEntry {
+            count: 0,
+            window_start: now,
+            locked_until: None,
+        });
+        if now.duration_since(e.window_start) >= UNLOCK_FAIL_WINDOW {
+            e.count = 0;
+            e.window_start = now;
+            e.locked_until = None;
+        }
+        e.count += 1;
+        if e.count >= MAX_UNLOCK_FAILS {
+            e.count = 0;
+            e.locked_until = Some(now + UNLOCK_LOCKOUT);
+        }
+    }
+}
+
+static UNLOCK_LIMIT: std::sync::OnceLock<Mutex<UnlockRateLimit>> = std::sync::OnceLock::new();
+static BOOT_UNLOCK_VERIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static UNLOCKED_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn unlock_limit() -> &'static Mutex<UnlockRateLimit> {
+    UNLOCK_LIMIT.get_or_init(|| Mutex::new(UnlockRateLimit::new()))
+}
+
+pub fn rate_limited(token: u64) -> bool {
+    unlock_limit()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_locked(token, Instant::now())
+}
+
+pub fn record_attempt(token: u64, status: u8) {
+    unlock_limit()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .record(token, status, Instant::now());
+}
+
+/// Tracks continuous unlocked duration after cold boot (30s required before phone unlock).
+pub fn note_session_unlocked(locked: bool) {
+    if BOOT_UNLOCK_VERIFIED.load(Ordering::Acquire) {
+        return;
+    }
+    if locked {
+        *UNLOCKED_SINCE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        return;
+    }
+    let mut since = UNLOCKED_SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    let start = *since.get_or_insert_with(Instant::now);
+    if start.elapsed() >= POST_BOOT_UNLOCKED_REQ {
+        BOOT_UNLOCK_VERIFIED.store(true, Ordering::Release);
+    }
+}
+
+/// Returns true once the session has stayed unlocked for 30s after cold boot,
+/// or if Windows has already been running past the initial boot window.
+pub fn post_boot_ready() -> bool {
+    if BOOT_UNLOCK_VERIFIED.load(Ordering::Acquire) {
+        return true;
+    }
+    let uptime_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    if uptime_ms >= BOOT_GRACE_MS {
+        BOOT_UNLOCK_VERIFIED.store(true, Ordering::Release);
+        return true;
+    }
+    false
+}
 
 pub const MAX_SECRET: usize = 128;
 pub const PIPE_REQ_SIZE: usize = std::mem::size_of::<PipeRequest>();
@@ -1519,6 +1655,45 @@ mod tests {
         assert_eq!(&parsed.secret[..parsed.secret_len as usize], b"1234");
         req.secret_len = (super::MAX_SECRET + 1) as u16;
         assert!(super::PipeRequest::from_bytes(&req.to_bytes()).is_none());
+    }
+
+    #[test]
+    fn local_ip_guard() {
+        use std::net::IpAddr;
+        assert!(super::is_local_ip("127.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(super::is_local_ip("192.168.1.25".parse::<IpAddr>().unwrap()));
+        assert!(super::is_local_ip("10.0.0.5".parse::<IpAddr>().unwrap()));
+        assert!(super::is_local_ip("172.16.0.12".parse::<IpAddr>().unwrap()));
+        assert!(super::is_local_ip("169.254.10.2".parse::<IpAddr>().unwrap()));
+        assert!(super::is_local_ip("fe80::1".parse::<IpAddr>().unwrap()));
+        assert!(super::is_local_ip("fd00::1".parse::<IpAddr>().unwrap()));
+        // CGNAT / Tailscale and public IPs must be rejected.
+        assert!(!super::is_local_ip("100.64.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!super::is_local_ip("100.127.255.254".parse::<IpAddr>().unwrap()));
+        assert!(!super::is_local_ip("8.8.8.8".parse::<IpAddr>().unwrap()));
+        assert!(!super::is_local_ip("2001:4860:4860::8888".parse::<IpAddr>().unwrap()));
+    }
+
+    #[test]
+    fn rate_limit_locks_after_five_failures() {
+        let mut lim = super::UnlockRateLimit::new();
+        let t0 = std::time::Instant::now();
+        for _ in 0..4 {
+            lim.record(42, super::ST_FAILED, t0);
+            assert!(!lim.is_locked(42, t0));
+        }
+        // Non-failure statuses must not count.
+        lim.record(42, super::ST_NOT_LOCKED, t0);
+        lim.record(42, super::ST_NOT_LOCAL, t0);
+        assert!(!lim.is_locked(42, t0));
+        // 5th failure locks for 15 minutes.
+        lim.record(42, super::ST_FAILED, t0);
+        assert!(lim.is_locked(42, t0 + std::time::Duration::from_secs(60)));
+        assert!(!lim.is_locked(42, t0 + std::time::Duration::from_secs(15 * 60 + 1)));
+        // Success clears failures.
+        lim.record(42, super::ST_FAILED, t0);
+        lim.record(42, super::ST_TYPED, t0);
+        assert!(!lim.is_locked(42, t0));
     }
 
     #[test]

@@ -98,7 +98,7 @@ private val TermText = Color(0xFFDADDE1)
  * the PC, so leaving this page or losing the link never ends one.
  */
 @Composable
-fun TerminalScreen(onBack: () -> Unit) {
+fun TerminalScreen(onBack: () -> Unit, embedded: Boolean = false) {
   val context = LocalContext.current
   val state by Terminal.state.collectAsState()
   val note by Terminal.note.collectAsState()
@@ -162,7 +162,7 @@ fun TerminalScreen(onBack: () -> Unit) {
       },
     )
   }
-  LeaveHandler(onBack)
+  if (!embedded) LeaveHandler(onBack)
 
   fun submit() {
     Terminal.send(input + "\r")
@@ -170,11 +170,18 @@ fun TerminalScreen(onBack: () -> Unit) {
     input = ""
   }
 
-  Box(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding().imePadding()) {
+  Box(
+    Modifier
+      .fillMaxSize()
+      .background(if (embedded) Jn.Card else Jn.Black)
+      .then(if (embedded) Modifier else Modifier.safeDrawingPadding().imePadding()),
+  ) {
     Column(Modifier.fillMaxSize()) {
       Row(Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        PageBack(onBack)
-        PageTitle("Terminal", MaterialTheme.typography.titleSmall)
+        if (!embedded) {
+          PageBack(onBack)
+          PageTitle("Terminal", MaterialTheme.typography.titleSmall)
+        }
         TextButton(
           onClick = {
             live = !live

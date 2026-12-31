@@ -128,10 +128,17 @@ fun PowerBar(
   LaunchedEffect(Unit) {
     conn.unlockReply.collect { st ->
       awaitingUnlockReply = false
+      when (st) {
+        Proto.UNLOCK_TYPED -> app.prefs.recordUnlockSuccess()
+        Proto.UNLOCK_FAILED -> app.prefs.recordUnlockFailure()
+      }
       val msg = when (st) {
         Proto.UNLOCK_TYPED -> "Unlock sent to ${pc?.name ?: "PC"}"
         Proto.UNLOCK_NOT_LOCKED -> "PC is already unlocked"
         Proto.UNLOCK_NOT_SET_UP -> "Lock screen service is not set up on PC"
+        Proto.UNLOCK_RATE_LIMITED -> "Too many failed attempts — try again in 15 min"
+        Proto.UNLOCK_NOT_LOCAL -> "Unlock works only on local Wi-Fi or USB"
+        Proto.UNLOCK_PASSWORD_FIRST -> "Unlock PC once after boot before using phone unlock"
         else -> "Could not type on PC lock screen"
       }
       Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
@@ -191,6 +198,10 @@ fun PowerBar(
                   isUnlockAction -> {
                     when {
                       !unlockReady -> unlockServiceMissing = true
+                      app.prefs.unlockLockoutRemainingMs() > 0L -> {
+                        val mins = ((app.prefs.unlockLockoutRemainingMs() + 59_999L) / 60_000L).coerceAtLeast(1L)
+                        Toast.makeText(context, "Too many failed attempts — try again in ${mins}m", Toast.LENGTH_SHORT).show()
+                      }
                       !DeviceAuth.available(context) -> unlockNoPhoneLock = true
                       !hasUnlockSecret -> {
                         activity?.promptAuth("Save Windows PIN / password", "Verify with your phone's lock") { r ->

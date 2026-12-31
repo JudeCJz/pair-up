@@ -72,7 +72,8 @@ object QrPairing {
   val state: StateFlow<QrState> = _state.asStateFlow()
 
   fun phoneName(context: Context): String =
-    Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
+    runCatching { App.instance.prefs.phoneNameOverride.value }.getOrNull()?.takeIf { it.isNotBlank() }
+      ?: Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)?.takeIf { it.isNotBlank() }
       ?: "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}"
 
   suspend fun pair(context: Context, link: QrLink) {

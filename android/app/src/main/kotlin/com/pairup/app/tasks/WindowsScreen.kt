@@ -108,7 +108,7 @@ internal fun actionRequest(id: Long, action: Int): ByteArray =
  * Start menu apps (launch one). Windows refresh every 3 s while the screen is visible.
  */
 @Composable
-fun WindowsScreen(onBack: () -> Unit) {
+fun WindowsScreen(onBack: () -> Unit, embedded: Boolean = false) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -123,7 +123,7 @@ fun WindowsScreen(onBack: () -> Unit) {
   var confirmClose by remember { mutableStateOf<PcWindow?>(null) }
   val refresh = remember { Channel<Unit>(Channel.CONFLATED) }
 
-  LeaveHandler(onBack)
+  if (!embedded) LeaveHandler(onBack)
 
   LaunchedEffect(client) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -174,11 +174,20 @@ fun WindowsScreen(onBack: () -> Unit) {
     }
   }
 
-  Box(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding()) {
+  Box(
+    Modifier
+      .fillMaxSize()
+      .background(if (embedded) Jn.Card else Jn.Black)
+      .then(if (embedded) Modifier else Modifier.safeDrawingPadding()),
+  ) {
     Column(Modifier.fillMaxSize()) {
       Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        PageBack(onBack)
-        PageTitle("Windows & apps")
+        if (!embedded) {
+          PageBack(onBack)
+          PageTitle("Windows & apps")
+        } else {
+          Spacer(Modifier.weight(1f))
+        }
         if (tab == 0) IconButton(onClick = { refresh.trySend(Unit) }) { Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White) }
       }
       SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding, vertical = 6.dp)) {

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Usb
@@ -47,6 +49,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import com.pairup.app.ui.Jn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,6 +100,19 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
   var usbUp by remember { mutableStateOf(false) }
   var searchedLong by remember { mutableStateOf(false) }
   var pairTarget by remember { mutableStateOf<FoundPc?>(null) }
+  var scanningQr by remember { mutableStateOf(false) }
+  var showNearby by rememberSaveable { mutableStateOf(false) }
+
+  if (scanningQr) {
+    QrScanScreen(
+      onScanned = { link ->
+        scanningQr = false
+        scope.launch { com.pairup.app.net.QrPairing.pair(context, link) }
+      },
+      onClose = { scanningQr = false },
+    )
+    return
+  }
   var manual by remember { mutableStateOf(false) }
   // First time: get the PC app, then pair. A PC that already answers skips the first page.
   var pcHasApp by rememberSaveable { mutableStateOf(saved != null) }
@@ -135,128 +152,177 @@ fun ConnectScreen(saved: SavedPc?, onPaired: (SavedPc) -> Unit, onBack: (() -> U
   fun isSaved(pc: FoundPc) = saved != null && saved.token != 0L && pc.name.equals(saved.name, ignoreCase = true)
 
   Scaffold(
-    topBar = {
-      TopAppBar(
-        title = { Text(if (onBack == null) "Welcome" else "Connect to a PC", fontWeight = FontWeight.SemiBold) },
-        navigationIcon = {
-          if (onBack != null) {
-            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
-          }
-        },
-      )
-    },
+    containerColor = Jn.Black,
   ) { padding ->
-    LazyColumn(
-      Modifier.padding(padding).fillMaxSize(),
-      contentPadding = PaddingValues(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-      item {
-        Text(
-          if (getApp) "Get Pair Up on your PC" else if (onBack == null) "Pair with your PC" else "Choose a PC",
-          style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
-        )
+    if (getApp) {
+      Column(
+        Modifier.padding(padding).fillMaxSize().padding(horizontal = 24.dp, vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+      ) {
+        Text("Get Pair Up on your PC", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, color = Jn.White)
         Gap(8)
-        Text(
-          if (getApp) "On your Windows PC, open this page and start the app you download there."
-          else "Tap your PC below and type the PIN it shows. Or point this phone's camera at the code on the PC.",
-          style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        Text("On your Windows PC, open this page and start the app you download there.", style = MaterialTheme.typography.bodyMedium, color = Jn.Muted)
+        Gap(16)
+        Text(PC_PAGE, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = Jn.Red)
+        Gap(20)
+        Button(onClick = { pcHasApp = true }, modifier = Modifier.fillMaxWidth()) { Text("It's on my PC") }
+        Gap(8)
+        OutlinedButton(onClick = { sharePcPage(context) }, modifier = Modifier.fillMaxWidth()) { Text("Send the link to the PC") }
+        Gap(12)
+        Note("Keep the phone and the PC on the same Wi-Fi.")
       }
+      return@Scaffold
+    }
 
-      if (getApp) {
-        item {
-          Text(PC_PAGE, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
-          Gap(20)
-          Button(onClick = { pcHasApp = true }, modifier = Modifier.fillMaxWidth()) { Text("It's on my PC") }
-          Gap(8)
-          OutlinedButton(onClick = { sharePcPage(context) }, modifier = Modifier.fillMaxWidth()) { Text("Send the link to the PC") }
-          Gap(12)
-          Note("Keep the phone and the PC on the same Wi-Fi.")
-        }
-        return@LazyColumn
-      }
+    Column(
+      Modifier.padding(padding).fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+      Spacer(Modifier.size(28.dp))
+      Text(
+        if (showNearby) "Choose a PC nearby" else "Pair with your PC",
+        style = MaterialTheme.typography.headlineMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = Jn.White,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+      )
+      Gap(10)
+      Text(
+        if (showNearby) "Tap your PC below and type the PIN it shows."
+        else "On your PC, open Pair Up. Point the camera at the code it shows.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = Jn.Muted,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        modifier = Modifier.padding(horizontal = 12.dp),
+      )
+      Gap(24)
 
       if (!onWifi) {
-        item {
-          val ink = MaterialTheme.colorScheme.onErrorContainer
-          Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
-            Column(Modifier.padding(16.dp)) {
-              Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.WifiOff, null, tint = ink)
-                Spacer(Modifier.size(12.dp))
-                Text("This phone isn't on Wi-Fi", fontWeight = FontWeight.SemiBold, color = ink)
-              }
-              Gap(4)
-              Text("Connect to the same Wi-Fi network as your PC.", style = MaterialTheme.typography.bodySmall, color = ink)
-              TextButton(
-                onClick = { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) },
-                colors = ButtonDefaults.textButtonColors(contentColor = ink),
-                modifier = Modifier.align(Alignment.End),
-              ) { Text("Wi-Fi settings") }
-            }
-          }
-        }
-      }
-
-      item {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          SectionTitle("PCs on this network", Modifier.weight(1f))
-          CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-          Spacer(Modifier.size(8.dp))
-          Note("Searching")
-        }
-      }
-
-      items(found, key = { it.host }) { pc ->
-        val paired = isSaved(pc)
-        NeuCard(
-          onClick = {
-            if (paired) onPaired(saved!!.copy(host = pc.host)) else pairTarget = pc
-          },
+        val ink = MaterialTheme.colorScheme.onErrorContainer
+        Card(
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
           modifier = Modifier.fillMaxWidth(),
         ) {
-          ListItem(
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent),
-            leadingContent = { Icon(Icons.Filled.Computer, null, tint = MaterialTheme.colorScheme.primary) },
-            headlineContent = { Text(pc.name, fontWeight = FontWeight.SemiBold) },
-            supportingContent = {
-              val via = if (pc.usb) "USB cable · " else ""
-              Text(if (paired) "${via}Paired · tap to connect" else "$via${pc.host} · tap to pair")
-            },
-            trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-          )
+          Column(Modifier.padding(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              Icon(Icons.Filled.WifiOff, null, tint = ink)
+              Spacer(Modifier.size(10.dp))
+              Text("This phone isn't on Wi-Fi", fontWeight = FontWeight.SemiBold, color = ink)
+            }
+            Gap(4)
+            Text("Connect to the same Wi-Fi network as your PC.", style = MaterialTheme.typography.bodySmall, color = ink)
+            TextButton(
+              onClick = { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) },
+              colors = ButtonDefaults.textButtonColors(contentColor = ink),
+              modifier = Modifier.align(Alignment.End),
+            ) { Text("Wi-Fi settings") }
+          }
         }
+        Gap(12)
       }
 
-      if (found.isEmpty()) {
-        item {
-          Surface(color = MaterialTheme.colorScheme.surfaceContainerLow, shape = MaterialTheme.shapes.medium) {
-            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-              if (!searchedLong) {
-                Text("Looking for PCs running Pair Up…", style = MaterialTheme.typography.bodyMedium)
-              } else {
-                Text("No PC found yet", style = MaterialTheme.typography.titleSmall)
-                Gap(4)
-                Text(
-                  "• Is Pair Up running on the PC? Its blue icon is $TRAY_HINT.\n" +
-                    "• Are both devices on the same Wi-Fi? Guest networks often block this.\n" +
-                    "• Windows Firewall must allow Pair Up. On the PC, right-click the tray icon and " +
-                    "choose \"Fix firewall…\".\n" +
-                    "• Still nothing? Enter the PC's address by hand. Click the tray icon to see it.",
-                  style = MaterialTheme.typography.bodySmall,
+      androidx.compose.animation.AnimatedContent(
+        targetState = showNearby,
+        modifier = Modifier.weight(1f).fillMaxWidth(),
+        label = "pairingMode",
+      ) { nearby ->
+        if (!nearby) {
+          Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            QrScanBox(
+              onScanned = { link ->
+                scope.launch { com.pairup.app.net.QrPairing.pair(context, link) }
+              },
+              modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+            )
+          }
+        } else {
+          LazyColumn(
+            Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+          ) {
+            item {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                SectionTitle("PCs on this network", Modifier.weight(1f))
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.size(8.dp))
+                Note("Searching")
+              }
+            }
+
+            items(found, key = { it.host }) { pc ->
+              val paired = isSaved(pc)
+              NeuCard(
+                onClick = {
+                  if (paired) onPaired(saved!!.copy(host = pc.host)) else pairTarget = pc
+                },
+                modifier = Modifier.fillMaxWidth(),
+              ) {
+                ListItem(
+                  colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                  leadingContent = { Icon(Icons.Filled.Computer, null, tint = Jn.Red) },
+                  headlineContent = { Text(pc.name, fontWeight = FontWeight.SemiBold, color = Jn.White) },
+                  supportingContent = {
+                    val via = if (pc.usb) "USB cable · " else ""
+                    Text(if (paired) "${via}Paired · tap to connect" else "$via${pc.host} · tap to pair", color = Jn.Muted)
+                  },
+                  trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Jn.Muted) },
                 )
               }
             }
+
+            if (found.isEmpty()) {
+              item {
+                Surface(
+                  color = Jn.Card,
+                  shape = MaterialTheme.shapes.medium,
+                  border = androidx.compose.foundation.BorderStroke(1.dp, Jn.Border),
+                ) {
+                  Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    if (!searchedLong) {
+                      Text("Looking for PCs running Pair Up…", style = MaterialTheme.typography.bodyMedium, color = Jn.White)
+                    } else {
+                      Text("No PC found yet", style = MaterialTheme.typography.titleSmall, color = Jn.White)
+                      Gap(4)
+                      Text(
+                        "• Is Pair Up running on the PC? Its blue icon is $TRAY_HINT.\n" +
+                          "• Are both devices on the same Wi-Fi? Guest networks often block this.\n" +
+                          "• Windows Firewall must allow Pair Up. On the PC, right-click the tray icon and " +
+                          "choose \"Fix firewall…\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Jn.Muted,
+                      )
+                    }
+                  }
+                }
+              }
+            }
+
+            item { UsbCableCard(usbUp) }
           }
         }
       }
 
-      item {
-        OutlinedButton(onClick = { manual = true }, modifier = Modifier.fillMaxWidth()) { Text("Enter PC address manually") }
+      Spacer(Modifier.size(16.dp))
+      Button(
+        onClick = { showNearby = !showNearby },
+        shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(containerColor = Jn.Card, contentColor = Jn.White),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Jn.Border),
+        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+      ) {
+        Text(if (showNearby) "Scan a QR code" else "Pair nearby instead", fontWeight = FontWeight.Medium)
       }
-
-      item { UsbCableCard(usbUp) }
+      if (onBack != null) {
+        Spacer(Modifier.size(4.dp))
+        TextButton(
+          onClick = onBack,
+          colors = ButtonDefaults.textButtonColors(contentColor = Jn.White),
+        ) {
+          Text("Cancel", fontWeight = FontWeight.Medium)
+        }
+      }
+      Spacer(Modifier.size(8.dp))
     }
   }
 

@@ -112,7 +112,7 @@ fun SlidesScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun Slides() {
+internal fun Slides() {
   val conn = app.conn
   val s = settings()
   val context = LocalContext.current

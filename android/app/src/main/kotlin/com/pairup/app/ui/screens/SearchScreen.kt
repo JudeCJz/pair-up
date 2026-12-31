@@ -158,12 +158,25 @@ private fun settingsHits(): List<Hit> = listOf(
   Triple("Vibrate on press", S_APP, listOf("haptics", "vibration")),
   Triple("Keep screen on", S_APP, listOf("display timeout", "awake")),
   Triple("App lock", S_SECURITY, listOf("fingerprint", "lock the app", "security", "password")),
+  Triple("Unlock PC with fingerprint", S_SECURITY, listOf("windows pin", "unlock", "biometric", "password")),
   Triple("Arrange power buttons", S_POWER, listOf("power bar", "hide")),
-  Triple("Paired PC", S_PC, listOf("forget PC", "switch PC", "unpair")),
-  Triple("Internet relay", S_RELAY, listOf("internet", "remote access", "relay URL", "away from home")),
+  Triple("More tools", S_MORE, listOf("grid view", "list view", "arrange tools", "hide tools")),
+  Triple("Connected PC", S_PC, listOf("paired pc", "forget PC", "switch PC", "unpair", "device")),
+  Triple("Pair a device", S_PC, listOf("add pc", "qr code", "pin", "connect new pc")),
+  Triple("This phone", S_PC, listOf("phone name", "rename phone", "device name")),
+  Triple("Clipboard & links", S_CLIPBOARD, listOf("share clipboard", "accept clipboard", "open links", "copy", "paste")),
+  Triple("Connection", S_RELAY, listOf("network", "reconnect", "disconnect", "wifi", "link")),
+  Triple("Connect over mobile data", S_RELAY, listOf("away mode", "lte", "5g", "cellular", "internet")),
+  Triple("USB only", S_RELAY, listOf("cable", "tether", "no wifi")),
+  Triple("Only on networks where a PC was found", S_RELAY, listOf("known networks", "forget them", "discovery")),
+  Triple("Stop looking after", S_RELAY, listOf("discovery timeout", "never stop", "background")),
+  Triple("Relay servers", S_RELAY_DETAIL, listOf("internet relay", "relay url", "relay id", "custom relay", "check all relays", "home relay")),
   Triple("How to use", S_HELP, listOf("help", "gestures", "tips", "manual")),
   Triple("Check for updates", S_HELP, listOf("version", "update", "about")),
-).map { (title, section, also) -> Hit("set_$title", title, also, "Settings, $section", Icons.Filled.Settings) { AppNav.open(Go.Settings(section)) } }
+).map { (title, section, also) ->
+  val label = if (section == S_RELAY) "Connection" else section
+  Hit("set_$title", title, also, "Settings, $label", Icons.Filled.Settings) { AppNav.open(Go.Settings(section)) }
+}
 
 /** Hits that match, best first; literal matches before similar ones. */
 private fun <T> ranked(all: List<T>, query: String, title: (T) -> String, also: (T) -> List<String> = { emptyList() }): List<T> =
@@ -230,33 +243,13 @@ fun SearchScreen(onBack: () -> Unit) {
   }
 
   val q = query.trim()
-  val groups: List<Pair<String, List<Any>>> = remember(q, apps, windows, files, macros) {
-    val macroHits = macros.map { m -> Hit("macro_${m.id}", m.name, listOf("macro"), "Macro", Icons.AutoMirrored.Filled.PlaylistPlay) { AppNav.open(Go.Page("macros")) } }
-    if (q.isEmpty()) listOf("In the app" to features)
+  val groups: List<Pair<String, List<Any>>> = remember(q) {
+    if (q.isEmpty()) emptyList()
     else listOf(
-      "In the app" to ranked(features, q, { it.title }, { it.also }),
       "Settings" to ranked(settings, q, { it.title }, { it.also }),
-      "Macros" to ranked(macroHits, q, { it.title }).take(10),
-      "Open windows on the PC" to ranked(windows, q, { it.title }, { listOf(it.app) }).take(8),
-      "Apps on the PC" to ranked(apps, q, { it.name }).take(30),
-      "Files on the phone" to ranked(files, q, { it.title }).take(20),
     ).filter { it.second.isNotEmpty() }
   }
-  // A word that is only similar ("voice" for "invoice") doesn't keep the files away.
-  val literal = remember(groups) {
-    groups.any { (_, hits) ->
-      hits.any { x ->
-        val score = when (x) {
-          is Hit -> Fuzzy.score(q, x.title, x.also)
-          is StartApp -> Fuzzy.score(q, x.name)
-          is PcWindow -> Fuzzy.score(q, x.title, listOf(x.app))
-          else -> null
-        }
-        score != null && score < Fuzzy.SIMILAR
-      }
-    }
-  }
-  val inFiles = q.length >= 2 && (from != null || !literal || asked == q)
+  val inFiles = false
   LaunchedEffect(q, inFiles, online) {
     if (!inFiles || !online) { found = null; return@LaunchedEffect }
     val places = if (from.isNullOrEmpty()) listOf("") else listOf(from, "")
@@ -295,33 +288,31 @@ fun SearchScreen(onBack: () -> Unit) {
 
   val list = rememberLazyListState()
   LaunchedEffect(q) { list.scrollToItem(0) }
-  // safeDrawing includes the keyboard, so the bar at the bottom sits right above it.
-  WithSearchBar(
-    Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding(),
-    bar = {
-      Row(Modifier.padding(start = 4.dp, end = Ui.ScreenPadding, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
-        SearchBar(
-          query, { query = it },
-          if (from.isNullOrEmpty()) "Search everything" else "Search ${folderName(from)} and the PC",
-          field = Modifier.focusRequester(focus),
-          onGo = {
-            val first = found?.list?.firstOrNull().takeIf { from != null } ?: groups.firstOrNull()?.second?.firstOrNull() ?: found?.list?.firstOrNull()
-            if (q.isNotEmpty() && first != null) open(first)
-          },
-        )
-      }
-    },
-  ) { m ->
-    val pcFiles = found
-    val layers: List<Pair<String, List<Any>>> = buildList {
-      if (from == null || !inFiles) addAll(groups)
-      if (pcFiles != null) add((if (pcFiles.folder.isEmpty()) "Files on the PC" else "In ${folderName(pcFiles.folder)}") to pcFiles.list + pcFiles)
-      else if (q.length >= 2 && online && groups.isNotEmpty()) add("Files on the PC" to listOf(AlsoFiles))
-      if (from != null && inFiles) addAll(groups)
+  Column(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding()) {
+    Row(
+      Modifier.fillMaxWidth().padding(start = 4.dp, end = Ui.ScreenPadding, top = 8.dp, bottom = 8.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White) }
+      SearchBar(
+        query, { query = it },
+        "Search settings",
+        field = Modifier.focusRequester(focus),
+        onGo = {
+          val first = groups.firstOrNull()?.second?.firstOrNull()
+          if (q.isNotEmpty() && first != null) open(first)
+        },
+      )
     }
+    androidx.compose.material3.HorizontalDivider(color = Jn.Border.copy(alpha = 0.55f))
+    val m = Modifier.weight(1f).fillMaxWidth()
+    val layers: List<Pair<String, List<Any>>> = groups
     if (layers.isEmpty()) Box(m, contentAlignment = Alignment.Center) {
-      Text(if (online) "Nothing matches \"$q\"" else "Nothing matches \"$q\". Connect to the PC to search its apps and files too.", color = Jn.Muted, modifier = Modifier.padding(32.dp))
+      Text(
+        if (q.isEmpty()) "Type to search settings" else "No setting matches \"$q\"",
+        color = Jn.Muted,
+        modifier = Modifier.padding(32.dp),
+      )
     } else LazyColumn(m, list, contentPadding = PaddingValues(vertical = 8.dp)) {
       layers.forEach { (title, hits) ->
         item(key = "head_$title") {

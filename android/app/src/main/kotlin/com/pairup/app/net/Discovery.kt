@@ -282,6 +282,7 @@ object Discovery {
     var lastRoam = 0L
     var wasUsb = isUsb(links(context, 0), pc.host)
     var lastProbe = 0L
+    var lostSince = 0L
     while (coroutineContext.isActive) {
       val ls = links(context, 0)
       val onUsb = isUsb(ls, pc.host)
@@ -290,11 +291,35 @@ object Discovery {
       val cablePulled = wasUsb && !onUsb && ip != null && ls.none { it.contains(ip) }
       if (onUsb) wasUsb = true
       val now = SystemClock.elapsedRealtime()
+      val curChange = networkChanges()
+      val networkChanged = curChange != seenChange
+      if (networkChanged) {
+        seenChange = curChange
+        lostSince = 0L
+      }
       val searchAll = lost() || cablePulled
+      val prefs = com.pairup.app.App.instance.prefs
+      if (searchAll) {
+        if (lostSince == 0L) lostSince = now
+        val limitMins = prefs.stopLookingMinutes.value
+        if (limitMins > 0 && now - lostSince >= limitMins * 60_000L) {
+          delay(2000)
+          continue
+        }
+      } else {
+        lostSince = 0L
+      }
+      val onlyUsb = prefs.usbOnly.value
+      val netKey = if (!onUsb && ls.isNotEmpty()) ls.firstOrNull { !it.direct }?.let { "lan:${it.bcast}" } else null
+      val knownSet = prefs.knownNetworks.value
+      val allowedByNetwork = onlyUsb || !prefs.knownNetworksOnly.value || knownSet.isEmpty() || (netKey != null && netKey in knownSet)
+      if (!allowedByNetwork && !searchAll) {
+        delay(2000)
+        continue
+      }
       val found = when {
-        searchAll -> findPc(context, pc.name, 1500, usbOnly = false)
-        roaming() && onLocalNetwork(context) && (networkChanges() != seenChange || now - lastRoam >= 30_000) -> {
-          seenChange = networkChanges()
+        searchAll -> if (allowedByNetwork) findPc(context, pc.name, 1500, usbOnly = onlyUsb) else null
+        roaming() && !onlyUsb && onLocalNetwork(context) && (networkChanged || now - lastRoam >= 30_000) -> {
           lastRoam = now
           findPc(context, pc.name, 1500, usbOnly = false)
         }
@@ -304,10 +329,13 @@ object Discovery {
         }
         else -> null
       }
-      if (found != null && found.host != pc.host) {
-        viaUsb = found.usb
-        onMove(pc.copy(host = found.host))
-        return@withContext
+      if (found != null) {
+        if (!found.usb && netKey != null) prefs.recordKnownNetwork(netKey)
+        if (found.host != pc.host) {
+          viaUsb = found.usb
+          onMove(pc.copy(host = found.host))
+          return@withContext
+        }
       }
       if (!searchAll) delay(2000)
     }

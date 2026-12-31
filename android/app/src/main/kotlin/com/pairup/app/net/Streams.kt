@@ -171,30 +171,39 @@ object Streams {
   fun le(b: ByteArray, off: Int = 0): ByteBuffer = ByteBuffer.wrap(b, off, b.size - off).order(ByteOrder.LITTLE_ENDIAN)
 
   /** Clipboard text from the PC. */
-  fun getPcClipboard(context: Context): String = open(context, Proto.STREAM_CLIP_GET).use { s ->
-    String(s.recv(), Charsets.UTF_8)
+  fun getPcClipboard(context: Context): String {
+    if (!App.instance.prefs.clipAcceptEnabled.value) return ""
+    return open(context, Proto.STREAM_CLIP_GET).use { s ->
+      String(s.recv(), Charsets.UTF_8)
+    }
   }
 
-  fun setPcClipboard(context: Context, text: String) = open(context, Proto.STREAM_CLIP_SET).use { s ->
-    s.send(text.toByteArray(Charsets.UTF_8))
-    s.recv() // ack
+  fun setPcClipboard(context: Context, text: String) {
+    if (!App.instance.prefs.clipShareEnabled.value) return
+    open(context, Proto.STREAM_CLIP_SET).use { s ->
+      s.send(text.toByteArray(Charsets.UTF_8))
+      s.recv() // ack
+    }
   }
 
   /** Recent text items copied on the PC, newest first. */
-  fun getPcClipboardHistory(context: Context): List<String> = open(context, Proto.STREAM_CLIP_HISTORY).use { s ->
-    s.setReadTimeout(10_000)
-    val r = s.recv()
-    if (r.size < 2) return emptyList()
-    val bb = le(r)
-    val count = bb.short.toInt() and 0xFFFF
-    buildList(count) {
-      repeat(count) {
-        if (bb.remaining() < 4) return@buildList
-        val len = bb.int
-        if (len < 0 || len > bb.remaining()) return@buildList
-        val start = bb.position()
-        bb.position(start + len)
-        add(String(r, start, len, Charsets.UTF_8))
+  fun getPcClipboardHistory(context: Context): List<String> {
+    if (!App.instance.prefs.clipAcceptEnabled.value) return emptyList()
+    return open(context, Proto.STREAM_CLIP_HISTORY).use { s ->
+      s.setReadTimeout(10_000)
+      val r = s.recv()
+      if (r.size < 2) return emptyList()
+      val bb = le(r)
+      val count = bb.short.toInt() and 0xFFFF
+      buildList(count) {
+        repeat(count) {
+          if (bb.remaining() < 4) return@buildList
+          val len = bb.int
+          if (len < 0 || len > bb.remaining()) return@buildList
+          val start = bb.position()
+          bb.position(start + len)
+          add(String(r, start, len, Charsets.UTF_8))
+        }
       }
     }
   }

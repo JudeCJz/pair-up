@@ -349,6 +349,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
                 Side::Packet(..) => {}
                 Side::Answer { token, peer, ty, seq, body } => srv.reply(token, peer, ty, seq, &body),
                 Side::UnlockDone { token, peer, seq, status } => {
+                    crate::unlock::record_attempt(token, status);
                     srv.unlock_cache.finish(token, seq, status);
                     srv.reply(token, peer, proto::UNLOCK_REPLY, seq, &[status]);
                 }
@@ -359,6 +360,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
         }
         if last_house.elapsed() >= Duration::from_millis(250) {
             last_house = Instant::now();
+            crate::unlock::note_session_unlocked(crate::unlock::session_locked(crate::unlock::own_session()));
             srv.housekeeping();
         }
         srv.push_rumble();
@@ -946,6 +948,22 @@ impl Server {
                 }
             }
             proto::UNLOCK => {
+                let local_ok = match peer {
+                    Peer::Udp(addr) => crate::unlock::is_local_ip(addr.ip()),
+                    Peer::Relay(_) => false,
+                };
+                if !local_ok {
+                    self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[crate::unlock::ST_NOT_LOCAL]);
+                    return;
+                }
+                if !crate::unlock::post_boot_ready() {
+                    self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[crate::unlock::ST_PASSWORD_FIRST]);
+                    return;
+                }
+                if crate::unlock::rate_limited(token) {
+                    self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[crate::unlock::ST_RATE_LIMITED]);
+                    return;
+                }
                 match self.unlock_cache.begin(token, seq) {
                     crate::lockclient::Decision::Cached(st) => {
                         self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[st]);

@@ -113,7 +113,7 @@ private fun req(vararg head: Byte, pid: Int? = null, tail: ByteArray = ByteArray
  * Windows mixer. Refreshes every 2 s while visible (not while a slider is being dragged).
  */
 @Composable
-fun MixerScreen(onBack: () -> Unit) {
+fun MixerScreen(onBack: () -> Unit, embedded: Boolean = false) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -126,7 +126,7 @@ fun MixerScreen(onBack: () -> Unit) {
   var dragging by remember { mutableStateOf<String?>(null) }
   val refresh = remember { Channel<Unit>(Channel.CONFLATED) }
 
-  LeaveHandler(onBack)
+  if (!embedded) LeaveHandler(onBack)
 
   LaunchedEffect(client) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -166,11 +166,20 @@ fun MixerScreen(onBack: () -> Unit) {
 
   fun update(f: (Mixer) -> Mixer) { mixer = mixer?.let(f) }
 
-  Box(Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding()) {
+  Box(
+    Modifier
+      .fillMaxSize()
+      .background(if (embedded) Jn.Card else Jn.Black)
+      .then(if (embedded) Modifier else Modifier.safeDrawingPadding()),
+  ) {
     Column(Modifier.fillMaxSize()) {
-      Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        PageBack(onBack)
-        PageTitle("Volume mixer")
+      Row(Modifier.fillMaxWidth().padding(top = if (embedded) 0.dp else 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (!embedded) {
+          PageBack(onBack)
+          PageTitle("Volume mixer")
+        } else {
+          Spacer(Modifier.weight(1f))
+        }
         IconButton(onClick = { refresh.trySend(Unit) }) { Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White) }
       }
       val m = mixer

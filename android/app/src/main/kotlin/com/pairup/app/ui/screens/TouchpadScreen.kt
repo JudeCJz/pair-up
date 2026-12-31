@@ -87,6 +87,8 @@ import kotlin.math.max
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 
 /** [aiming]: the pad is held, so moving the phone moves the pointer. */
 internal class AirMouseState {
@@ -518,17 +520,63 @@ private suspend fun glide(v0: Float, h0: Float, scroll: (Int, Int) -> Unit) {
 private fun ScrollStrip(modifier: Modifier) {
   val s by rememberUpdatedState(settings())
   val conn = app.conn
+  val scope = rememberCoroutineScope()
   val shape = RoundedCornerShape(Ui.SurfaceRadius)
+  val localDensity = androidx.compose.ui.platform.LocalDensity.current
+  val thumbHeightPx = with(localDensity) { 48.dp.toPx() }
+  val padPx = with(localDensity) { 8.dp.toPx() }
+  var trackHeightPx by remember { mutableStateOf(0f) }
+  val offsetPx = remember { androidx.compose.animation.core.Animatable(0f) }
+  var dragging by remember { mutableStateOf(false) }
+  val iconTint by androidx.compose.animation.animateColorAsState(
+    targetValue = if (dragging) Jn.Red else Jn.Muted,
+    label = "scrollThumbTint",
+  )
+
   Box(
     modifier
       .systemGestureExclusion()
       .neuPressed(Ui.SurfaceRadius)
       .clip(shape)
+      .onSizeChanged { trackHeightPx = it.height.toFloat() }
       .semantics { contentDescription = "Scroll wheel. Drag up or down to scroll." }
       .pointerInput(Unit) {
         var acc = 0f
-        detectVerticalDragGestures(onDragStart = { acc = 0f }) { change, dy ->
+        detectVerticalDragGestures(
+          onDragStart = {
+            acc = 0f
+            dragging = true
+          },
+          onDragEnd = {
+            dragging = false
+            scope.launch {
+              offsetPx.animateTo(
+                0f,
+                androidx.compose.animation.core.spring(
+                  dampingRatio = 0.68f,
+                  stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                ),
+              )
+            }
+          },
+          onDragCancel = {
+            dragging = false
+            scope.launch {
+              offsetPx.animateTo(
+                0f,
+                androidx.compose.animation.core.spring(
+                  dampingRatio = 0.68f,
+                  stiffness = androidx.compose.animation.core.Spring.StiffnessMedium,
+                ),
+              )
+            }
+          },
+        ) { change, dy ->
           change.consume()
+          val maxOff = ((trackHeightPx - thumbHeightPx) / 2f - padPx).coerceAtLeast(0f)
+          if (maxOff > 0f) {
+            scope.launch { offsetPx.snapTo((offsetPx.value + dy).coerceIn(-maxOff, maxOff)) }
+          }
           val dir = if (s.reverseScroll) -1f else 1f
           acc += dy / density * 5f * s.scrollSpeed * dir
           val i = acc.toInt()
@@ -540,12 +588,13 @@ private fun ScrollStrip(modifier: Modifier) {
   ) {
     Box(
       Modifier
+        .graphicsLayer { translationY = offsetPx.value }
         .width(28.dp)
         .height(48.dp)
         .neuRaised(12.dp, elevation = 3.dp),
       contentAlignment = Alignment.Center,
     ) {
-      Icon(Icons.Filled.UnfoldMore, null, tint = Jn.Muted, modifier = Modifier.size(18.dp))
+      Icon(Icons.Filled.UnfoldMore, null, tint = iconTint, modifier = Modifier.size(18.dp))
     }
   }
 }

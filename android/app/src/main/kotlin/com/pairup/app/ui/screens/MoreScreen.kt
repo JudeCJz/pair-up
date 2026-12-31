@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -360,9 +361,9 @@ internal fun toolName(key: String): String = TILE_NAMES[key] ?: key
 
 /** One of the wide cards as a page of its own, when it is a main tab. */
 @Composable
-internal fun ToolCardPage(key: String) {
+internal fun ToolCardPage(key: String, onBack: () -> Unit = {}) {
   // As a tab the clipboard is the page: both ways to copy on top, the PC's history below.
-  if (key == "clipboard") { ClipboardTab(); return }
+  if (key == "clipboard") { ClipboardTab(onBack); return }
   var history by remember { mutableStateOf<List<String>?>(null) }
   history?.let {
     ClipboardPage(it, onBack = { history = null }) { new -> history = new }
@@ -379,12 +380,13 @@ internal fun ToolCardPage(key: String) {
 
 /** The clipboard as a main tab: send or fetch the text, and the PC's history right under it. */
 @Composable
-private fun ClipboardTab() {
+private fun ClipboardTab(onBack: () -> Unit = {}) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val cm = remember(context) { context.getSystemService(ClipboardManager::class.java) }
-  var items by remember { mutableStateOf<List<String>>(emptyList()) }
-  var loaded by remember { mutableStateOf(false) }
+  val initial = remember { MoreNav.clipboardHistory }
+  var items by remember { mutableStateOf<List<String>>(initial ?: emptyList()) }
+  var loaded by remember { mutableStateOf(initial != null) }
   var note by remember { mutableStateOf<String?>(null) }
   var busy by remember { mutableStateOf(false) }
   fun load() {
@@ -403,7 +405,13 @@ private fun ClipboardTab() {
       busy = false
     }
   }
-  androidx.compose.runtime.LaunchedEffect(Unit) { load() }
+  androidx.compose.runtime.LaunchedEffect(Unit) {
+    if (initial != null) {
+      MoreNav.clipboardHistory = null
+    } else {
+      load()
+    }
+  }
   Column(Modifier.fillMaxSize().background(Jn.Black)) {
     Row(Modifier.fillMaxWidth().padding(horizontal = Ui.ScreenPadding).padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
       OutlinedButton(
@@ -439,7 +447,7 @@ private fun ClipboardTab() {
         }
       } else {
         ClipboardHistoryScreen(
-          items = items, onBack = {},
+          items = items, onBack = onBack,
           onCopy = { entry ->
             ClickSound.play(ClickTone.SOFT)
             cm?.setPrimaryClip(ClipData.newPlainText("From PC", entry))
@@ -453,13 +461,14 @@ private fun ClipboardTab() {
 }
 
 @Composable
-private fun ClipboardPage(items: List<String>, onBack: () -> Unit, onNew: (List<String>) -> Unit) {
+internal fun ClipboardPage(items: List<String>, onBack: () -> Unit, usePageBar: Boolean = true, onNew: (List<String>) -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   val cm = remember(context) { context.getSystemService(ClipboardManager::class.java) }
   ClipboardHistoryScreen(
     items = items,
     onBack = onBack,
+    usePageBar = usePageBar,
     onCopy = { entry ->
       ClickSound.play(ClickTone.SOFT)
       cm?.setPrimaryClip(ClipData.newPlainText("From PC", entry))
@@ -541,7 +550,7 @@ private fun ToolRow(icon: ImageVector, name: String, dragging: Boolean, onClick:
 }
 
 @Composable
-private fun MediaCard() {
+internal fun MediaCard(embedded: Boolean = false) {
   val conn = com.pairup.app.ui.app.conn
   val media by conn.media.collectAsState()
   val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -591,15 +600,23 @@ private fun MediaCard() {
     if (playing) recent = true else { kotlinx.coroutines.delay(20_000); recent = false }
     byHand = null
   }
-  val open = byHand ?: (playing || recent)
+  val open = if (embedded) true else (byHand ?: (playing || recent))
 
-  NeuCard(modifier = Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().animateContentSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-      Row(Modifier.fillMaxWidth().clickable { byHand = !open }, verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Outlined.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.size(10.dp))
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        if (artist != null) {
+  val body: @Composable () -> Unit = {
+    Column(
+      Modifier.fillMaxWidth().animateContentSize().padding(if (embedded) 4.dp else 14.dp),
+      verticalArrangement = Arrangement.spacedBy(if (embedded) 12.dp else 8.dp),
+    ) {
+      Row(Modifier.fillMaxWidth().then(if (embedded) Modifier else Modifier.clickable { byHand = !open }), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Outlined.MusicNote, null, tint = if (playing) Jn.Red else Jn.White, modifier = Modifier.size(if (embedded) 28.dp else 22.dp))
+        Spacer(Modifier.size(if (embedded) 16.dp else 10.dp))
+        Column(Modifier.weight(1f)) {
+          Text(title, style = if (embedded) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          if (embedded && artist != null) {
+            Text(artist, style = MaterialTheme.typography.bodySmall, color = Jn.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          }
+        }
+        if (!embedded && artist != null) {
           Spacer(Modifier.size(8.dp))
           Text(artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -612,6 +629,7 @@ private fun MediaCard() {
         }
       }
       if (!open) return@Column
+      if (embedded) HorizontalDivider(color = Jn.Border)
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceEvenly,
@@ -638,6 +656,7 @@ private fun MediaCard() {
           Icon(Icons.Filled.SkipNext, contentDescription = "Next", tint = Jn.White)
         }
       }
+      if (embedded) HorizontalDivider(color = Jn.Border)
       Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -672,10 +691,11 @@ private fun MediaCard() {
       }
     }
   }
+  if (embedded) body() else NeuCard(modifier = Modifier.fillMaxWidth()) { body() }
 }
 
 @Composable
-private fun SpeakerCard() {
+internal fun SpeakerCard(embedded: Boolean = false) {
   val context = LocalContext.current
   val state by SpeakerService.state.collectAsState()
   val on = state is SpeakerState.Playing || state is SpeakerState.Connecting
@@ -692,30 +712,36 @@ private fun SpeakerCard() {
     is SpeakerState.Playing -> "Playing"
     is SpeakerState.Error -> s.message
   }
-  NeuCard(modifier = Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+  val body: @Composable () -> Unit = {
+    Column(Modifier.fillMaxWidth().padding(horizontal = if (embedded) 4.dp else 14.dp, vertical = if (embedded) 6.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
       Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.Speaker, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-        Spacer(Modifier.size(12.dp))
+        Icon(Icons.Filled.Speaker, null, tint = if (on) Jn.Red else if (embedded) Jn.White else MaterialTheme.colorScheme.primary, modifier = Modifier.size(if (embedded) 28.dp else 24.dp))
+        Spacer(Modifier.size(if (embedded) 16.dp else 12.dp))
         Column(Modifier.weight(1f)) {
-          Text("Phone as speaker", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-          if (sub != null) {
+          Text("Phone as speaker", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = Jn.White)
+          val shownSub = sub ?: if (embedded) "Stream your PC's audio to this phone" else null
+          if (shownSub != null) {
             Text(
-              sub,
+              shownSub,
               style = MaterialTheme.typography.bodySmall,
-              color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
+              color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else Jn.Muted,
+              maxLines = if (embedded) 2 else 1,
               overflow = TextOverflow.Ellipsis,
             )
           }
         }
+        Spacer(Modifier.size(12.dp))
         Switch(checked = on, onCheckedChange = ::toggle)
       }
       // v1.4 A boost
-      if (on) SpeakerBoostPercent() // v1.4.1: real gain in %, see SpeakerGain.kt
+      if (on) {
+        if (embedded) HorizontalDivider(color = Jn.Border)
+        SpeakerBoostPercent() // v1.4.1: real gain in %, see SpeakerGain.kt
+      }
       // /v1.4 A boost
     }
   }
+  if (embedded) body() else NeuCard(modifier = Modifier.fillMaxWidth()) { body() }
 }
 
 /**
@@ -723,11 +749,10 @@ private fun SpeakerCard() {
  * browse the PC's folders and download from them, and how files come from the PC by themselves.
  */
 @Composable
-private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
+internal fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var busy by remember { mutableStateOf(false) }
-  var expanded by remember { mutableStateOf(false) }
   var result by remember { mutableStateOf<String?>(null) }
   val cm = context.getSystemService(ClipboardManager::class.java)
 
@@ -741,80 +766,65 @@ private fun ClipboardCard(onOpenHistory: (List<String>) -> Unit) {
     }
   }
 
-  NeuCard(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-    Column(Modifier.fillMaxWidth().padding(16.dp)) {
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Filled.ContentPaste, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
-        Spacer(Modifier.size(16.dp))
-        Text("Clipboard", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null)
-      }
-      AnimatedVisibility(
-        visible = expanded,
-        enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(spring(stiffness = Spring.StiffnessMediumLow)),
-        exit = shrinkVertically(spring(stiffness = Spring.StiffnessMedium)) + fadeOut(spring(stiffness = Spring.StiffnessMedium)),
-      ) {
-        Column {
-          Spacer(Modifier.height(12.dp))
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-              enabled = !busy,
-              modifier = Modifier.weight(1f),
-              onClick = {
-                val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
-                if (text.isNullOrEmpty()) {
-                  result = "Phone clipboard is empty"
-                } else run {
-                  withContext(Dispatchers.IO) { Streams.setPcClipboard(context, text) }
-                  "Sent to the PC"
-                }
-              },
-            ) { Text("Phone → PC") }
-            OutlinedButton(
-              enabled = !busy,
-              modifier = Modifier.weight(1f),
-              onClick = {
-                run {
-                  val text = withContext(Dispatchers.IO) { Streams.getPcClipboard(context) }
-                  if (text.isEmpty()) "PC clipboard is empty" else {
-                    cm?.setPrimaryClip(ClipData.newPlainText("From PC", text))
-                    if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied from the PC", Toast.LENGTH_SHORT).show()
-                    "Copied to phone"
-                  }
-                }
-              },
-            ) { Text("PC → Phone", maxLines = 1) }
+  Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+      OutlinedButton(
+        enabled = !busy,
+        modifier = Modifier.weight(1f),
+        onClick = {
+          val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()
+          if (text.isNullOrEmpty()) {
+            result = "Phone clipboard is empty"
+          } else run {
+            withContext(Dispatchers.IO) { Streams.setPcClipboard(context, text) }
+            "Sent to the PC"
           }
-          Spacer(Modifier.height(8.dp))
-          OutlinedButton(
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = {
-              busy = true
-              scope.launch {
-                val list = runCatching { withContext(Dispatchers.IO) { Streams.getPcClipboardHistory(context) } }.getOrElse {
-                  result = if (it is Streams.NotPaired) "Pair with a PC first." else "Update Pair Up on the PC or check connection"
-                  null
-                }
-                if (list != null) {
-                  if (list.isEmpty()) result = "PC clipboard history is empty" else onOpenHistory(list)
-                }
-                busy = false
-              }
-            },
-          ) {
-            if (busy) {
-              CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-              Spacer(Modifier.width(8.dp))
+        },
+      ) { Text("Phone → PC") }
+      OutlinedButton(
+        enabled = !busy,
+        modifier = Modifier.weight(1f),
+        onClick = {
+          run {
+            val text = withContext(Dispatchers.IO) { Streams.getPcClipboard(context) }
+            if (text.isEmpty()) "PC clipboard is empty" else {
+              cm?.setPrimaryClip(ClipData.newPlainText("From PC", text))
+              if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, "Copied from the PC", Toast.LENGTH_SHORT).show()
+              "Copied to phone"
             }
-            Text("View PC clipboard history")
           }
-          result?.let {
-            Spacer(Modifier.height(8.dp))
-            Note(it)
+        },
+      ) { Text("PC → Phone", maxLines = 1) }
+    }
+    Spacer(Modifier.height(8.dp))
+    OutlinedButton(
+      enabled = !busy,
+      modifier = Modifier.fillMaxWidth(),
+      onClick = {
+        busy = true
+        scope.launch {
+          val list = runCatching { withContext(Dispatchers.IO) { Streams.getPcClipboardHistory(context) } }.getOrElse {
+            result = if (it is Streams.NotPaired) "Pair with a PC first." else "Update Pair Up on the PC or check connection"
+            null
+          }
+          if (list != null) {
+            busy = false
+            if (list.isEmpty()) result = "PC clipboard history is empty" else onOpenHistory(list)
+          } else {
+            busy = false
           }
         }
+      },
+    ) {
+      if (busy) {
+        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+        Spacer(Modifier.width(8.dp))
       }
+      Text("View PC clipboard history")
+    }
+    result?.let {
+      Spacer(Modifier.height(8.dp))
+      Note(it)
     }
   }
 }
@@ -825,9 +835,10 @@ private fun ClipboardHistoryScreen(
   onBack: () -> Unit,
   onCopy: (String) -> Unit,
   onRefresh: () -> Unit,
+  usePageBar: Boolean = true,
 ) {
   val pageBar = com.pairup.app.ui.LocalPageBar.current
-  BackHandler(enabled = !pageBar.isTab, onBack = onBack)
+  BackHandler(enabled = !usePageBar || !pageBar.isTab, onBack = onBack)
   var expandedIdx by remember { mutableStateOf<Int?>(null) }
   var query by remember { mutableStateOf("") }
   val filtered = remember(items, query) {
@@ -835,7 +846,7 @@ private fun ClipboardHistoryScreen(
     if (q.isEmpty()) items.withIndex().toList()
     else items.withIndex().filter { it.value.contains(q, ignoreCase = true) }
   }
-  androidx.compose.runtime.DisposableEffect(Unit) {
+  if (usePageBar) androidx.compose.runtime.DisposableEffect(Unit) {
     pageBar.title = "Clipboard"
     pageBar.back = pageBar.leave(onBack)
     pageBar.action = null // Refresh sits in the search bar

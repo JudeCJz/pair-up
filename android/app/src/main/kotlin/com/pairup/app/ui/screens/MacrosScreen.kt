@@ -108,6 +108,8 @@ object MoreNav {
   var openPhonePictures by mutableStateOf(false)
   /** A tool or card of the More page to start as if it was tapped there. */
   var pending by mutableStateOf<String?>(null)
+  /** Pre-loaded PC clipboard history to avoid flicker when opening from popup. */
+  var clipboardHistory by mutableStateOf<List<String>?>(null)
 }
 
 private data class MacroTemplate(val name: String, val icon: String, val steps: List<MacroStep>)
@@ -136,7 +138,7 @@ private val STARTER_TEMPLATES = listOf(
 
 /** Macros: list, create, duplicate, rename, delete, edit steps and run. Saved as soon as anything changes. */
 @Composable
-fun MacrosScreen(onBack: () -> Unit) {
+fun MacrosScreen(onBack: () -> Unit, embedded: Boolean = false) {
   val pageBar = com.pairup.app.ui.LocalPageBar.current
   val context = LocalContext.current
   val macros by remember { Macros.flow(context) }.collectAsState()
@@ -152,22 +154,24 @@ fun MacrosScreen(onBack: () -> Unit) {
     )
     return
   }
-  com.pairup.app.ui.LeaveHandler(onBack)
-  androidx.compose.runtime.DisposableEffect(Unit) {
-    pageBar.title = "Macros"
-    pageBar.back = pageBar.leave(onBack)
-    pageBar.action = {
-      IconButton(onClick = {
-        val m = Macros.newMacro(context)
-        Macros.save(context, m)
-        editing = m.id
-      }) { Icon(Icons.Filled.Add, "New macro", tint = Jn.White) }
-    }
-    onDispose {
-      pageBar.clear()
+  if (!embedded) {
+    com.pairup.app.ui.LeaveHandler(onBack)
+    androidx.compose.runtime.DisposableEffect(Unit) {
+      pageBar.title = "Macros"
+      pageBar.back = pageBar.leave(onBack)
+      pageBar.action = {
+        IconButton(onClick = {
+          val m = Macros.newMacro(context)
+          Macros.save(context, m)
+          editing = m.id
+        }) { Icon(Icons.Filled.Add, "New macro", tint = Jn.White) }
+      }
+      onDispose {
+        pageBar.clear()
+      }
     }
   }
-  Column(Modifier.fillMaxSize().background(Jn.Black)) {
+  Column(Modifier.fillMaxSize().background(if (embedded) Jn.Card else Jn.Black)) {
     LazyColumn(
       contentPadding = PaddingValues(Ui.ScreenPadding),
       verticalArrangement = Arrangement.spacedBy(10.dp),

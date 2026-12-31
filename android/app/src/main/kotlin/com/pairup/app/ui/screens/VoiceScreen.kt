@@ -64,17 +64,7 @@ import kotlinx.coroutines.delay
 /** Hear the room at the PC through its microphone, and talk through its speakers. */
 @Composable
 fun VoiceScreen(onBack: () -> Unit) {
-  val context = LocalContext.current
-  val listening by VoiceService.listening.collectAsState()
-  val talking by VoiceService.talking.collectAsState()
-  val pc = app.prefs.pc.collectAsState().value?.name ?: "the PC"
   LeaveHandler(onBack)
-
-  val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-    if (ok) VoiceService.setTalking(context, true)
-    else Toast.makeText(context, "Without the microphone the PC can't hear you. Allow it in Android's app settings.", Toast.LENGTH_LONG).show()
-  }
-
   Column(
     Modifier.fillMaxSize().background(Jn.Black).safeDrawingPadding().verticalScroll(rememberScrollState()),
   ) {
@@ -82,32 +72,48 @@ fun VoiceScreen(onBack: () -> Unit) {
       PageBack(onBack)
       PageTitle("Microphone & voice")
     }
-    Column(Modifier.padding(horizontal = Ui.ScreenPadding, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-      VoiceRow(Icons.Filled.Hearing, "Listen", "Hear the room through the microphone of $pc", listening) { VoiceService.setListening(context, it) }
-      if (listening.active) {
-        Meter(VoiceService.level.collectAsState().value, "Loudness at the PC")
-        val gain by app.prefs.micGain.collectAsState()
-        LabelledSlider("Louder", "${(gain * 100).roundToInt()} %", gain, 1f..8f) { app.prefs.setMicGain(it) }
-      }
+    VoiceContent(Modifier.padding(horizontal = Ui.ScreenPadding, vertical = 8.dp))
+  }
+}
 
-      HorizontalDivider(color = Jn.Border)
+/** Reusable controls body for both the full Voice screen and the floating popup card. */
+@Composable
+internal fun VoiceContent(modifier: Modifier = Modifier) {
+  val context = LocalContext.current
+  val listening by VoiceService.listening.collectAsState()
+  val talking by VoiceService.talking.collectAsState()
+  val pc = app.prefs.pc.collectAsState().value?.name ?: "the PC"
 
-      VoiceRow(Icons.Filled.RecordVoiceOver, "Speak", "Your voice comes out of the speakers of $pc", talking) { on ->
-        when {
-          !on -> VoiceService.setTalking(context, false)
-          hasMic(context) -> VoiceService.setTalking(context, true)
-          else -> askMic.launch(Manifest.permission.RECORD_AUDIO)
-        }
-      }
-      if (talking.active) {
-        Meter(VoiceService.voice.collectAsState().value, "Your voice")
-        PcVolume()
-      }
+  val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+    if (ok) VoiceService.setTalking(context, true)
+    else Toast.makeText(context, "Without the microphone the PC can't hear you. Allow it in Android's app settings.", Toast.LENGTH_LONG).show()
+  }
 
-      HorizontalDivider(color = Jn.Border)
-      Note("While you listen, the PC shows a notification that its microphone is on. Both go on with the screen off until you stop them.")
-      if (listening.active && talking.active) Note("Listening pauses while you talk, so you don't hear your own voice come back.")
+  Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    VoiceRow(Icons.Filled.Hearing, "Listen", "Hear the room through the microphone of $pc", listening) { VoiceService.setListening(context, it) }
+    if (listening.active) {
+      Meter(VoiceService.level.collectAsState().value, "Loudness at the PC")
+      val gain by app.prefs.micGain.collectAsState()
+      LabelledSlider("Louder", "${(gain * 100).roundToInt()} %", gain, 1f..8f) { app.prefs.setMicGain(it) }
     }
+
+    HorizontalDivider(color = Jn.Border)
+
+    VoiceRow(Icons.Filled.RecordVoiceOver, "Speak", "Your voice comes out of the speakers of $pc", talking) { on ->
+      when {
+        !on -> VoiceService.setTalking(context, false)
+        hasMic(context) -> VoiceService.setTalking(context, true)
+        else -> askMic.launch(Manifest.permission.RECORD_AUDIO)
+      }
+    }
+    if (talking.active) {
+      Meter(VoiceService.voice.collectAsState().value, "Your voice")
+      PcVolume()
+    }
+
+    HorizontalDivider(color = Jn.Border)
+    Note("While you listen, the PC shows a notification that its microphone is on. Both go on with the screen off until you stop them.")
+    if (listening.active && talking.active) Note("Listening pauses while you talk, so you don't hear your own voice come back.")
   }
 }
 

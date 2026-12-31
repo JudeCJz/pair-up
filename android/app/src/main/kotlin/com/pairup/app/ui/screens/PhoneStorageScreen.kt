@@ -119,7 +119,7 @@ import kotlinx.coroutines.withContext
 /** File browser for Pair Up's saved folders on the phone (Downloads/Pair Up & Pictures/Pair Up). */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PhoneStorageScreen(onBack: () -> Unit) {
+fun PhoneStorageScreen(onBack: () -> Unit, embedded: Boolean = false) {
   val pageBar = com.pairup.app.ui.LocalPageBar.current
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -150,7 +150,7 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
     selected = if (k in selected) selected - k else selected + k
   }
 
-  BackHandler(enabled = selecting || activeRoot != null || !pageBar.isTab) {
+  BackHandler(enabled = selecting || activeRoot != null || (!embedded && !pageBar.isTab)) {
     when {
       selecting -> selected = emptySet()
       activeRoot != null -> activeRoot = null
@@ -192,7 +192,7 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
       .onFailure { Toast.makeText(context, "No app to open ${e.name}", Toast.LENGTH_SHORT).show() }
   }
 
-  androidx.compose.runtime.DisposableEffect(activeRoot, selecting) {
+  if (!embedded) androidx.compose.runtime.DisposableEffect(activeRoot, selecting) {
     if (selecting) {
       pageBar.title = "${selected.size} selected"
       pageBar.back = { selected = emptySet() }
@@ -262,7 +262,7 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
     }
   }
   LaunchedEffect(selected.size, selecting) {
-    if (selecting) pageBar.title = "${selected.size} selected"
+    if (!embedded && selecting) pageBar.title = "${selected.size} selected"
   }
 
   @Composable
@@ -294,7 +294,33 @@ fun PhoneStorageScreen(onBack: () -> Unit) {
     )
   }
 
-  Column(Modifier.fillMaxSize().background(Jn.Black)) {
+  Column(Modifier.fillMaxSize().background(if (embedded) Jn.Card else Jn.Black)) {
+    if (embedded) {
+      Row(
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (activeRoot != null || selecting) {
+          IconButton(onClick = { if (selecting) selected = emptySet() else activeRoot = null }) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Jn.White)
+          }
+        } else {
+          Spacer(Modifier.size(8.dp))
+        }
+        Text(
+          if (selecting) "${selected.size} selected" else (activeRoot?.title ?: "Folders"),
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = Jn.White,
+          modifier = Modifier.weight(1f),
+        )
+        IconButton(onClick = { reloadKey++ }) {
+          Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White)
+        }
+        GridToggle()
+      }
+      androidx.compose.material3.HorizontalDivider(color = Jn.Border)
+    }
     Box(Modifier.weight(1f).fillMaxWidth()) {
       when {
         loading -> CircularProgressIndicator(Modifier.size(28.dp).align(Alignment.Center), color = Jn.Red, strokeWidth = 2.5.dp)

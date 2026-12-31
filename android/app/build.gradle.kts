@@ -28,8 +28,8 @@ android {
     applicationId = "com.pairup.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 302
-    versionName = "2.0.2"
+    versionCode = 310
+    versionName = "2.1.0"
   }
 
   signingConfigs {
@@ -92,6 +92,10 @@ dependencies {
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.compose.material.icons.extended)
+  implementation(libs.camerax.camera2)
+  implementation(libs.camerax.lifecycle)
+  implementation(libs.camerax.view)
+  implementation(libs.zxing.core)
   testImplementation("junit:junit:4.13.2")
   debugImplementation(libs.androidx.compose.ui.tooling)
 }
