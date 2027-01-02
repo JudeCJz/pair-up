@@ -15,7 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Graphics::Imaging::*;
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -182,6 +183,31 @@ fn serve_inner(mut s: Secure) -> std::io::Result<()> {
 
     let slot = Arc::new(Mutex::new(Slot::default()));
     let mut hwnd: usize = 0;
+    let mut h264: Option<H264Decoder> = None;
+    let mut mf_started = false;
+    let deliver = |frame: Frame, hwnd: &mut usize| -> bool {
+        if *hwnd == 0 {
+            slot.lock().unwrap().owed += 1;
+            match open_window(title.clone(), frame, slot.clone(), tx.clone()) {
+                Some(h) => {
+                    *hwnd = h;
+                    unsafe { PostMessageW(*hwnd as HWND, WM_APP_FRAME, 0, 0) };
+                }
+                None => {
+                    let _ = tx.send(Out::Close);
+                    return false;
+                }
+            }
+        } else {
+            {
+                let mut sl = slot.lock().unwrap();
+                sl.frame = Some(frame);
+                sl.owed += 1;
+            }
+            unsafe { PostMessageW(*hwnd as HWND, WM_APP_FRAME, 0, 0) };
+        }
+        true
+    };
     loop {
         let Ok(msg) = s.recv() else { break };
         match msg.first() {
@@ -190,26 +216,8 @@ fn serve_inner(mut s: Secure) -> std::io::Result<()> {
                     let _ = tx.send(Out::Credit); // bad picture: still free its slot on the phone
                     continue;
                 };
-                if hwnd == 0 {
-                    slot.lock().unwrap().owed += 1;
-                    match open_window(title.clone(), frame, slot.clone(), tx.clone()) {
-                        Some(h) => {
-                            hwnd = h;
-                            // Picks up the first picture's credit (and any mirror flag sent early).
-                            unsafe { PostMessageW(hwnd as HWND, WM_APP_FRAME, 0, 0) };
-                        }
-                        None => {
-                            let _ = tx.send(Out::Close);
-                            break;
-                        }
-                    }
-                } else {
-                    {
-                        let mut sl = slot.lock().unwrap();
-                        sl.frame = Some(frame); // an undrawn older picture is dropped here
-                        sl.owed += 1;
-                    }
-                    unsafe { PostMessageW(hwnd as HWND, WM_APP_FRAME, 0, 0) };
+                if !deliver(frame, &mut hwnd) {
+                    break;
                 }
             }
             Some(2) => {
@@ -218,14 +226,209 @@ fn serve_inner(mut s: Secure) -> std::io::Result<()> {
                     unsafe { PostMessageW(hwnd as HWND, WM_APP_FRAME, 0, 0) };
                 }
             }
+            Some(3) if msg.len() >= 5 => {
+                let w = u16::from_le_bytes([msg[1], msg[2]]) as u32;
+                let h = u16::from_le_bytes([msg[3], msg[4]]) as u32;
+                if !mf_started {
+                    unsafe {
+                        mf_started = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET).is_ok();
+                    }
+                }
+                h264 = if mf_started && w >= 2 && h >= 2 {
+                    H264Decoder::new(w, h).ok()
+                } else {
+                    None
+                };
+            }
+            Some(4) if msg.len() > 2 => {
+                let mut sent = false;
+                if let Some(dec) = h264.as_mut() {
+                    if let Ok(frames) = dec.decode(&msg[2..]) {
+                        for frame in frames {
+                            sent = true;
+                            if !deliver(frame, &mut hwnd) {
+                                if mf_started {
+                                    unsafe { let _ = MFShutdown(); }
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+                if !sent {
+                    let _ = tx.send(Out::Credit);
+                }
+            }
             _ => {}
         }
+    }
+    if mf_started {
+        unsafe { let _ = MFShutdown(); }
     }
     // Phone stopped: close the PC window for all modes (screen, camera, and photo).
     if hwnd != 0 {
         unsafe { PostMessageW(hwnd as HWND, WM_APP_END, 0, 0) };
     }
     Ok(())
+}
+
+/// Media Foundation H.264 decoder (hardware-first, software fallback) outputting BGRA frames.
+struct H264Decoder {
+    mft: IMFTransform,
+    provides_samples: bool,
+    out_size: u32,
+    w: u32,
+    h: u32,
+    ts: i64,
+}
+
+impl H264Decoder {
+    fn new(w: u32, h: u32) -> windows::core::Result<Self> {
+        unsafe {
+            let inp_info = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+            let mut last_err = None;
+            for flags in [MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER] {
+                let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
+                let mut n = 0u32;
+                if MFTEnumEx(MFT_CATEGORY_VIDEO_DECODER, flags, Some(&inp_info), None, &mut arr, &mut n).is_err() {
+                    continue;
+                }
+                let mut acts = Vec::new();
+                if !arr.is_null() {
+                    for i in 0..n as usize {
+                        if let Some(a) = std::ptr::read(arr.add(i)) {
+                            acts.push(a);
+                        }
+                    }
+                    CoTaskMemFree(Some(arr as _));
+                }
+                for act in acts {
+                    match Self::try_one(&act, w, h) {
+                        Ok(d) => return Ok(d),
+                        Err(e) => last_err = Some(e),
+                    }
+                }
+            }
+            Err(last_err.unwrap_or_else(|| windows::core::Error::new(windows::core::HRESULT(-1), "no H.264 decoder")))
+        }
+    }
+
+    fn try_one(act: &IMFActivate, w: u32, h: u32) -> windows::core::Result<Self> {
+        unsafe {
+            let mft: IMFTransform = act.ActivateObject()?;
+            let inp = MFCreateMediaType()?;
+            inp.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            inp.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
+            inp.SetUINT64(&MF_MT_FRAME_SIZE, ((w as u64) << 32) | h as u64)?;
+            mft.SetInputType(0, &inp, 0)?;
+
+            let mut out_set = false;
+            for idx in 0..32u32 {
+                let Ok(mt) = mft.GetOutputAvailableType(0, idx) else { break };
+                if mt.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_NV12) {
+                    if mft.SetOutputType(0, &mt, 0).is_ok() {
+                        out_set = true;
+                        break;
+                    }
+                }
+            }
+            if !out_set {
+                return Err(windows::core::Error::new(windows::core::HRESULT(-1), "no NV12 output"));
+            }
+            let info = mft.GetOutputStreamInfo(0)?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
+            Ok(Self {
+                mft,
+                provides_samples: info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0,
+                out_size: info.cbSize.max(w * h * 3 / 2),
+                w,
+                h,
+                ts: 0,
+            })
+        }
+    }
+
+    fn decode(&mut self, data: &[u8]) -> windows::core::Result<Vec<Frame>> {
+        unsafe {
+            let buf = MFCreateMemoryBuffer(data.len() as u32)?;
+            let mut p = std::ptr::null_mut();
+            buf.Lock(&mut p, None, None)?;
+            std::ptr::copy_nonoverlapping(data.as_ptr(), p, data.len());
+            buf.Unlock()?;
+            buf.SetCurrentLength(data.len() as u32)?;
+            let sample = MFCreateSample()?;
+            sample.AddBuffer(&buf)?;
+            self.ts += 166_667;
+            sample.SetSampleTime(self.ts)?;
+            let _ = self.mft.ProcessInput(0, &sample, 0);
+
+            let mut frames = Vec::new();
+            loop {
+                let out_sample = if self.provides_samples {
+                    None
+                } else {
+                    let s = MFCreateSample()?;
+                    let b = MFCreateMemoryBuffer(self.out_size)?;
+                    s.AddBuffer(&b)?;
+                    Some(s)
+                };
+                let mut out_buf = [MFT_OUTPUT_DATA_BUFFER {
+                    dwStreamID: 0,
+                    pSample: std::mem::ManuallyDrop::new(out_sample),
+                    dwStatus: 0,
+                    pEvents: std::mem::ManuallyDrop::new(None),
+                }];
+                let mut status = 0u32;
+                let hr = self.mft.ProcessOutput(0, &mut out_buf, &mut status);
+                let sample = std::mem::ManuallyDrop::into_inner(out_buf[0].pSample.clone());
+                let _ = std::mem::ManuallyDrop::into_inner(out_buf[0].pEvents.clone());
+                if hr.is_err() {
+                    break;
+                }
+                if let Some(s) = sample {
+                    let cb = s.ConvertToContiguousBuffer()?;
+                    let mut op = std::ptr::null_mut();
+                    let mut len = 0u32;
+                    cb.Lock(&mut op, None, Some(&mut len))?;
+                    let nv12 = std::slice::from_raw_parts(op, len as usize);
+                    if let Some(frame) = nv12_to_bgra(nv12, self.w, self.h) {
+                        frames.push(frame);
+                    }
+                    cb.Unlock()?;
+                }
+            }
+            Ok(frames)
+        }
+    }
+}
+
+fn nv12_to_bgra(nv12: &[u8], w: u32, h: u32) -> Option<Frame> {
+    let y_len = (w as usize) * (h as usize);
+    let need = y_len + y_len / 2;
+    if nv12.len() < need {
+        return None;
+    }
+    let uv = &nv12[y_len..];
+    let mut px = vec![0u8; y_len * 4];
+    for row in 0..h as usize {
+        for col in 0..w as usize {
+            let y = nv12[row * w as usize + col] as i32;
+            let uv_idx = (row / 2) * w as usize + (col & !1);
+            let u = uv[uv_idx] as i32 - 128;
+            let v = uv[uv_idx + 1] as i32 - 128;
+            let c = (y - 16).max(0) * 298;
+            let r = ((c + 409 * v + 128) >> 8).clamp(0, 255) as u8;
+            let g = ((c - 100 * u - 208 * v + 128) >> 8).clamp(0, 255) as u8;
+            let b = ((c + 516 * u + 128) >> 8).clamp(0, 255) as u8;
+            let out = (row * w as usize + col) * 4;
+            px[out] = b;
+            px[out + 1] = g;
+            px[out + 2] = r;
+            px[out + 3] = 255;
+        }
+    }
+    Some(Frame { w, h, px, mirrored: false })
 }
 
 // ---------- window thread ----------

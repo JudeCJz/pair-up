@@ -28,6 +28,14 @@ $s.WorkingDirectory = $dir
 $s.Description = 'Pair Up: control this PC from your phone'
 $s.Save()
 
+$sendTo = Join-Path ([Environment]::GetFolderPath('SendTo')) 'Pair Up.lnk'
+$st = $sh.CreateShortcut($sendTo)
+$st.TargetPath = $dest
+$st.Arguments = '--send'
+$st.WorkingDirectory = $dir
+$st.Description = 'Send selected files to your phone with Pair Up'
+$st.Save()
+
 $fw = @"
 Get-NetFirewallRule -DisplayName 'Pair Up*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 Get-NetFirewallApplicationFilter | Where-Object { `$_.Program -like '*pairup\desktop\target*' -or `$_.Program -eq '$dest' } | Get-NetFirewallRule | Where-Object { `$_.Direction -eq 'Inbound' } | Remove-NetFirewallRule

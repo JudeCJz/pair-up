@@ -125,7 +125,7 @@ class Prefs(context: Context) {
    */
   fun forgetPc(token: Long): SavedPc? {
     pcMacs.remove(token)
-    UnlockStore.clearSecret(sp, token)
+    UnlockKeyStore.delete(token)
     val wasCurrent = _pc.value?.token == token
     writePcList(_pcs.value.filterNot { it.token == token })
     if (!wasCurrent) return _pc.value
@@ -201,7 +201,7 @@ class Prefs(context: Context) {
       pc
     }
     _pc.value = merged
-    _unlockSecretSet.value = UnlockStore.hasSecret(sp, merged?.token ?: 0L)
+    _unlockEnrolled.value = UnlockKeyStore.isEnrolled(merged?.token ?: 0L)
     // v1.4.26: keep the saved list in step. A re-pairing of the same PC (same name, new token)
     // replaces its entry instead of adding a second one.
     if (merged != null) {
@@ -329,31 +329,18 @@ class Prefs(context: Context) {
     sp.edit().putString("customRelays", next.joinToString("\n")).apply()
   }
 
-  private val _unlockSecretSet = MutableStateFlow(UnlockStore.hasSecret(sp, _pc.value?.token ?: 0L))
-  val unlockSecretSet: StateFlow<Boolean> = _unlockSecretSet.asStateFlow()
+  private val _unlockEnrolled = MutableStateFlow(UnlockKeyStore.isEnrolled(_pc.value?.token ?: 0L))
+  val unlockEnrolled: StateFlow<Boolean> = _unlockEnrolled.asStateFlow()
 
-  fun refreshUnlockSecret() {
-    _unlockSecretSet.value = UnlockStore.hasSecret(sp, _pc.value?.token ?: 0L)
+  fun refreshUnlockEnrolled() {
+    _unlockEnrolled.value = UnlockKeyStore.isEnrolled(_pc.value?.token ?: 0L)
   }
 
-  fun saveUnlockSecret(secret: String): Boolean {
-    val tok = _pc.value?.token ?: return false
-    val ok = UnlockStore.saveSecret(sp, tok, secret)
-    _unlockSecretSet.value = UnlockStore.hasSecret(sp, tok)
-    return ok
-  }
-
-  fun loadUnlockSecret(): ByteArray? = _pc.value?.token?.let { UnlockStore.loadSecret(sp, it) }
-
-  fun clearUnlockSecret() {
+  fun clearUnlockKey() {
     val tok = _pc.value?.token ?: return
-    UnlockStore.clearSecret(sp, tok)
-    _unlockSecretSet.value = false
+    UnlockKeyStore.delete(tok)
+    _unlockEnrolled.value = false
   }
-
-  fun unlockLockoutRemainingMs(): Long = _pc.value?.token?.let { UnlockStore.lockoutRemainingMs(sp, it) } ?: 0L
-  fun recordUnlockFailure() { _pc.value?.token?.let { UnlockStore.recordFailure(sp, it) } }
-  fun recordUnlockSuccess() { _pc.value?.token?.let { UnlockStore.recordSuccess(sp, it) } }
 
   // v1.4.1 boost: real software gain in percent (100 = off .. 400), replaces 1.4.0's
   // "speakerBoostDb" (LoudnessEnhancer). First read migrates that old setting: 6 dB -> 200 %, 12 dB -> 400 %.
@@ -433,7 +420,7 @@ class Prefs(context: Context) {
 
   private val _laser = MutableStateFlow(
     LaserStyle(
-      size = sp.getInt("laserSize", 220), opacity = sp.getFloat("laserOpacity", 0.35f),
+      size = sp.getInt("laserSize", 45).coerceIn(15, 300), opacity = sp.getFloat("laserOpacity", 0.35f),
       speed = sp.getFloat("laserSpeed", 1f), color = sp.getInt("laserColor", 0), ring = sp.getBoolean("laserRing", false),
     ),
   )

@@ -81,11 +81,12 @@ pub fn serve(mut s: Secure) -> std::io::Result<()> {
     let half = req.first() == Some(&1);
     let fps = req.get(1).copied().unwrap_or(30).clamp(10, 60) as u32;
     let display_idx = req.get(2).copied().unwrap_or(0);
+    let want_hevc = req.get(4) == Some(&1);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let _ = MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET);
     }
-    let result = run(&mut s, half, fps, display_idx, req.get(3) == Some(&1));
+    let result = run(&mut s, half, fps, display_idx, req.get(3) == Some(&1), want_hevc);
     unsafe {
         let _ = MFShutdown();
     }
@@ -118,6 +119,7 @@ struct SlotState {
     cursor_dirty: bool,
     locked: bool,
     src_size: (u32, u32),
+    adapter_luid: Option<u64>,
     done: bool,
 }
 
@@ -126,7 +128,7 @@ struct SharedSlot {
     cv: Condvar,
 }
 
-fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std::io::Result<()> {
+fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool, want_hevc: bool) -> std::io::Result<()> {
     let err = |e: windows::core::Error| std::io::Error::other(e.message());
     let want_key = Arc::new(AtomicBool::new(true));
     let closed = Arc::new(AtomicBool::new(false));
@@ -140,6 +142,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
             cursor_dirty: false,
             locked: initial_locked,
             src_size: (1920, 1080),
+            adapter_luid: None,
             done: false,
         }),
         cv: Condvar::new(),
@@ -194,6 +197,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
     {
         let mut st = shared.state.lock().unwrap();
         st.src_size = initial_size;
+        st.adapter_luid = initial_cap.as_ref().and_then(|c| c.adapter_luid);
         st.locked = initial_cap.is_none();
     }
     // What the capture thread should deliver: size and frame rate, changed as the link changes.
@@ -234,6 +238,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                             }
                             let mut st = cap_shared.state.lock().unwrap();
                             st.src_size = (c.src_w, c.src_h);
+                            st.adapter_luid = c.adapter_luid;
                             st.locked = false;
                             cap_shared.cv.notify_one();
                             last_size = (0, 0);
@@ -326,7 +331,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
     let mut last_picture = Instant::now();
     let send_res: std::io::Result<()> = (|| {
         loop {
-            let (new_frame, key_pending, cursor, cursor_dirty, locked, level, rate) = {
+            let (new_frame, key_pending, cursor, cursor_dirty, locked, level, rate, prefer_luid) = {
                 let mut st = shared.state.lock().unwrap();
                 loop {
                     if closed.load(Ordering::Relaxed) {
@@ -358,7 +363,7 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                 let room = st.pace.may_send(Instant::now());
                 let f = if room { st.frame.take() } else { None };
                 let key = room && last.is_some() && want_key.load(Ordering::Relaxed);
-                let out = (f, key, st.cursor, st.cursor_dirty, st.locked, st.pace.level(), st.pace.rate());
+                let out = (f, key, st.cursor, st.cursor_dirty, st.locked, st.pace.level(), st.pace.rate(), st.adapter_luid);
                 st.cursor_dirty = false;
                 out
             };
@@ -385,10 +390,16 @@ fn run(s: &mut Secure, half: bool, fps: u32, display_idx: u8, acks: bool) -> std
                 if enc.as_ref().is_none_or(|e| (e.w, e.h, e.fps) != (pic.w, pic.h, want_fps)) {
                     let same_size = enc.as_ref().is_some_and(|e| (e.w, e.h) == (pic.w, pic.h));
                     enc = None; // some GPUs allow only a few encoders at once
-                    enc = Some(Encoder::new(pic.w, pic.h, want_fps, rate).map_err(err)?);
+                    let new_enc = Encoder::new_with_options(pic.w, pic.h, want_fps, rate, prefer_luid, want_hevc).map_err(err)?;
+                    let codec_byte = new_enc.codec_kind as u8;
+                    enc = Some(new_enc);
                     key = true;
                     if !same_size {
-                        send_msg(s, MSG_CONFIG, &[&(pic.w as u16).to_le_bytes(), &(pic.h as u16).to_le_bytes()])?;
+                        if codec_byte == Codec::Hevc as u8 {
+                            send_msg(s, MSG_CONFIG, &[&(pic.w as u16).to_le_bytes(), &(pic.h as u16).to_le_bytes(), &[codec_byte]])?;
+                        } else {
+                            send_msg(s, MSG_CONFIG, &[&(pic.w as u16).to_le_bytes(), &(pic.h as u16).to_le_bytes()])?;
+                        }
                     }
                 }
                 let e = enc.as_mut().unwrap();
@@ -445,6 +456,8 @@ struct Capture {
     cursor_visible: bool,
     /// Desktop coordinates of the captured monitor.
     rect: RECT,
+    /// LUID of the DXGI adapter that owns this monitor, used to prefer a matching GPU encoder.
+    adapter_luid: Option<u64>,
     /// Debug builds: made-up moving pictures instead of the desktop (tests/badnet.py), so a
     /// test never has to draw on the user's screen.
     pattern: Option<u32>,
@@ -577,6 +590,9 @@ impl Capture {
     fn new(display_idx: u8) -> WinResult<Capture> {
         unsafe {
             let (adapter, output, rect) = select_output(display_idx)?;
+            let adapter_luid = adapter.GetDesc1().ok().map(|d| {
+                ((d.AdapterLuid.HighPart as u32 as u64) << 32) | (d.AdapterLuid.LowPart as u64)
+            });
             let mut device = None;
             let mut ctx = None;
             D3D11CreateDevice(
@@ -627,6 +643,7 @@ impl Capture {
                 cursor: (u16::MAX, u16::MAX),
                 cursor_visible: false,
                 rect,
+                adapter_luid,
                 pattern,
             })
         }
@@ -832,16 +849,18 @@ pub fn screenshot_png() -> Result<Vec<u8>, String> {
 type Shot = (u32, u32, Vec<u8>);
 
 fn shot_duplication() -> Option<Shot> {
-    let mut cap = Capture::new_waiting(0, Duration::from_millis(500), &AtomicBool::new(false)).ok()?;
+    shot_duplication_for(0)
+}
+
+fn shot_duplication_for(index: usize) -> Option<Shot> {
+    let mut cap = Capture::new_waiting(index as u8, Duration::from_millis(500), &AtomicBool::new(false)).ok()?;
     // A fresh duplication hands over the current desktop with its first frame.
     (0..5).find_map(|_| cap.grab_rgb(200).ok().flatten())
 }
 
-fn shot_gdi() -> Option<Shot> {
+fn shot_gdi_rect(left: i32, top: i32, w: i32, h: i32) -> Option<Shot> {
     use windows_sys::Win32::Graphics::Gdi::*;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
     unsafe {
-        let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         if w <= 0 || h <= 0 {
             return None;
         }
@@ -862,7 +881,26 @@ fn shot_gdi() -> Option<Shot> {
         let mut out = None;
         if !dib.is_null() && !bits.is_null() {
             let old = SelectObject(mem, dib as _);
-            if BitBlt(mem, 0, 0, w, h, screen, 0, 0, SRCCOPY | CAPTUREBLT) != 0 {
+            if BitBlt(mem, 0, 0, w, h, screen, left, top, SRCCOPY | CAPTUREBLT) != 0 {
+                // Draw the real mouse cursor onto the preview capture.
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    DrawIconEx, GetCursorInfo, GetIconInfo, CURSORINFO, CURSOR_SHOWING, DI_NORMAL, ICONINFO,
+                };
+                let mut ci: CURSORINFO = std::mem::zeroed();
+                ci.cbSize = std::mem::size_of::<CURSORINFO>() as u32;
+                if GetCursorInfo(&mut ci) != 0 && (ci.flags & CURSOR_SHOWING) != 0 && !ci.hCursor.is_null() {
+                    let mut ii: ICONINFO = std::mem::zeroed();
+                    let (hx, hy) = if GetIconInfo(ci.hCursor, &mut ii) != 0 {
+                        if !ii.hbmMask.is_null() { DeleteObject(ii.hbmMask as _); }
+                        if !ii.hbmColor.is_null() { DeleteObject(ii.hbmColor as _); }
+                        (ii.xHotspot as i32, ii.yHotspot as i32)
+                    } else {
+                        (0, 0)
+                    };
+                    let cx = ci.ptScreenPos.x - left - hx;
+                    let cy = ci.ptScreenPos.y - top - hy;
+                    let _ = DrawIconEx(mem, cx, cy, ci.hCursor, 0, 0, 0, std::ptr::null_mut(), DI_NORMAL);
+                }
                 GdiFlush();
                 let px = std::slice::from_raw_parts(bits as *const u8, w as usize * h as usize * 4);
                 let mut rgb = Vec::with_capacity(px.len() / 4 * 3);
@@ -880,12 +918,29 @@ fn shot_gdi() -> Option<Shot> {
     }
 }
 
+fn shot_gdi() -> Option<Shot> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+    unsafe { shot_gdi_rect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
 /// The screen, 480 wide, as JPEG: some 25 KB instead of a megabyte (stream kind 31).
 pub fn preview_jpeg() -> Option<Vec<u8>> {
+    preview_jpeg_for(None)
+}
+
+/// Per-monitor preview JPEG (480 wide). Falls back to primary when `display_index` is None.
+pub fn preview_jpeg_for(display_index: Option<usize>) -> Option<Vec<u8>> {
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
     use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    let (sw, sh, rgb) = shot_gdi().filter(|s| s.2.iter().any(|&b| b != 0)).or_else(shot_duplication)?;
+    let (sw, sh, rgb) = if let Some(idx) = display_index {
+        let info = list_displays().into_iter().find(|d| d.index as usize == idx);
+        let gdi = info.and_then(|d| shot_gdi_rect(d.left, d.top, d.width, d.height));
+        gdi.filter(|s| s.2.iter().any(|&b| b != 0))
+            .or_else(|| shot_duplication_for(idx))?
+    } else {
+        shot_gdi().filter(|s| s.2.iter().any(|&b| b != 0)).or_else(|| shot_duplication_for(0))?
+    };
     let (w, h) = (480usize, (480 * sh / sw.max(1)).max(2) as usize & !1);
     // Averages whole blocks: small text stays recognisable.
     let mut px = Vec::with_capacity(w * h * 3);
@@ -1040,10 +1095,26 @@ pub fn bgra_to_nv12(src: &[u8], pitch: usize, w: usize, h: usize, out: &mut [u8]
 
 // ---------------- encoder ----------------
 
+/// Official Media Foundation `MFT_ENUM_ADAPTER_LUID` attribute GUID.
+const MFT_ENUM_ADAPTER_LUID_GUID: windows::core::GUID =
+    windows::core::GUID::from_u128(0x1d39518c_e220_4da8_a07f_ba172552d6b1);
+/// HEVC video subtype (`'HEVC'` FOURCC) for hardware-only H.265 encoding.
+const MF_VIDEO_FORMAT_HEVC: windows::core::GUID =
+    windows::core::GUID::from_u128(0x43564548_0000_0010_8000_00aa00389b71);
+const HEVC_PROFILE_MAIN: u32 = 1; // eAVEncH265VProfile_Main_420_8
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Codec {
+    H264 = 0,
+    Hevc = 1,
+}
+
 struct Encoder {
     mft: IMFTransform,
     events: Option<IMFMediaEventGenerator>,
     codec: Option<ICodecAPI>,
+    codec_kind: Codec,
     provides_samples: bool,
     out_size: u32,
     duration: i64,
@@ -1072,11 +1143,39 @@ fn mt_video(subtype: &windows::core::GUID, w: u32, h: u32, fps: u32) -> WinResul
 }
 
 impl Encoder {
+    #[cfg(test)]
     fn new(w: u32, h: u32, fps: u32, bitrate: u32) -> WinResult<Encoder> {
+        Self::new_with_options(w, h, fps, bitrate, None, false)
+    }
+
+    /// Picks a video encoder, preferring hardware encoders on `prefer_luid` (matching the DXGI
+    /// capture GPU). When `want_hevc` is true, tries hardware HEVC first and falls back to H.264.
+    fn new_with_options(
+        w: u32,
+        h: u32,
+        fps: u32,
+        bitrate: u32,
+        prefer_luid: Option<u64>,
+        want_hevc: bool,
+    ) -> WinResult<Encoder> {
         let mut last_err = None;
+        if want_hevc {
+            let mut hw_hevc = enum_encoders_for(&MF_VIDEO_FORMAT_HEVC, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER)?;
+            sort_by_adapter_luid(&mut hw_hevc, prefer_luid);
+            for act in hw_hevc {
+                match Self::try_one(&act, w, h, fps, bitrate, Codec::Hevc) {
+                    Ok(e) => return Ok(e),
+                    Err(e) => last_err = Some(e),
+                }
+            }
+        }
         for flags in [MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER] {
-            for act in enum_encoders(flags)? {
-                match Self::try_one(&act, w, h, fps, bitrate) {
+            let mut encs = enum_encoders_for(&MFVideoFormat_H264, flags)?;
+            if flags.contains(MFT_ENUM_FLAG_HARDWARE) {
+                sort_by_adapter_luid(&mut encs, prefer_luid);
+            }
+            for act in encs {
+                match Self::try_one(&act, w, h, fps, bitrate, Codec::H264) {
                     Ok(e) => return Ok(e),
                     Err(e) => last_err = Some(e),
                 }
@@ -1085,7 +1184,7 @@ impl Encoder {
         Err(last_err.unwrap_or_else(|| windows::core::Error::new(windows::core::HRESULT(-1), "no H.264 encoder")))
     }
 
-    fn try_one(act: &IMFActivate, w: u32, h: u32, fps: u32, bitrate: u32) -> WinResult<Encoder> {
+    fn try_one(act: &IMFActivate, w: u32, h: u32, fps: u32, bitrate: u32, kind: Codec) -> WinResult<Encoder> {
         unsafe {
             let mft: IMFTransform = act.ActivateObject()?;
             let mut events = None;
@@ -1105,9 +1204,13 @@ impl Encoder {
                 let _ = c.SetValue(&CODECAPI_AVEncCommonBufferSize, &VARIANT::from(bitrate / 8 / 3));
                 let _ = c.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &VARIANT::from(0u32));
             }
-            let out = mt_video(&MFVideoFormat_H264, w, h, fps)?;
+            let (subtype, profile) = match kind {
+                Codec::H264 => (&MFVideoFormat_H264, eAVEncH264VProfile_Base.0 as u32),
+                Codec::Hevc => (&MF_VIDEO_FORMAT_HEVC, HEVC_PROFILE_MAIN),
+            };
+            let out = mt_video(subtype, w, h, fps)?;
             out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
-            out.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_Base.0 as u32)?;
+            out.SetUINT32(&MF_MT_MPEG2_PROFILE, profile)?;
             mft.SetOutputType(0, &out, 0)?;
             let inp = mt_video(&MFVideoFormat_NV12, w, h, fps)?;
             mft.SetInputType(0, &inp, 0)?;
@@ -1118,6 +1221,7 @@ impl Encoder {
                 mft,
                 events,
                 codec,
+                codec_kind: kind,
                 provides_samples: info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0,
                 out_size: info.cbSize.max(w * h),
                 duration: 10_000_000 / fps as i64,
@@ -1265,9 +1369,17 @@ impl Encoder {
     }
 }
 
-fn enum_encoders(flags: MFT_ENUM_FLAG) -> WinResult<Vec<IMFActivate>> {
+fn sort_by_adapter_luid(encs: &mut [IMFActivate], prefer_luid: Option<u64>) {
+    let Some(target) = prefer_luid else { return };
+    encs.sort_by_key(|act| {
+        let luid = unsafe { act.GetUINT64(&MFT_ENUM_ADAPTER_LUID_GUID).ok() };
+        if luid == Some(target) { 0u8 } else { 1u8 }
+    });
+}
+
+fn enum_encoders_for(subtype: &windows::core::GUID, flags: MFT_ENUM_FLAG) -> WinResult<Vec<IMFActivate>> {
     unsafe {
-        let out_type = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: MFVideoFormat_H264 };
+        let out_type = MFT_REGISTER_TYPE_INFO { guidMajorType: MFMediaType_Video, guidSubtype: *subtype };
         let mut arr: *mut Option<IMFActivate> = std::ptr::null_mut();
         let mut n = 0u32;
         MFTEnumEx(MFT_CATEGORY_VIDEO_ENCODER, flags, None, Some(&out_type), &mut arr, &mut n)?;

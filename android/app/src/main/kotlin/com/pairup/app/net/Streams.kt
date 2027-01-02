@@ -438,8 +438,9 @@ object Streams {
   }
 
   /** A small picture of the PC's screen (about 30 KB). Null when the PC can't make one. */
-  fun preview(context: Context): ByteArray? = open(context, Proto.STREAM_PREVIEW).use { s ->
+  fun preview(context: Context, displayIndex: Int = 0): ByteArray? = open(context, Proto.STREAM_PREVIEW).use { s ->
     s.setReadTimeout(10_000)
+    s.send(byteArrayOf(displayIndex.coerceIn(0, 255).toByte()))
     s.recv().takeIf { it.isNotEmpty() }
   }
 

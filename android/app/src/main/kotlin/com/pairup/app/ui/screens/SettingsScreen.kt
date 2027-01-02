@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ExpandLess
@@ -75,9 +76,11 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,7 +90,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings as AndroidSettings
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -102,6 +116,7 @@ import com.pairup.app.data.Prefs
 import com.pairup.app.data.SavedPc
 import com.pairup.app.data.Settings
 import com.pairup.app.data.Updater
+import com.pairup.app.elevated.ElevatedClient
 import com.pairup.app.net.Connection
 import com.pairup.app.net.LinkState
 import com.pairup.app.net.WsClient
@@ -117,8 +132,10 @@ import com.pairup.app.ui.neuRaised
 import com.pairup.app.ui.powerItemIcon
 import com.pairup.app.ui.settings
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Section titles; search leads directly to them.
 internal const val S_TOUCH = "Touchpad & Controls"
@@ -130,6 +147,7 @@ internal const val S_CLIPBOARD = "Clipboard"
 internal const val S_PC = "Paired PC"
 internal const val S_RELAY = "Internet relay"
 internal const val S_RELAY_DETAIL = "Relay servers"
+internal const val S_ELEVATED = "Elevated helper"
 internal const val S_HELP = "Help & About"
 
 @Composable
@@ -180,7 +198,7 @@ fun SettingsScreen(
   val moreHidden by app.prefs.moreHidden.collectAsState()
   val moreList by app.prefs.moreList.collectAsState()
   val appLock by app.prefs.appLock.collectAsState()
-  val unlockSecretSet by app.prefs.unlockSecretSet.collectAsState()
+  val unlockEnrolled by app.prefs.unlockEnrolled.collectAsState()
   val autoUpdate by app.prefs.autoUpdate.collectAsState()
   val clipShareEnabled by app.prefs.clipShareEnabled.collectAsState()
   val clipAcceptEnabled by app.prefs.clipAcceptEnabled.collectAsState()
@@ -316,7 +334,7 @@ fun SettingsScreen(
               HomeRow(
                 icon = Icons.Filled.Lock,
                 title = S_SECURITY,
-                summary = "${if (appLock) "App lock on" else "App lock off"} · ${if (unlockSecretSet) "PIN saved" else "No PIN"}",
+                summary = "${if (appLock) "App lock on" else "App lock off"} · ${if (unlockEnrolled) "Fingerprint enrolled" else "No fingerprint key"}",
                 onClick = { openSection = S_SECURITY },
               )
               RowDivider()
@@ -354,6 +372,24 @@ fun SettingsScreen(
                 title = "Connection",
                 summary = connSummary,
                 onClick = { openSection = S_RELAY },
+              )
+              RowDivider()
+              val elevCtx = LocalContext.current
+              val elev by ElevatedClient.status.collectAsState()
+              LaunchedEffect(Unit) {
+                withContext(Dispatchers.IO) { ElevatedClient.refresh(elevCtx, force = false) }
+              }
+              val permCount = remember(elev) {
+                val n = if (NotificationManagerCompat.getEnabledListenerPackages(elevCtx).contains(elevCtx.packageName)) 1 else 0
+                val d = if (runCatching { elevCtx.getSystemService(NotificationManager::class.java)?.isNotificationPolicyAccessGranted == true }.getOrDefault(false)) 1 else 0
+                val w = if (runCatching { AndroidSettings.System.canWrite(elevCtx) }.getOrDefault(false)) 1 else 0
+                n + d + w
+              }
+              HomeRow(
+                icon = Icons.Filled.Build,
+                title = S_ELEVATED,
+                summary = if (elev.running) "Running · UID ${elev.uid} · $permCount/3 perms" else "Stopped · $permCount/3 perms",
+                onClick = { openSection = S_ELEVATED },
               )
             }
 
@@ -450,7 +486,7 @@ fun SettingsScreen(
               HomeRow(
                 icon = Icons.Filled.Lock,
                 title = "Unlock ${pc.name} with your fingerprint",
-                summary = if (unlockSecretSet) "PIN saved" else "Set up in Security & Unlock",
+                summary = if (unlockEnrolled) "Fingerprint key enrolled" else "Enroll in Security & Unlock",
                 onClick = { openSection = S_SECURITY },
               )
             }
@@ -895,6 +931,132 @@ fun SettingsScreen(
               CompactSwitch("Vibrate on press", s.haptics) { v -> set { it.copy(haptics = v) } }
               RowDivider()
               CompactSwitch("Keep screen on while connected", s.keepScreenOn) { v -> set { it.copy(keepScreenOn = v) } }
+            }
+          }
+
+          S_ELEVATED -> {
+            val ctx = LocalContext.current
+            val elev by ElevatedClient.status.collectAsState()
+            val scope = rememberCoroutineScope()
+            var copied by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) {
+              withContext(Dispatchers.IO) { ElevatedClient.refresh(ctx) }
+            }
+            SectionCard(highlight = flashSection == S_ELEVATED) {
+              Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                  if (elev.running) "Running (UID ${elev.uid})" else "Not running",
+                  style = MaterialTheme.typography.titleMedium,
+                  color = if (elev.running) Jn.Red else Jn.White,
+                )
+                Text(
+                  "Allows PC Quick controls to toggle Wi-Fi, Bluetooth, Location, and Hotspot via a loopback-only shell helper protected by a random 192-bit token.",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = Jn.Muted,
+                )
+                if (elev.lastError.isNotBlank()) {
+                  Text(elev.lastError, style = MaterialTheme.typography.bodySmall, color = Jn.Red)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  Button(
+                    onClick = {
+                      scope.launch(Dispatchers.IO) { ElevatedClient.startWithRoot(ctx) }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Jn.Red),
+                  ) {
+                    Text("Start (Root)")
+                  }
+                  OutlinedButton(
+                    onClick = {
+                      val cm = ctx.getSystemService(ClipboardManager::class.java)
+                      cm?.setPrimaryClip(ClipData.newPlainText("PairUp ADB command", ElevatedClient.adbCommand(ctx)))
+                      copied = true
+                    },
+                  ) {
+                    Text(if (copied) "Copied!" else "Copy ADB cmd")
+                  }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                  TextButton(onClick = { scope.launch(Dispatchers.IO) { ElevatedClient.refresh(ctx) } }) {
+                    Text("Refresh status", color = Jn.White)
+                  }
+                  if (elev.running) {
+                    TextButton(onClick = { scope.launch(Dispatchers.IO) { ElevatedClient.stop(ctx) } }) {
+                      Text("Stop helper", color = Jn.Red)
+                    }
+                  }
+                }
+                Text(
+                  "No root? Enable Wireless Debugging in Developer Options and run the copied adb shell command from a PC (or Shizuku/ADB terminal on the phone).",
+                  style = MaterialTheme.typography.bodySmall,
+                  color = Jn.Muted,
+                )
+              }
+            }
+            Spacer(Modifier.height(10.dp))
+            val lifecycleOwner = LocalLifecycleOwner.current
+            var permTick by remember { mutableIntStateOf(0) }
+            DisposableEffect(lifecycleOwner) {
+              val obs = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                  permTick++
+                }
+              }
+              lifecycleOwner.lifecycle.addObserver(obs)
+              onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+            val notifOk = remember(elev, permTick) {
+              NotificationManagerCompat.getEnabledListenerPackages(ctx).contains(ctx.packageName)
+            }
+            val dndOk = remember(elev, permTick) {
+              runCatching { ctx.getSystemService(NotificationManager::class.java)?.isNotificationPolicyAccessGranted == true }.getOrDefault(false)
+            }
+            val writeOk = remember(elev, permTick) {
+              runCatching { AndroidSettings.System.canWrite(ctx) }.getOrDefault(false)
+            }
+            SectionCard(highlight = false) {
+              Row(
+                Modifier.fillMaxWidth().clickable {
+                  runCatching { ctx.startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                }.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(Modifier.weight(1f)) {
+                  Text("Notification access", style = MaterialTheme.typography.bodyMedium, color = Jn.White)
+                  Text("Needed for PC Hero Card Media player", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+                }
+                Text(if (notifOk) "Granted" else "Open", style = MaterialTheme.typography.labelMedium, color = if (notifOk) Jn.Muted else Jn.Red)
+              }
+              RowDivider()
+              Row(
+                Modifier.fillMaxWidth().clickable {
+                  runCatching { ctx.startActivity(Intent(AndroidSettings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+                }.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(Modifier.weight(1f)) {
+                  Text("Do Not Disturb access", style = MaterialTheme.typography.bodyMedium, color = Jn.White)
+                  Text("Allows DND toggle without Elevated helper", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+                }
+                Text(if (dndOk) "Granted" else "Open", style = MaterialTheme.typography.labelMedium, color = if (dndOk) Jn.Muted else Jn.Red)
+              }
+              RowDivider()
+              Row(
+                Modifier.fillMaxWidth().clickable {
+                  runCatching {
+                    ctx.startActivity(
+                      Intent(AndroidSettings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${ctx.packageName}")),
+                    )
+                  }
+                }.padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Column(Modifier.weight(1f)) {
+                  Text("Modify system settings", style = MaterialTheme.typography.bodyMedium, color = Jn.White)
+                  Text("Allows brightness control without Elevated helper", style = MaterialTheme.typography.bodySmall, color = Jn.Muted)
+                }
+                Text(if (writeOk) "Granted" else "Open", style = MaterialTheme.typography.labelMedium, color = if (writeOk) Jn.Muted else Jn.Red)
+              }
             }
           }
 

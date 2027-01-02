@@ -37,6 +37,9 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- Installing an app update the user accepted (Android asks again itself). -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Optional phone controls permissions (requested only when user enables them in Settings). -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <application
         android:name=".App"
@@ -74,6 +77,15 @@
                 <data android:scheme="pairup" android:host="pair" />
             </intent-filter>
         </activity>
+
+        <!-- NectarLink-style fingerprint unlock prompt (can wake over lock screen). -->
+        <activity
+            android:name=".actions.UnlockPromptActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- "Share → Pair Up" from any app: files go to the PC, text to its clipboard. -->
         <activity
@@ -198,6 +210,15 @@
             android:name=".widget.ActionService"
             android:exported="false"
             android:foregroundServiceType="shortService|dataSync" />
+        <!-- Optional: lets the PC Hero Card show and control what's playing on the phone. -->
+        <service
+            android:name=".data.PairUpMediaListener"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <!-- /v1.4 W components -->
     </application>
 

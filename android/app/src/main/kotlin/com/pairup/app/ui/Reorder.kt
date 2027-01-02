@@ -137,3 +137,97 @@ fun <T : Any> ReorderableGrid(
     }
   }
 }
+
+/**
+ * Fixed-column Bento grid with smooth long-press drag-to-reorder and spring settling.
+ */
+@Composable
+fun <T : Any> ReorderableBentoGrid(
+  items: List<T>,
+  columns: Int,
+  itemHeight: Dp,
+  onMove: (from: Int, to: Int) -> Unit,
+  modifier: Modifier = Modifier,
+  gap: Dp = 10.dp,
+  tile: @Composable (item: T, dragging: Boolean) -> Unit,
+) {
+  if (items.isEmpty()) return
+  val haptic = LocalHapticFeedback.current
+  val density = LocalDensity.current
+  val now by rememberUpdatedState(items)
+  val move by rememberUpdatedState(onMove)
+  var dragged by remember { mutableStateOf<T?>(null) }
+  var at by remember { mutableStateOf(Offset.Zero) }
+
+  BoxWithConstraints(modifier) {
+    val cols = columns.coerceAtLeast(1)
+    val tileW = (maxWidth - gap * (cols - 1)) / cols
+    val rows = (items.size + cols - 1) / cols
+    val stepX = with(density) { (tileW + gap).toPx() }
+    val stepY = with(density) { (itemHeight + gap).toPx() }
+    val tileWPx = with(density) { tileW.toPx() }
+    val tileHPx = with(density) { itemHeight.toPx() }
+    fun place(i: Int) = Offset((i % cols) * stepX, (i / cols) * stepY)
+
+    Box(
+      Modifier
+        .size(maxWidth, itemHeight * rows + gap * (rows - 1).coerceAtLeast(0))
+        .pointerInput(cols, stepX, stepY) {
+          detectHoldAndDrag(
+            onStart = { p ->
+              val col = (p.x / stepX).toInt().coerceIn(0, cols - 1)
+              val row = (p.y / stepY).toInt().coerceAtLeast(0)
+              val i = row * cols + col
+              val inTile = (p.x - col * stepX) <= tileWPx && (p.y - row * stepY) <= tileHPx
+              if (i !in now.indices || !inTile) return@detectHoldAndDrag false
+              at = place(i)
+              dragged = now[i]
+              haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+              true
+            },
+            onDrag = { d ->
+              at += d
+              val from = now.indexOf(dragged)
+              val col = ((at.x + tileWPx / 2f) / stepX).toInt().coerceIn(0, cols - 1)
+              val row = ((at.y + tileHPx / 2f) / stepY).toInt().coerceAtLeast(0)
+              val to = (row * cols + col).coerceIn(0, now.lastIndex)
+              if (from >= 0 && to != from) {
+                move(from, to)
+                haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+              }
+            },
+            onEnd = { dragged = null },
+          )
+        },
+    ) {
+      items.forEachIndexed { i, item ->
+        key(item) {
+          val dragging = dragged == item
+          val home = place(i)
+          val target = if (dragging) at else home
+          val pos by animateIntOffsetAsState(
+            IntOffset(target.x.roundToInt(), target.y.roundToInt()),
+            if (dragging) snap() else spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
+            label = "bentoTile",
+          )
+          val scale by androidx.compose.animation.core.animateFloatAsState(
+            if (dragging) 1.05f else 1f,
+            spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+            label = "bentoScale",
+          )
+          Box(
+            Modifier
+              .offset { pos }
+              .size(tileW, itemHeight)
+              .zIndex(if (dragging) 1f else 0f)
+              .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                if (dragging) alpha = 0.96f
+              },
+          ) { tile(item, dragging) }
+        }
+      }
+    }
+  }
+}

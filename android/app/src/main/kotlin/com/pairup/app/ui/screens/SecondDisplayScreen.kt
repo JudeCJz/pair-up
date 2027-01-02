@@ -6,6 +6,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -18,7 +25,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
+import com.pairup.app.ui.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,7 +53,7 @@ import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Monitor
 import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
@@ -93,6 +106,7 @@ import com.pairup.app.ui.Note
 import com.pairup.app.ui.SectionTitle
 import com.pairup.app.ui.Ui
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -111,7 +125,20 @@ fun SecondDisplayScreen(
   val scope = rememberCoroutineScope()
 
   var preview by remember { mutableStateOf<ImageBitmap?>(null) }
+  var monitorPreviews by remember { mutableStateOf<Map<Int, ImageBitmap>>(emptyMap()) }
   var previewLoading by remember { mutableStateOf(false) }
+  var streamReady by remember { mutableStateOf(false) }
+  var streamStatus by remember { mutableStateOf<String?>(null) }
+  var surfaceRef by remember { mutableStateOf<Surface?>(null) }
+  val player = remember(context) {
+    ScreenPlayer(
+      context = context,
+      onConfig = { _, _ -> streamReady = true; streamStatus = null },
+      onCursor = { _, _ -> },
+      onStatus = { st -> streamStatus = st },
+    )
+  }
+  DisposableEffect(player) { onDispose { player.stop() } }
 
   var displays by remember { mutableStateOf<List<PcDisplay>>(emptyList()) }
   var loading by remember { mutableStateOf(true) }
@@ -194,17 +221,23 @@ fun SecondDisplayScreen(
     }
   }
 
-  fun loadPreview() {
+  suspend fun fetchPreview(index: Int? = null) {
+    val targetIdx = index ?: displays.firstOrNull { it.primary }?.index ?: displays.firstOrNull()?.index ?: 0
+    val bmp = runCatching {
+      withContext(Dispatchers.IO) {
+        Streams.preview(context, targetIdx)?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
+      }
+    }.getOrNull()
+    if (bmp != null) {
+      monitorPreviews = monitorPreviews + (targetIdx to bmp)
+      preview = bmp
+    }
+  }
+
+  fun loadPreview(index: Int? = null) {
     scope.launch {
-      previewLoading = true
-      val bmp = runCatching {
-        withContext(Dispatchers.IO) {
-          // A full screenshot here used to take the whole line on slow internet, right when
-          // the live picture was about to start.
-          Streams.preview(context)?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
-        }
-      }.getOrNull()
-      if (bmp != null) preview = bmp
+      if (preview == null) previewLoading = true
+      fetchPreview(index)
       previewLoading = false
     }
   }
@@ -259,8 +292,30 @@ fun SecondDisplayScreen(
     }
   }
 
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val primaryIdx = displays.firstOrNull { it.primary }?.index ?: displays.firstOrNull()?.index ?: 0
   LaunchedEffect(isActive) {
-    if (isActive) refreshAll()
+    if (isActive) {
+      loadDisplays()
+    }
+  }
+  // Start hardware-decoded live preview ONLY while this tab is visible and started.
+  LaunchedEffect(isActive, surfaceRef, primaryIdx, lifecycleOwner) {
+    val s = surfaceRef
+    if (!isActive || s == null || !s.isValid) {
+      player.stop()
+      streamReady = false
+      return@LaunchedEffect
+    }
+    lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      player.start(s, half = true, displayIndex = primaryIdx)
+      try {
+        awaitCancellation()
+      } finally {
+        player.stop()
+        streamReady = false
+      }
+    }
   }
 
   Column(
@@ -271,133 +326,111 @@ fun SecondDisplayScreen(
       .padding(Ui.ScreenPadding),
     verticalArrangement = Arrangement.spacedBy(12.dp),
   ) {
-    // 1. Watch PC on phone with simple live preview
-    SectionTitle("WATCH PC ON PHONE")
-    NeuCard(
-      onClick = {
-        ClickSound.play(ClickTone.ACTION)
-        onOpenDisplay(0)
-      },
-      modifier = Modifier.fillMaxWidth(),
-    ) {
-      Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .aspectRatio(16f / 9f)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Jn.Black),
-          contentAlignment = Alignment.Center,
-        ) {
+    // 1. Live desktop preview card (taps straight into full-screen interactive view)
+    val primaryDisplay = displays.firstOrNull { it.primary } ?: displays.firstOrNull()
+    SectionTitle("Watch PC on phone")
+    Box(
+      modifier = Modifier
+        .fillMaxWidth()
+        .aspectRatio(16f / 9f)
+        .clip(RoundedCornerShape(16.dp))
+        .background(Jn.Black)
+        .pointerInput(Unit) {
+            val tapSlopPx = 10.dp.toPx()
+            awaitEachGesture {
+              val down = awaitFirstDown(requireUnconsumed = true)
+              down.consume()
+              val w = size.width.coerceAtLeast(1).toFloat()
+              val h = size.height.coerceAtLeast(1).toFloat()
+              fun sendMove(x: Float, y: Float) {
+                val nx = (x / w).coerceIn(0f, 1f)
+                val ny = (y / h).coerceIn(0f, 1f)
+                app.conn.moveTo((nx * 65535f).toInt(), (ny * 65535f).toInt())
+              }
+              val start = down.position
+              var movedFar = false
+              sendMove(start.x, start.y)
+              while (true) {
+                val ev = awaitPointerEvent()
+                val active = ev.changes.firstOrNull { it.pressed }
+                if (active != null) {
+                  val dx = active.position.x - start.x
+                  val dy = active.position.y - start.y
+                  if (!movedFar && (dx * dx + dy * dy) > tapSlopPx * tapSlopPx) {
+                    movedFar = true
+                  }
+                  sendMove(active.position.x, active.position.y)
+                }
+                ev.changes.forEach { it.consume() }
+                if (ev.changes.none { it.pressed }) break
+              }
+              if (!movedFar) {
+                ClickSound.play(ClickTone.SOFT)
+                app.conn.click(0)
+                scope.launch {
+                  delay(80)
+                  fetchPreview()
+                }
+              }
+            }
+          },
+        contentAlignment = Alignment.Center,
+      ) {
+        // Hardware-decoded live desktop stream (smooth 30–60 FPS, half-res preview)
+        AndroidView(
+          factory = { ctx ->
+            SurfaceView(ctx).apply {
+              holder.addCallback(object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                  surfaceRef = holder.surface
+                }
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                  if (surfaceRef == holder.surface) surfaceRef = null
+                  player.stop()
+                  streamReady = false
+                }
+              })
+            }
+          },
+          modifier = Modifier.fillMaxSize(),
+        )
+        if (!streamReady) {
           val img = preview
           if (img != null) {
             Image(
               bitmap = img,
-              contentDescription = "PC screen preview",
+              contentDescription = "PC screen live preview",
               contentScale = ContentScale.Crop,
               modifier = Modifier.fillMaxSize(),
             )
-          } else if (previewLoading) {
+          } else if (streamStatus == null || streamStatus == "Connecting…") {
             CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp, color = Jn.Red)
           } else {
             Icon(Icons.Filled.Monitor, contentDescription = null, tint = Jn.Muted, modifier = Modifier.size(40.dp))
           }
-          Box(
-            modifier = Modifier
-              .size(48.dp)
-              .clip(CircleShape)
-              .background(Color.Black.copy(alpha = 0.6f)),
-            contentAlignment = Alignment.Center,
-          ) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = "Watch full screen", tint = Color.White, modifier = Modifier.size(28.dp))
-          }
         }
-      }
-    }
-
-    // 2. Connected monitors list (pick which monitor to stream)
-    SectionTitle("CONNECTED MONITORS")
-    when {
-      loading -> {
-        NeuCard(modifier = Modifier.fillMaxWidth()) {
-          Box(
-            modifier = Modifier.fillMaxWidth().padding(20.dp),
-            contentAlignment = Alignment.Center,
-          ) {
-            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = Jn.Red)
-          }
-        }
-      }
-      error != null -> {
-        NeuCard(modifier = Modifier.fillMaxWidth()) {
-          Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(error ?: "Error", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-            OutlinedButton(onClick = { loadDisplays() }) { Text("Retry") }
-          }
-        }
-      }
-      displays.isEmpty() -> {
-        NeuCard(modifier = Modifier.fillMaxWidth()) {
-          Box(Modifier.fillMaxWidth().padding(16.dp)) {
-            Note("No displays reported by the PC.")
-          }
-        }
-      }
-      else -> {
-        displays.forEach { d ->
-          NeuCard(
-            onClick = {
+        // Maximize button (bottom-right) opens full-screen interactive view
+        Box(
+          modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(10.dp)
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.65f))
+            .clickable {
               ClickSound.play(ClickTone.ACTION)
-              onOpenDisplay(d.index)
+              player.stop()
+              streamReady = false
+              onOpenDisplay(primaryDisplay?.index ?: 0)
             },
-            modifier = Modifier.fillMaxWidth(),
-          ) {
-            Row(
-              modifier = Modifier.fillMaxWidth().padding(16.dp),
-              verticalAlignment = Alignment.CenterVertically,
-            ) {
-              Icon(Icons.Filled.Monitor, contentDescription = null, tint = Jn.Red, modifier = Modifier.size(24.dp))
-              Spacer(Modifier.size(14.dp))
-              Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                  Text(
-                    text = if (d.name.isNotBlank()) "Monitor ${d.index + 1} · ${d.name}" else "Monitor ${d.index + 1}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Jn.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                  )
-                  if (d.primary) {
-                    Surface(
-                      shape = RoundedCornerShape(999.dp),
-                      color = Jn.Red.copy(alpha = 0.18f),
-                    ) {
-                      Text(
-                        text = "Primary",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Jn.Red,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                      )
-                    }
-                  }
-                }
-                Text(
-                  text = "${d.width} × ${d.height}",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = Jn.Muted,
-                )
-              }
-              Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Jn.Muted)
-            }
-          }
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(Icons.Filled.OpenInFull, contentDescription = "Watch full screen", tint = Color.White, modifier = Modifier.size(18.dp))
         }
-      }
     }
 
-    // 3. Cast phone to PC (all features listed directly on this page)
+    // 2. Cast phone to PC (all features listed directly on this page)
     SectionTitle("CAST PHONE TO PC")
     when (val s = projState) {
       ProjState.Idle -> {

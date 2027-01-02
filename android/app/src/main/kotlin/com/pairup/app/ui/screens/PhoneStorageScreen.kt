@@ -192,61 +192,64 @@ fun PhoneStorageScreen(onBack: () -> Unit, embedded: Boolean = false) {
       .onFailure { Toast.makeText(context, "No app to open ${e.name}", Toast.LENGTH_SHORT).show() }
   }
 
+  @Composable
+  fun selectionActions() {
+    IconButton(onClick = {
+      selected = if (selected.size == entries.size) emptySet() else entries.mapTo(HashSet()) { it.uri.toString() }
+    }) {
+      Icon(Icons.Filled.SelectAll, "Select all", tint = Jn.White)
+    }
+    IconButton(onClick = {
+      val uris = entries.filter { it.uri.toString() in selected }.map { it.uri }
+      if (uris.isNotEmpty()) {
+        selected = emptySet()
+        Transfers.send(context, uris)
+      }
+    }) {
+      Icon(Icons.Filled.UploadFile, "Send to PC", tint = Jn.White)
+    }
+    IconButton(onClick = {
+      val sel = entries.filter { it.uri.toString() in selected }
+      val uris = ArrayList(sel.map { it.uri })
+      if (uris.isNotEmpty()) {
+        val intent = if (uris.size == 1) {
+          Intent(Intent.ACTION_SEND).apply {
+            type = sel.first().mime
+            putExtra(Intent.EXTRA_STREAM, uris.first())
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
+        } else {
+          Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+          }
+        }
+        runCatching { context.startActivity(Intent.createChooser(intent, "Share files")) }
+      }
+    }) {
+      Icon(Icons.Filled.Share, "Share selected", tint = Jn.White)
+    }
+    if (selected.size == 1) {
+      IconButton(onClick = {
+        entries.firstOrNull { it.uri.toString() in selected }?.let { target ->
+          renameText = target.name
+          renameTarget = target
+        }
+      }) {
+        Icon(Icons.Filled.Edit, "Rename", tint = Jn.White)
+      }
+    }
+    IconButton(onClick = { confirmDeleteSelected = true }) {
+      Icon(Icons.Filled.Delete, "Delete selected", tint = Jn.Red)
+    }
+  }
+
   if (!embedded) androidx.compose.runtime.DisposableEffect(activeRoot, selecting) {
     if (selecting) {
       pageBar.title = "${selected.size} selected"
       pageBar.back = { selected = emptySet() }
-      pageBar.action = {
-        IconButton(onClick = {
-          selected = if (selected.size == entries.size) emptySet() else entries.mapTo(HashSet()) { it.uri.toString() }
-        }) {
-          Icon(Icons.Filled.SelectAll, "Select all", tint = Jn.White)
-        }
-        IconButton(onClick = {
-          val uris = entries.filter { it.uri.toString() in selected }.map { it.uri }
-          if (uris.isNotEmpty()) {
-            selected = emptySet()
-            Transfers.send(context, uris)
-          }
-        }) {
-          Icon(Icons.Filled.UploadFile, "Send to PC", tint = Jn.White)
-        }
-        IconButton(onClick = {
-          val sel = entries.filter { it.uri.toString() in selected }
-          val uris = ArrayList(sel.map { it.uri })
-          if (uris.isNotEmpty()) {
-            val intent = if (uris.size == 1) {
-              Intent(Intent.ACTION_SEND).apply {
-                type = sel.first().mime
-                putExtra(Intent.EXTRA_STREAM, uris.first())
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-              }
-            } else {
-              Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "*/*"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-              }
-            }
-            runCatching { context.startActivity(Intent.createChooser(intent, "Share files")) }
-          }
-        }) {
-          Icon(Icons.Filled.Share, "Share selected", tint = Jn.White)
-        }
-        if (selected.size == 1) {
-          IconButton(onClick = {
-            entries.firstOrNull { it.uri.toString() in selected }?.let { target ->
-              renameText = target.name
-              renameTarget = target
-            }
-          }) {
-            Icon(Icons.Filled.Edit, "Rename", tint = Jn.White)
-          }
-        }
-        IconButton(onClick = { confirmDeleteSelected = true }) {
-          Icon(Icons.Filled.Delete, "Delete selected", tint = Jn.Red)
-        }
-      }
+      pageBar.action = { selectionActions() }
     } else {
       pageBar.title = activeRoot?.title ?: "Phone storage"
       pageBar.back = if (activeRoot != null) ({ activeRoot = null }) else pageBar.leave(onBack)
@@ -308,16 +311,22 @@ fun PhoneStorageScreen(onBack: () -> Unit, embedded: Boolean = false) {
           Spacer(Modifier.size(8.dp))
         }
         Text(
-          if (selecting) "${selected.size} selected" else (activeRoot?.title ?: "Folders"),
+          if (selecting) "${selected.size}" else (activeRoot?.title ?: "Folders"),
           style = MaterialTheme.typography.titleSmall,
           fontWeight = FontWeight.SemiBold,
           color = Jn.White,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f),
         )
-        IconButton(onClick = { reloadKey++ }) {
-          Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White)
+        if (selecting) {
+          selectionActions()
+        } else {
+          IconButton(onClick = { reloadKey++ }) {
+            Icon(Icons.Filled.Refresh, "Refresh", tint = Jn.White)
+          }
+          GridToggle()
         }
-        GridToggle()
       }
       androidx.compose.material3.HorizontalDivider(color = Jn.Border)
     }

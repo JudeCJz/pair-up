@@ -45,6 +45,16 @@ object Proto {
   const val LASER = 0x15
   /** A phone notification for the PC: app, title, text (u16 length + UTF-8 each). */
   const val NOTIFY = 0x60
+  /** PC to phone: a newer release version string (UTF-8) was seen; phone verifies it itself. */
+  const val UPDATE_HINT = 0x61
+  /** Phone to PC: battery, flags, ringer, volumes, brightness, model. */
+  const val PHONE_INFO = 0x62
+  /** PC to phone: [cmd u8, val u8] phone setting or Find phone. */
+  const val PHONE_CMD = 0x63
+  /** Phone to PC: active media session title, artist, and playing state. */
+  const val PHONE_MEDIA = 0x64
+  /** PC to phone: live typing [kind u8 (0=text, 1=key, 2=paste), data...]. */
+  const val PHONE_TYPE = 0x65
   /** v1.9: see [InputQueue]. */
   const val INPUT = 0x16
   const val INPUT_ACK = 0x17
@@ -64,16 +74,18 @@ object Proto {
   const val SET_VOLUME = 0x52
   const val STATS = 0x53
   const val STATS_REPLY = 0x54
-  /** v1.4: type the lock-screen PIN/password (payload UTF-8); PC answers UNLOCK_REPLY status u8. */
-  const val UNLOCK = 0x41
-  const val UNLOCK_REPLY = 0x42
-  const val UNLOCK_TYPED = 0
-  const val UNLOCK_NOT_LOCKED = 1
-  const val UNLOCK_NOT_SET_UP = 2
-  const val UNLOCK_FAILED = 3
-  const val UNLOCK_RATE_LIMITED = 4
-  const val UNLOCK_NOT_LOCAL = 5
-  const val UNLOCK_PASSWORD_FIRST = 6
+  /** NectarLink-style fingerprint unlock (replaces legacy 0x41/0x42 raw PIN SendInput flow). */
+  const val UNLOCK_ENROLL = 0x43
+  const val UNLOCK_ENROLL_REPLY = 0x44
+  const val UNLOCK_CHALLENGE = 0x45
+  const val UNLOCK_RESPONSE = 0x46
+  const val UNLOCK_REMOVE = 0x47
+  const val UNLOCK_ENROLL_OK = 0
+  const val UNLOCK_ENROLL_NOT_LOCAL = 1
+  const val UNLOCK_ENROLL_FAILED = 2
+  const val UNLOCK_RESP_SIGNED = 0
+  const val UNLOCK_RESP_CANCELLED = 1
+  const val UNLOCK_RESP_FAILED = 2
   const val FEAT_LOCKED = 4
 
   const val CAP_GAMEPAD = 1
@@ -295,8 +307,8 @@ class Connection(private val context: Context) {
   private val _stats = MutableStateFlow<PcStats?>(null)
   val stats: StateFlow<PcStats?> = _stats.asStateFlow()
 
-  private val _unlockReply = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 4)
-  val unlockReply: kotlinx.coroutines.flow.SharedFlow<Int> = _unlockReply
+  private val _unlockEnrollReply = kotlinx.coroutines.flow.MutableSharedFlow<Int>(extraBufferCapacity = 4)
+  val unlockEnrollReply: kotlinx.coroutines.flow.SharedFlow<Int> = _unlockEnrollReply
 
   private val io = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "pairup-io").apply { isDaemon = true } }
   /** Pointer, clicks and keys only, ahead of drawing: nothing else may hold them up. */
@@ -491,6 +503,7 @@ class Connection(private val context: Context) {
     pingTask = null
     watchNetworks(false)
     holdWifi(false)
+    com.pairup.app.data.PhoneControls.stopWatching(context)
     socket?.close()
     socket = null
     target = null
@@ -690,9 +703,18 @@ class Connection(private val context: Context) {
         }
         chooseRoute(now)
         lastPong = now
+        if (now - lastPhoneInfoAt > 10_000L) {
+          lastPhoneInfoAt = now
+          io.execute { sendPhoneInfoNow() }
+        }
+        com.pairup.app.data.PhoneControls.startWatching(context) {
+          lastPhoneInfoAt = System.currentTimeMillis()
+          io.execute { sendPhoneInfoNow() }
+        }
         // Answers over the relay on standby say nothing about the link in use.
         if (from == _route.value) {
           askedSince = 0
+          lastRttMs = rtt
           rate(rtt, 0)
           _state.value = LinkState.Online(rtt)
         }
@@ -701,6 +723,38 @@ class Connection(private val context: Context) {
       Proto.DIRECT_REPLY -> direct.offered(Stun.decode(p))
       Proto.ACK -> pending.remove(s)
       Proto.RUMBLE -> if (p.size >= 2) Rumble.play(context, p[0].toInt() and 0xFF, p[1].toInt() and 0xFF)
+      Proto.UPDATE_HINT -> if (p.isNotEmpty() && p.size <= 32) {
+        com.pairup.app.data.Updater.onHint(String(p, Charsets.UTF_8).trim())
+      }
+      Proto.PHONE_CMD -> if (p.size >= 2) {
+        val cmd = p[0].toInt() and 0xFF
+        val v = p[1].toInt() and 0xFF
+        io.execute {
+          com.pairup.app.data.PhoneControls.handle(context, cmd, v)
+          sendPhoneInfoNow()
+        }
+      }
+      Proto.PHONE_TYPE -> if (p.size >= 2) {
+        val kind = p[0].toInt() and 0xFF
+        val payload = p.copyOfRange(1, p.size)
+        io.execute {
+          when (kind) {
+            0 -> com.pairup.app.elevated.ElevatedClient.typeText(context, String(payload, Charsets.UTF_8))
+            1 -> com.pairup.app.elevated.ElevatedClient.sendKey(context, payload[0].toInt() and 0xFF)
+            2 -> {
+              val txt = String(payload, Charsets.UTF_8)
+              if (!com.pairup.app.elevated.ElevatedClient.typeText(context, txt)) {
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                  runCatching {
+                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("PairUp", txt))
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
       Proto.MEDIA_INFO_REPLY -> if (p.size >= 7) runCatching {
         val vol = bb.get().toInt() and 0xFF
         val muted = bb.get().toInt() != 0
@@ -714,11 +768,31 @@ class Connection(private val context: Context) {
         _media.value = MediaInfo(vol, muted, playing, str(), str())
       }
       Proto.STATS_REPLY -> PcStats.parse(p)?.let { _stats.value = it }
-      Proto.UNLOCK_REPLY -> if (p.isNotEmpty()) {
+      Proto.UNLOCK_ENROLL_REPLY -> if (p.isNotEmpty()) {
         pending.remove(s)
-        _unlockReply.tryEmit(p[0].toInt() and 0xFF)
+        _unlockEnrollReply.tryEmit(p[0].toInt() and 0xFF)
+      }
+      Proto.UNLOCK_CHALLENGE -> if (p.size >= 44) {
+        val sessionId = bb.getLong(0)
+        val nonce = p.copyOfRange(12, 44)
+        com.pairup.app.actions.UnlockPromptActivity.launch(context, token, sessionId, nonce)
       }
     }
+  }
+
+  @Volatile private var lastPhoneInfoAt = 0L
+  @Volatile private var lastRttMs = 0
+
+  private fun sendPhoneInfoNow() {
+    val routeCode = when (_route.value) {
+      Route.LAN -> 0
+      Route.DIRECT -> 1
+      Route.RELAY -> 2
+    }
+    val bytes = com.pairup.app.data.PhoneControls.snapshot(context, routeCode, lastRttMs)
+    send(Proto.PHONE_INFO, bytes.size) { put(bytes) }
+    val media = com.pairup.app.data.PhoneMedia.snapshot(context)
+    send(Proto.PHONE_MEDIA, media.size) { put(media) }
   }
 
   private fun sealed(type: Int, payload: ByteArray, seq: Int = Seq.next()): ByteArray? =
@@ -861,11 +935,24 @@ class Connection(private val context: Context) {
 
   fun system(action: Int) = sendReliable(Proto.SYSTEM, 1) { put(action.toByte()) }
 
-  fun unlock(secret: ByteArray) {
-    val copy = secret.copyOf()
-    sendReliable(Proto.UNLOCK, copy.size) {
-      put(copy)
-      copy.fill(0)
+  fun enrollUnlockKey(pubKeySec1: ByteArray, label: String) {
+    val labelBytes = label.toByteArray(Charsets.UTF_8).take(40).toByteArray()
+    sendReliable(Proto.UNLOCK_ENROLL, pubKeySec1.size + labelBytes.size) {
+      put(pubKeySec1)
+      put(labelBytes)
+    }
+  }
+
+  fun removeUnlockKey() {
+    sendReliable(Proto.UNLOCK_REMOVE, 0) {}
+  }
+
+  fun sendUnlockResponse(sessionId: Long, status: Int, derSignature: ByteArray) {
+    send(Proto.UNLOCK_RESPONSE, 10 + derSignature.size) {
+      putLong(sessionId)
+      put(status.toByte())
+      put(derSignature.size.toByte())
+      if (derSignature.isNotEmpty()) put(derSignature)
     }
   }
 

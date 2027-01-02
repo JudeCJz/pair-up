@@ -252,7 +252,7 @@ pub fn serve(mut s: Secure, factory: &IWICImagingFactory) -> std::io::Result<()>
         return refuse(&mut s, "Couldn't start the webcam on the PC");
     };
     if !out.global {
-        return refuse(&mut s, "Pair Up must run as administrator for the webcam (set up lock screen control)");
+        return refuse(&mut s, "Pair Up must run as administrator for the webcam (right-click the tray icon → Restart as administrator, or set up lock screen control)");
     }
     let mut canvas = vec![0u8; W * H * 4];
     // Black until the first picture, so an app that is already waiting sees a working camera.

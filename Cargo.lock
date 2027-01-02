@@ -2166,8 +2166,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pairup-credprov"
+version = "1.0.0"
+dependencies = [
+ "windows",
+ "windows-core",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "pairup-desktop"
-version = "2.0.2"
+version = "2.1.0"
 dependencies = [
  "aes-gcm",
  "eframe",

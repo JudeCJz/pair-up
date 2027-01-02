@@ -71,7 +71,86 @@ pub const RUN_VALUE: &str = "PairUp";
 /// Started by Windows at sign-in (Run key) or by the lock screen service right after sign-in.
 /// Both can happen; the later copy exits quietly instead of saying "already running".
 pub const ARG_AUTOSTART: &str = "--autostart";
+/// Explorer "Send to Pair Up" passes selected file paths after this flag.
+pub const ARG_SEND: &str = "--send";
+const COPYDATA_SEND: usize = 0x5055_5345; // "PUSE"
+const WM_COPYDATA: u32 = 0x004A;
 const VIGEM_URL: &str = "https://github.com/nefarius/ViGEmBus/releases/latest";
+
+#[repr(C)]
+struct CopyData {
+    dw_data: usize,
+    cb_data: u32,
+    lp_data: *mut core::ffi::c_void,
+}
+
+/// Forwards file paths to an already-running Pair Up tray window via WM_COPYDATA.
+pub fn send_to_running(paths: &[String]) -> bool {
+    let payload = paths.join("\n");
+    if payload.is_empty() {
+        return false;
+    }
+    unsafe {
+        let hwnd = FindWindowW(w("PairUpTray").as_ptr(), std::ptr::null());
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut cd = CopyData {
+            dw_data: COPYDATA_SEND,
+            cb_data: payload.len() as u32,
+            lp_data: payload.as_ptr() as *mut _,
+        };
+        SendMessageW(hwnd, WM_COPYDATA, 0, &mut cd as *mut CopyData as LPARAM) != 0
+    }
+}
+
+/// Finds a 4-8 digit one-time verification code in a phone notification when the text
+/// looks like a login/OTP message. Returns the digits only (e.g. "123-456" -> "123456").
+fn extract_otp(title: &str, text: &str) -> Option<String> {
+    let combined = format!("{title} {text}");
+    let lower = combined.to_ascii_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "otp", "code", "verif", "passcode", "2fa", "one-time", "one time",
+        "security", "login", "sign-in", "sign in", "pin",
+    ];
+    if !KEYWORDS.iter().any(|k| lower.contains(k)) {
+        return None;
+    }
+    // Check hyphenated 6-digit codes first (e.g. 123-456), then plain 4-8 digit tokens.
+    let bytes = combined.as_bytes();
+    let mut i = 0;
+    while i + 7 <= bytes.len() {
+        let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let after_ok = i + 7 == bytes.len() || !bytes[i + 7].is_ascii_alphanumeric();
+        if before_ok
+            && after_ok
+            && bytes[i + 3] == b'-'
+            && bytes[i..i + 3].iter().all(u8::is_ascii_digit)
+            && bytes[i + 4..i + 7].iter().all(u8::is_ascii_digit)
+        {
+            return Some(format!(
+                "{}{}",
+                &combined[i..i + 3],
+                &combined[i + 4..i + 7]
+            ));
+        }
+        i += 1;
+    }
+    let mut start = None;
+    for (idx, b) in bytes.iter().enumerate().chain(std::iter::once((bytes.len(), &b' '))) {
+        if b.is_ascii_digit() {
+            start.get_or_insert(idx);
+        } else if let Some(s) = start.take() {
+            let len = idx - s;
+            let before_ok = s == 0 || !bytes[s - 1].is_ascii_alphabetic();
+            let after_ok = idx == bytes.len() || !bytes[idx].is_ascii_alphabetic();
+            if (4..=8).contains(&len) && before_ok && after_ok {
+                return Some(combined[s..idx].to_string());
+            }
+        }
+    }
+    None
+}
 
 struct Ui {
     shared: Arc<Mutex<Shared>>,
@@ -82,8 +161,10 @@ struct Ui {
     shown_error: bool,
     /// The last notification was "file received": clicking it opens the folder.
     balloon_opens_folder: bool,
-    /// The last notification came from the phone: clicking it does nothing.
+    /// The last notification came from the phone: clicking copies `balloon_otp` if present.
     balloon_from_phone: bool,
+    /// One-time code extracted from the latest phone notification, copied on click.
+    balloon_otp: Option<String>,
 }
 
 thread_local! {
@@ -672,9 +753,14 @@ fn setup_lockscreen(hwnd: HWND) {
     let Some(code) = run_elevated(hwnd, crate::unlock::ARG_INSTALL) else { return };
     let (msg, icon) = match code {
         crate::unlock::EXIT_OK => (
-            "Lock screen control is ready. Lock the PC (Windows key + L) and use the phone's touchpad or keyboard. \
-             After a restart it works on the sign-in screen too, and Pair Up now runs as administrator."
-                .to_string(),
+            if is_admin() {
+                "Lock screen control is ready. Lock the PC (Windows key + L) and use the phone's touchpad or keyboard. \
+                 After a restart it works on the sign-in screen too, and Pair Up runs as administrator."
+            } else {
+                "Lock screen control is ready. Lock the PC (Windows key + L) and use the phone's touchpad or keyboard. \
+                 Pair Up will now restart as administrator so features like the webcam work immediately."
+            }
+            .to_string(),
             MB_ICONINFORMATION,
         ),
         crate::unlock::EXIT_COPY => ("Couldn't copy Pair Up into Program Files. Try again.".to_string(), MB_ICONWARNING),
@@ -682,6 +768,9 @@ fn setup_lockscreen(hwnd: HWND) {
         c => (format!("Couldn't set up the lock screen service (code {c})."), MB_ICONWARNING),
     };
     message(hwnd, "Pair Up", &msg, icon);
+    if code == crate::unlock::EXIT_OK && !is_admin() {
+        restart_as_admin(hwnd);
+    }
 }
 
 fn remove_lockscreen(hwnd: HWND) {
@@ -741,13 +830,20 @@ fn tray_update(hwnd: HWND, add: bool) {
         }
         let all = balloons.into_iter().map(|b| (b, false)).chain(notes.into_iter().map(|b| (b, true)));
         for ((title, text), phone) in all {
+            let otp = if phone { extract_otp(&title, &text) } else { None };
+            let shown_text = match &otp {
+                Some(code) if text.is_empty() => format!("Click to copy code: {code}"),
+                Some(code) => format!("{text}\nClick to copy code: {code}"),
+                None => text,
+            };
             ui.balloon_opens_folder = !phone && title.starts_with("Received");
             ui.balloon_from_phone = phone;
+            ui.balloon_otp = otp;
             let mut b = nid(hwnd);
             b.uFlags = NIF_INFO;
             b.dwInfoFlags = NIIF_INFO;
             copy_w(&mut b.szInfoTitle, &title);
-            copy_w(&mut b.szInfo, &text);
+            copy_w(&mut b.szInfo, &shown_text);
             unsafe {
                 Shell_NotifyIconW(NIM_MODIFY, &b);
             }
@@ -1030,16 +1126,57 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 WM_LBUTTONUP | WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 // NIN_BALLOONUSERCLICK: clicking one of our notifications.
                 0x0405 => {
-                    if UI.with(|u| u.borrow().as_ref().is_some_and(|u| u.balloon_from_phone)) {
+                    let (from_phone, otp, folder) = UI.with(|u| {
+                        u.borrow()
+                            .as_ref()
+                            .map(|u| (u.balloon_from_phone, u.balloon_otp.clone(), u.balloon_opens_folder))
+                            .unwrap_or((false, None, false))
+                    });
+                    if from_phone {
+                        if let Some(code) = otp {
+                            crate::clip::set_secret(&code);
+                            shared().lock().unwrap().balloons.push(("Copied code".into(), code));
+                            tray_update(hwnd, false);
+                        }
                         return 0;
                     }
-                    let folder = UI.with(|u| u.borrow().as_ref().map(|u| u.balloon_opens_folder).unwrap_or(false));
                     if folder { open_received() } else { show_pairing(hwnd) }
                 }
                 _ => {}
             }
             0
         }
+        WM_COPYDATA => unsafe {
+            let cd = lp as *const CopyData;
+            if !cd.is_null() && (*cd).dw_data == COPYDATA_SEND && !(*cd).lp_data.is_null() && (*cd).cb_data > 0 {
+                let bytes = std::slice::from_raw_parts((*cd).lp_data as *const u8, (*cd).cb_data as usize);
+                if let Ok(text) = std::str::from_utf8(bytes) {
+                    let files: Vec<std::path::PathBuf> = text
+                        .lines()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(std::path::PathBuf::from)
+                        .filter(|p| p.is_file())
+                        .collect();
+                    if !files.is_empty() {
+                        let count = files.len();
+                        let sh = shared();
+                        let mut s = sh.lock().unwrap();
+                        s.outbox.extend(files);
+                        let msg = if count == 1 {
+                            "1 file ready to send to your phone.".to_string()
+                        } else {
+                            format!("{count} files ready to send to your phone.")
+                        };
+                        s.balloons.push(("Send to phone".into(), msg));
+                        drop(s);
+                        tray_update(hwnd, false);
+                        return 1;
+                    }
+                }
+            }
+            0
+        },
         m if m == WM_NOTIFY_BASE + NOTIFY_DISPLAY_OFF => unsafe {
             DefWindowProcW(hwnd, WM_SYSCOMMAND, SC_MONITORPOWER as usize, 2)
         },
@@ -1108,6 +1245,7 @@ pub fn run(shared: Arc<Mutex<Shared>>, on_hwnd: impl FnOnce(usize)) {
                 shown_error: false,
                 balloon_opens_folder: false,
                 balloon_from_phone: false,
+                balloon_otp: None,
             })
         });
         let hwnd = CreateWindowExW(

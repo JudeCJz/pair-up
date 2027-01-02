@@ -73,8 +73,11 @@ times; the PC ignores duplicate seqs. Everything else is latest-state-wins.
 | `0x31` GAMEPAD_OFF | R | none | unplug this phone's virtual pad |
 | `0x32` RUMBLE | | large u8, small u8 | v1.4.26, PC to phone: the force feedback a game sets on this phone's virtual pad (0..255 per motor). Sent on change; non-zero values are repeated every 1.5 s. The phone vibrates for at most 2 s per packet, so it stops by itself if the link drops |
 | `0x40` SYSTEM | R | action u8 | 1 lock, 2 sleep, 3 shut down (20 s), 4 restart (20 s), 5 cancel shutdown, 6 sign out, 7 display off |
-| `0x41` UNLOCK | | UTF-8 PIN or password (1-128 bytes) | v1.4. Not ACKed: the phone resends with the SAME seq until it gets `0x42`. PC answers `0x42` UNLOCK_REPLY status u8: 0 typed on the lock screen, 1 PC is not locked (nothing typed), 2 lock screen control not set up on the PC, 3 failed. A resend with an already answered seq gets the same status and is never typed again; a resend while it is still typing gets no answer yet; an older seq is ignored |
-| `0x42` UNLOCK_REPLY | | status u8 | PC to phone, same seq as the UNLOCK it answers |
+| `0x43` UNLOCK_ENROLL | R | pubkey[65] (SEC1 uncompressed P-256), label (UTF-8, max 40) | NectarLink-style fingerprint unlock (replaces legacy `0x41`/`0x42`). Phone enrolls its hardware-backed EC P-256 public key; local-IP only |
+| `0x44` UNLOCK_ENROLL_REPLY | | status u8 | PC to phone: 0 OK, 1 not local, 2 failed |
+| `0x45` UNLOCK_CHALLENGE | | session_id u64, expires_ms u32, nonce[32] | PC to phone when the Windows lock-screen `Pair Up Fingerprint` tile is clicked |
+| `0x46` UNLOCK_RESPONSE | | session_id u64, status u8 (0 signed, 1 cancelled, 2 failed), sig_len u8, sig[DER] | Phone signs `"pairup-unlock-v1" || session_id_le || nonce` with `SHA256withECDSA` using a StrongBox/TEE key gated by `BIOMETRIC_STRONG` + `CryptoObject` |
+| `0x47` UNLOCK_REMOVE | R | none | Removes the phone's enrolled unlock key on the PC |
 | `0x50` MEDIA_INFO | | none | PC answers `0x51`: volume u8, muted u8, playing u8, title (u16 len + UTF-8), artist (same) |
 | `0x52` SET_VOLUME | | percent u8 | master volume, latest wins |
 | `0x53` STATS | | none | PC answers `0x54` STATS_REPLY |

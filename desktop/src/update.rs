@@ -22,8 +22,87 @@ pub const ARG_TEST: &str = "--update-test";
 const STAGED: &str = "PairUp-update.exe";
 const MAX_JSON: usize = 1 << 20;
 const MAX_EXE: usize = 64 << 20;
+const HEALTHY_AFTER: Duration = Duration::from_secs(120);
+const MAX_FAILED_STARTS: u32 = 3;
+const STATE_FILE: &str = "update-state.txt";
 
 static BUSY: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Default, PartialEq)]
+struct State {
+    bad: Option<String>,
+    pending: Option<String>,
+    from: Option<String>,
+    tries: u32,
+}
+
+impl State {
+    fn parse(text: &str) -> State {
+        let mut s = State::default();
+        for line in text.lines() {
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let v = v.trim();
+            if v.is_empty() {
+                continue;
+            }
+            match k.trim() {
+                "bad" => s.bad = Some(v.to_string()),
+                "pending" => s.pending = Some(v.to_string()),
+                "from" => s.from = Some(v.to_string()),
+                "tries" => s.tries = v.parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+        s
+    }
+
+    fn format(&self) -> String {
+        let mut out = String::new();
+        if let Some(b) = &self.bad {
+            out.push_str(&format!("bad={b}\n"));
+        }
+        if let Some(p) = &self.pending {
+            out.push_str(&format!("pending={p}\n"));
+        }
+        if let Some(f) = &self.from {
+            out.push_str(&format!("from={f}\n"));
+        }
+        if self.tries > 0 {
+            out.push_str(&format!("tries={}\n", self.tries));
+        }
+        out
+    }
+
+    fn load() -> State {
+        let p = state_path();
+        std::fs::read_to_string(p).map(|t| State::parse(&t)).unwrap_or_default()
+    }
+
+    fn save(&self) {
+        let p = state_path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let text = self.format();
+        if text.is_empty() {
+            let _ = std::fs::remove_file(p);
+        } else {
+            let _ = std::fs::write(p, text);
+        }
+    }
+}
+
+fn state_path() -> PathBuf {
+    crate::config::dir().join(STATE_FILE)
+}
+
+fn old_exe(target: &Path) -> PathBuf {
+    target.with_extension("exe.old")
+}
+
+fn bad_exe(target: &Path) -> PathBuf {
+    target.with_extension("exe.bad")
+}
 
 #[derive(Debug, PartialEq)]
 struct Release {
@@ -101,21 +180,16 @@ fn get(url: &str, max: usize) -> Option<Vec<u8>> {
     }
 }
 
-/// The string after `"key":"` in compact JSON (quotes inside strings are escaped, so release
-/// notes can't fake a key).
-fn field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
-    let at = json.find(&format!("\"{key}\":\""))? + key.len() + 4;
-    json[at..].split('"').next()
-}
-
 fn parse(json: &str) -> Option<Release> {
-    let json = json.replace("\": \"", "\":\"");
-    let version = field(&json, "tag_name")?.trim_start_matches('v').to_string();
-    let asset = &json[json.find(&format!("\"name\":\"{ASSET}\""))?..];
-    let url = field(asset, "browser_download_url")?.to_string();
-    let sha256 = field(asset, "digest")?.strip_prefix("sha256:")?.to_lowercase();
-    let ours = url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) && url.ends_with(&format!("/{ASSET}"));
-    (ours && sha256.len() == 64).then_some(Release { version, url, sha256 })
+    let root = crate::json::J::parse(json)?;
+    let version = root.s("tag_name")?.trim_start_matches('v').to_string();
+    let asset = root.get("assets")?.arr()?.iter().find(|a| a.s("name") == Some(ASSET))?;
+    let url = asset.s("browser_download_url")?.to_string();
+    let sha256 = asset.s("digest")?.strip_prefix("sha256:")?.to_lowercase();
+    let ours = url.starts_with(&format!("https://github.com/{REPO}/releases/download/"))
+        && url.ends_with(&format!("/{ASSET}"));
+    (ours && sha256.len() == 64 && sha256.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then_some(Release { version, url, sha256 })
 }
 
 fn newer(a: &str, than: &str) -> bool {
@@ -160,8 +234,14 @@ fn run(shared: &Arc<Mutex<Shared>>, manual: bool) {
     let Some(rel) = json.and_then(|j| parse(&String::from_utf8_lossy(&j))) else {
         return say("Couldn't check for updates. Try again later.");
     };
+    // Share the release version with connected phones so they can verify and update too
+    // (even when this PC is already on the latest version).
+    shared.lock().unwrap().update_hint = Some(rel.version.clone());
     if !newer(&rel.version, env!("CARGO_PKG_VERSION")) {
         return say(concat!("You have the newest version (", env!("CARGO_PKG_VERSION"), ")."));
+    }
+    if !manual && State::load().bad.as_deref() == Some(rel.version.as_str()) {
+        return;
     }
     let (Some(staged), Some(target)) = (staging(), user_exe()) else {
         return say("This copy wasn't installed the usual way, so it can't update itself.");
@@ -194,9 +274,70 @@ fn run(shared: &Arc<Mutex<Shared>>, manual: bool) {
         }
         std::thread::sleep(Duration::from_secs(30));
     }
+    let mut state = State::load();
+    state.pending = Some(rel.version.clone());
+    state.from = Some(env!("CARGO_PKG_VERSION").to_string());
+    state.tries = 0;
+    state.save();
     if std::process::Command::new(&staged).arg(ARG_APPLY).arg(&target).spawn().is_ok() {
         crate::tray::quit();
+    } else {
+        state.pending = None;
+        state.from = None;
+        state.tries = 0;
+        state.save();
     }
+}
+
+/// Checks if the current version was just updated and rolls back to `PairUp.exe.old`
+/// if it crashed too many times before proving healthy.
+fn check_health_or_rollback(shared: &Arc<Mutex<Shared>>) -> bool {
+    let cur = env!("CARGO_PKG_VERSION");
+    let mut state = State::load();
+    if state.pending.as_deref() != Some(cur) {
+        return true;
+    }
+    let Some(target) = user_exe() else { return true };
+    let old = old_exe(&target);
+    state.tries = state.tries.saturating_add(1);
+    state.save();
+    if state.tries > MAX_FAILED_STARTS && old.is_file() {
+        let bad = bad_exe(&target);
+        let _ = std::fs::remove_file(&bad);
+        // Windows lets a running process rename its own exe so the old copy can take its place.
+        if std::fs::rename(&target, &bad).is_ok() && std::fs::rename(&old, &target).is_ok() {
+            state.bad = Some(cur.to_string());
+            state.pending = None;
+            state.from = None;
+            state.tries = 0;
+            state.save();
+            let _ = std::process::Command::new(&target).arg(crate::tray::ARG_AUTOSTART).spawn();
+            crate::tray::quit();
+            return false;
+        }
+        // Couldn't swap back: leave state untouched and keep running.
+        let _ = std::fs::rename(&bad, &target);
+        return true;
+    }
+    let sh = shared.clone();
+    let _ = std::thread::Builder::new().name("update-watch".into()).spawn(move || {
+        std::thread::sleep(HEALTHY_AFTER);
+        let mut s = State::load();
+        if s.pending.as_deref() == Some(cur) {
+            let from = s.from.take();
+            s.pending = None;
+            s.tries = 0;
+            s.save();
+            if let Some(t) = user_exe() {
+                let _ = std::fs::remove_file(old_exe(&t));
+                let _ = std::fs::remove_file(bad_exe(&t));
+            }
+            if let Some(from) = from.as_deref() {
+                balloon(&sh, "Pair Up updated", &format!("Updated from {from} to {cur}."));
+            }
+        }
+    });
+    true
 }
 
 fn run_once(shared: &Arc<Mutex<Shared>>, manual: bool) {
@@ -211,6 +352,9 @@ pub fn check_now(shared: Arc<Mutex<Shared>>) {
 }
 
 pub fn start(shared: Arc<Mutex<Shared>>) {
+    if !check_health_or_rollback(&shared) {
+        return;
+    }
     let _ = std::thread::Builder::new().name("update".into()).spawn(move || {
         std::thread::sleep(Duration::from_secs(60));
         if let Some(p) = staging() {
@@ -244,12 +388,25 @@ pub fn apply(target: &Path) -> u32 {
     !copied as u32
 }
 
-/// Copies next to the target first, then swaps: a crash never leaves half an exe behind.
+/// Copies next to the target first, backs up the old exe, then swaps: a crash never leaves
+/// half an exe behind, and `PairUp.exe.old` stays available for rollback until the new version
+/// proves healthy.
 fn replace(from: &Path, to: &Path) -> bool {
     let tmp = to.with_extension("new");
+    let old = old_exe(to);
     for _ in 0..30 {
-        if std::fs::copy(from, &tmp).is_ok() && std::fs::rename(&tmp, to).is_ok() {
-            return true;
+        if std::fs::copy(from, &tmp).is_ok() {
+            if to.is_file() {
+                let _ = std::fs::remove_file(&old);
+                let _ = std::fs::rename(to, &old);
+            }
+            if std::fs::rename(&tmp, to).is_ok() {
+                return true;
+            }
+            // Restore old exe if rename of the new one failed.
+            if old.is_file() && !to.exists() {
+                let _ = std::fs::rename(&old, to);
+            }
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -296,7 +453,40 @@ mod tests {
         std::fs::write(&b, b"old").unwrap();
         assert!(replace(&a, &b));
         assert_eq!(std::fs::read(&b).unwrap(), b"new");
+        assert_eq!(std::fs::read(old_exe(&b)).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn state_round_trips() {
+        let s = State {
+            bad: Some("1.5.0".into()),
+            pending: Some("1.5.1".into()),
+            from: Some("1.4.9".into()),
+            tries: 2,
+        };
+        assert_eq!(State::parse(&s.format()), s);
+        assert_eq!(State::parse(""), State::default());
+    }
+
+    #[test]
+    fn reads_pretty_reordered_release_json() {
+        let good = "b".repeat(64);
+        let j = format!(
+            r#"{{
+              "body": "\"name\":\"PairUp.exe\" fake",
+              "assets": [
+                {{
+                  "browser_download_url": "https://github.com/{REPO}/releases/download/v2.2.0/PairUp.exe",
+                  "digest": "sha256:{good}",
+                  "name": "PairUp.exe"
+                }}
+              ],
+              "tag_name": "v2.2.0"
+            }}"#
+        );
+        let r = parse(&j).unwrap();
+        assert_eq!((r.version.as_str(), r.sha256), ("2.2.0", good));
     }
 
     /// Needs internet: real HTTPS with a redirect and a real 404.

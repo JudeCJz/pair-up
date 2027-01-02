@@ -160,7 +160,7 @@ import com.pairup.app.ui.screens.screenview.drawStrokes
  * fails at once) and the new thread waits for the old one to release its decoder before it
  * attaches one to the same Surface, while its TCP stream is already being opened.
  */
-private class ScreenPlayer(
+internal class ScreenPlayer(
   private val context: Context,
   private val onConfig: (Int, Int) -> Unit,
   private val onCursor: (Int, Int) -> Unit,
@@ -250,7 +250,8 @@ private class ScreenPlayer(
         s = Streams.open(context, Proto.STREAM_SCREEN)
         sess.socket = s
         if (!sess.alive) break // cancelled while connecting (cancel() may have missed this socket)
-        s.send(byteArrayOf(if (sess.half) 1 else 0, 60, sess.displayIndex.coerceIn(0, 255).toByte(), 1))
+        val wantHevc = if (supportsHevcDecoder()) 1 else 0
+        s.send(byteArrayOf(if (sess.half) 1 else 0, 60, sess.displayIndex.coerceIn(0, 255).toByte(), 1, wantHevc.toByte()))
 
         // Decouple socket recv() from MediaCodec input/output draining via a small bounded queue.
         // CURSOR messages are dispatched immediately on the reader thread; FRAME messages coalesce
@@ -330,6 +331,7 @@ private class ScreenPlayer(
 
         var w = 0
         var h = 0
+        var currentMime = MediaFormat.MIMETYPE_VIDEO_AVC
         var pts = 0L
         var needKey = true // after a (re)built decoder or a dropped frame: skip to the next keyframe
         val info = MediaCodec.BufferInfo()
@@ -383,12 +385,18 @@ private class ScreenPlayer(
               onLocked(false)
               w = (buf[0].toInt() and 0xFF) or ((buf[1].toInt() and 0xFF) shl 8)
               h = (buf[2].toInt() and 0xFF) or ((buf[3].toInt() and 0xFF) shl 8)
+              val mime = if (len >= 5 && buf[4].toInt() == 1) {
+                MediaFormat.MIMETYPE_VIDEO_HEVC
+              } else {
+                MediaFormat.MIMETYPE_VIDEO_AVC
+              }
+              currentMime = mime
               runCatching { codec?.stop() }
               runCatching { codec?.release() }
               codec = null
               waitForPrevious(sess)
               if (!sess.alive) break
-              codec = newDecoderRetrying(sess, w, h)
+              codec = newDecoderRetrying(sess, w, h, mime)
               needKey = true
               if (sess.alive) onConfig(w, h)
               status(null)
@@ -427,7 +435,7 @@ private class ScreenPlayer(
                 runCatching { c.release() }
                 codec = null
                 if (!sess.alive) break
-                codec = newDecoderRetrying(sess, w, h)
+                codec = newDecoderRetrying(sess, w, h, currentMime)
                 needKey = true
                 sess.lastKeyRequest = 0L
                 requestKeyframe(sess)
@@ -461,12 +469,12 @@ private class ScreenPlayer(
   }
 
   /** The Surface may still be attached to the previous decoder for a moment: retry briefly. */
-  private fun newDecoderRetrying(sess: Session, w: Int, h: Int): MediaCodec {
+  private fun newDecoderRetrying(sess: Session, w: Int, h: Int, mime: String): MediaCodec {
     var last: Exception? = null
     repeat(4) {
       if (!sess.alive) throw IllegalStateException("stopped")
       try {
-        return newDecoder(sess.surface, w, h)
+        return newDecoder(sess.surface, w, h, mime)
       } catch (e: Exception) {
         last = e
         Thread.sleep(120)
@@ -475,11 +483,11 @@ private class ScreenPlayer(
     throw last ?: IllegalStateException("no decoder")
   }
 
-  private fun newDecoder(surface: Surface, w: Int, h: Int): MediaCodec {
-    val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
+  private fun newDecoder(surface: Surface, w: Int, h: Int, mime: String): MediaCodec {
+    val fmt = MediaFormat.createVideoFormat(mime, w, h)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) fmt.setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
     fmt.setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime
-    val c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+    val c = MediaCodec.createDecoderByType(mime)
     try {
       c.configure(fmt, surface, null, 0)
       c.start()
@@ -489,6 +497,15 @@ private class ScreenPlayer(
     }
     return c
   }
+
+  private fun supportsHevcDecoder(): Boolean = runCatching {
+    android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+      if (info.isEncoder) return@any false
+      val types = info.supportedTypes
+      if (types.none { it.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true) }) return@any false
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) !info.isSoftwareOnly else true
+    }
+  }.getOrDefault(false)
 
   private fun le16(b: ByteArray, i: Int) = (b[i].toInt() and 0xFF) or ((b[i + 1].toInt() and 0xFF) shl 8)
 }
@@ -534,10 +551,9 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
   var displayCursor by remember { mutableStateOf(Offset(-1f, -1f)) }
   var status by remember { mutableStateOf<String?>("Connecting…") }
   var pcLocked by remember { mutableStateOf(false) }
-  var showSetPin by remember { mutableStateOf(false) }
   val caps by conn.caps.collectAsState()
   val pc by app.prefs.pc.collectAsState()
-  val hasUnlockSecret by app.prefs.unlockSecretSet.collectAsState()
+  val unlockEnrolled by app.prefs.unlockEnrolled.collectAsState()
   var typing by rememberSaveable { mutableStateOf(false) }
   // The full PC keyboard under the picture.
   var keysOn by rememberSaveable { mutableStateOf(false) }
@@ -600,18 +616,6 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
       onStatus = { status = it },
       onLocked = { pcLocked = it },
     )
-  }
-
-  LaunchedEffect(Unit) {
-    conn.unlockReply.collect { st ->
-      val msg = when (st) {
-        Proto.UNLOCK_TYPED -> "Unlock sent to ${pc?.name ?: "PC"}"
-        Proto.UNLOCK_NOT_LOCKED -> "PC is already unlocked"
-        Proto.UNLOCK_NOT_SET_UP -> "Lock screen service is not set up on PC"
-        else -> "Could not type on PC lock screen"
-      }
-      toast = msg
-    }
   }
 
   // Smooth 120 Hz cursor interpolation at display refresh rate.
@@ -1171,24 +1175,8 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
             when {
               !unlockReady -> Toast.makeText(context, "Install Lock screen control service in PC Settings", Toast.LENGTH_LONG).show()
               !DeviceAuth.available(context) -> Toast.makeText(context, "Set a phone screen lock first", Toast.LENGTH_SHORT).show()
-              !hasUnlockSecret -> {
-                (activity as? MainActivity)?.promptAuth("Save Windows PIN / password", "Verify with your phone's lock") { r ->
-                  if (r == DeviceAuth.Result.OK) showSetPin = true
-                }
-              }
-              else -> {
-                (activity as? MainActivity)?.promptAuth("Unlock ${pc?.name ?: "PC"}", "Use fingerprint to unlock your PC") { r ->
-                  if (r == DeviceAuth.Result.OK) {
-                    val secret = app.prefs.loadUnlockSecret()
-                    if (secret != null) {
-                      conn.unlock(secret)
-                      secret.fill(0)
-                    } else {
-                      showSetPin = true
-                    }
-                  }
-                }
-              }
+              !unlockEnrolled -> Toast.makeText(context, "Enroll fingerprint unlock in Settings -> Security & Unlock", Toast.LENGTH_LONG).show()
+              else -> Toast.makeText(context, "Tap the \"Pair Up Fingerprint\" tile on your Windows lock screen", Toast.LENGTH_LONG).show()
             }
           }) {
             Icon(Icons.Filled.LockOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1197,20 +1185,6 @@ private fun ScreenViewContent(displayIndex: Int, onExit: () -> Unit) {
           }
         }
       }
-    }
-    if (showSetPin && pc != null) {
-      SetPcPinDialog(
-        pcName = pc!!.name,
-        hasExisting = hasUnlockSecret,
-        onDismiss = { showSetPin = false },
-        onSaved = {
-          val secret = app.prefs.loadUnlockSecret()
-          if (secret != null) {
-            conn.unlock(secret)
-            secret.fill(0)
-          }
-        },
-      )
     }
     if (gamepadOn) {
       BoxWithConstraints(

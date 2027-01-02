@@ -110,6 +110,8 @@ object MoreNav {
   var pending by mutableStateOf<String?>(null)
   /** Pre-loaded PC clipboard history to avoid flicker when opening from popup. */
   var clipboardHistory by mutableStateOf<List<String>?>(null)
+  /** Normalized screen origin of the last tapped tile/card so popups and full-screen tools grow from it. */
+  var tapOrigin by mutableStateOf(androidx.compose.ui.graphics.TransformOrigin.Center)
 }
 
 private data class MacroTemplate(val name: String, val icon: String, val steps: List<MacroStep>)

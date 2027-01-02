@@ -68,7 +68,7 @@ private object LaserSpot {
 
 /** Moves the circle over the PC's screen with the phone, from [LaserSpot] on. */
 private class Aim(context: Context) {
-  @Volatile var style = LaserStyle(220, 0.35f, 1f, 0, false)
+  @Volatile var style = LaserStyle(45, 0.35f, 1f, 0, false)
   private var sentAt = 0L
   private var on = false
   private val motion = AirMotion(context, STILL) { yaw, pitch, dt ->
@@ -196,7 +196,7 @@ internal fun LaserPointer() {
       else -> "Touch and drag to point"
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-      Box(Modifier.size((style.size / 9f + 18f).dp).background(if (style.ring) Color.Transparent else c, CircleShape).border(2.dp, rim, CircleShape))
+      Box(Modifier.size((style.size / 10f + 12f).coerceIn(14f, 44f).dp).background(if (style.ring) Color.Transparent else c, CircleShape).border(2.dp, rim, CircleShape))
       Text(hint, color = if (active) Jn.White else Jn.Muted, style = MaterialTheme.typography.bodyMedium)
     }
   }
@@ -214,7 +214,7 @@ internal fun LaserPointer() {
       color = Jn.Red,
     )
     fun set(v: LaserStyle) = app.prefs.setLaser(v)
-    LaserSlider("Size", style.size.toFloat(), 40f..800f, "${(style.size / 10f).roundToInt()}%") { set(style.copy(size = it.roundToInt())) }
+    LaserSlider("Size", style.size.toFloat(), 15f..300f, "${(style.size / 10f).roundToInt()}%") { set(style.copy(size = it.roundToInt())) }
     LaserSlider("See-through", 1f - style.opacity, 0.1f..0.92f, "${((1f - style.opacity) * 100).roundToInt()}%") { set(style.copy(opacity = 1f - it)) }
     LaserSlider("Speed", style.speed, 0.4f..2.5f, "${(style.speed * 100).roundToInt()}%") { set(style.copy(speed = it)) }
     Toggle("Ring only", style.ring) { set(style.copy(ring = it)) }

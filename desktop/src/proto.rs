@@ -63,9 +63,19 @@ pub const GAMEPAD_OFF: u8 = 0x31;
 /// game's rumble vibrates the phone. Sent on change, non-zero values repeated every 1.5 s.
 pub const RUMBLE: u8 = 0x32;
 pub const SYSTEM: u8 = 0x40;
-/// Phone sends lock-screen PIN/password (UTF-8); PC answers UNLOCK_REPLY status u8.
-pub const UNLOCK: u8 = 0x41;
-pub const UNLOCK_REPLY: u8 = 0x42;
+/// NectarLink-style fingerprint unlock (replaces legacy 0x41/0x42 raw PIN SendInput flow).
+/// Phone enrolls its hardware-backed EC P-256 public key (65 bytes SEC1 uncompressed + label).
+pub const UNLOCK_ENROLL: u8 = 0x43;
+/// PC replies with status u8 (0 ok, 1 not local, 2 failed).
+pub const UNLOCK_ENROLL_REPLY: u8 = 0x44;
+/// PC sends a one-time challenge when the Windows lock-screen tile is clicked:
+/// session_id u64, expires_ms u32, nonce[32].
+pub const UNLOCK_CHALLENGE: u8 = 0x45;
+/// Phone signs SHA-256("pairup-unlock-v1" || session_id_le || nonce) with BIOMETRIC_STRONG:
+/// session_id u64, status u8 (0 signed, 1 cancelled, 2 failed), sig_len u8, sig[der].
+pub const UNLOCK_RESPONSE: u8 = 0x46;
+/// Phone removes its enrolled unlock key on the PC.
+pub const UNLOCK_REMOVE: u8 = 0x47;
 /// Phone asks for what's playing + volume; PC answers MEDIA_INFO_REPLY.
 pub const MEDIA_INFO: u8 = 0x50;
 pub const MEDIA_INFO_REPLY: u8 = 0x51;
@@ -77,6 +87,138 @@ pub const STATS_REPLY: u8 = 0x54;
 
 /// A phone notification to show on the PC: app, title, text (u16 length + UTF-8 each).
 pub const NOTIFY: u8 = 0x60;
+/// PC to phone: a newer release version string (UTF-8) was seen; phone verifies it itself.
+pub const UPDATE_HINT: u8 = 0x61;
+/// Phone to PC: battery, flags (charging/dnd/torch/auto-bright/wifi/bt), ringer, 4 volumes, brightness, model.
+pub const PHONE_INFO: u8 = 0x62;
+/// PC to phone: [cmd u8, val u8] to change a phone setting or ring it (Find phone).
+pub const PHONE_CMD: u8 = 0x63;
+/// Phone to PC: active media session title, artist, and playing state.
+pub const PHONE_MEDIA: u8 = 0x64;
+/// PC to phone: live typing [kind u8 (0=text, 1=key, 2=paste), data...].
+pub const PHONE_TYPE: u8 = 0x65;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhoneMedia {
+    pub playing: bool,
+    pub title: String,
+    pub artist: String,
+}
+
+impl PhoneMedia {
+    pub fn parse(p: &[u8]) -> Option<PhoneMedia> {
+        let mut r = Reader::new(p);
+        let playing = r.u8()? != 0;
+        let tlen = r.u8()? as usize;
+        let title = std::str::from_utf8(r.take(tlen)?).unwrap_or("").trim().to_string();
+        let alen = r.u8()? as usize;
+        let artist = std::str::from_utf8(r.take(alen)?).unwrap_or("").trim().to_string();
+        Some(PhoneMedia { playing, title, artist })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PhoneInfo {
+    pub battery: u8,
+    pub charging: bool,
+    pub dnd: bool,
+    pub torch: bool,
+    pub auto_bright: bool,
+    pub wifi: bool,
+    pub bt: bool,
+    pub location: bool,
+    pub hotspot: bool,
+    pub elevated: bool,
+    pub charge_min: u16,
+    pub route: u8,
+    pub rtt_ms: u16,
+    pub wall_primary: Option<[u8; 3]>,
+    pub wall_secondary: Option<[u8; 3]>,
+    pub os_ver: String,
+    pub ringer: u8,
+    pub vol_media: u8,
+    pub vol_ring: u8,
+    pub vol_notif: u8,
+    pub vol_alarm: u8,
+    pub brightness: u8,
+    pub model: String,
+}
+
+impl PhoneInfo {
+    pub fn parse(p: &[u8]) -> Option<PhoneInfo> {
+        if p.len() < 9 {
+            return None;
+        }
+        let flags = p[1];
+        let mlen = (p[8] as usize).min(p.len() - 9);
+        let model = std::str::from_utf8(&p[9..9 + mlen]).unwrap_or("").trim().to_string();
+        let mut pos = 9 + mlen;
+        let ext = p.get(pos).copied().unwrap_or(0);
+        pos += usize::from(pos < p.len());
+        let charge_min = if pos + 2 <= p.len() {
+            let v = u16::from_le_bytes([p[pos], p[pos + 1]]);
+            pos += 2;
+            v
+        } else {
+            0
+        };
+        let route = if pos < p.len() {
+            let v = p[pos];
+            pos += 1;
+            v.min(2)
+        } else {
+            0
+        };
+        let rtt_ms = if pos + 2 <= p.len() {
+            let v = u16::from_le_bytes([p[pos], p[pos + 1]]);
+            pos += 2;
+            v
+        } else {
+            0
+        };
+        let (wall_primary, wall_secondary) = if pos + 6 <= p.len() {
+            let c1 = [p[pos], p[pos + 1], p[pos + 2]];
+            let c2 = [p[pos + 3], p[pos + 4], p[pos + 5]];
+            pos += 6;
+            let p1 = if c1 == [0, 0, 0] { None } else { Some(c1) };
+            let p2 = if c2 == [0, 0, 0] { None } else { Some(c2) };
+            (p1, p2)
+        } else {
+            (None, None)
+        };
+        let os_ver = if pos < p.len() {
+            let olen = (p[pos] as usize).min(p.len() - pos - 1);
+            std::str::from_utf8(&p[pos + 1..pos + 1 + olen]).unwrap_or("").trim().to_string()
+        } else {
+            String::new()
+        };
+        Some(PhoneInfo {
+            battery: p[0],
+            charging: flags & 1 != 0,
+            dnd: flags & 2 != 0,
+            torch: flags & 4 != 0,
+            auto_bright: flags & 8 != 0,
+            wifi: flags & 16 != 0,
+            bt: flags & 32 != 0,
+            location: flags & 64 != 0,
+            hotspot: flags & 128 != 0,
+            elevated: ext & 1 != 0,
+            charge_min,
+            route,
+            rtt_ms,
+            wall_primary,
+            wall_secondary,
+            os_ver,
+            ringer: p[2].min(2),
+            vol_media: p[3].min(100),
+            vol_ring: p[4].min(100),
+            vol_notif: p[5].min(100),
+            vol_alarm: p[6].min(100),
+            brightness: p[7].min(100),
+            model,
+        })
+    }
+}
 
 pub const CAP_GAMEPAD: u8 = 1;
 pub const CAP_POWER: u8 = 2;

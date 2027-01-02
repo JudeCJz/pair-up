@@ -19,6 +19,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -97,6 +98,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -104,6 +110,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.pairup.app.SpeakerService
 import com.pairup.app.SpeakerState
+import com.pairup.app.VoiceService
+import com.pairup.app.VoiceState
 import com.pairup.app.data.Transfers
 import com.pairup.app.net.Streams
 import com.pairup.app.ui.ClickSound
@@ -114,6 +122,7 @@ import com.pairup.app.tasks.ExtraScreen
 import com.pairup.app.tasks.ExtraScreens
 import com.pairup.app.ui.Note
 import com.pairup.app.ui.ReorderableColumn
+import com.pairup.app.ui.ReorderableBentoGrid
 import com.pairup.app.ui.ReorderableGrid
 import com.pairup.app.ui.SearchBar
 import com.pairup.app.ui.WithSearchBar
@@ -267,9 +276,22 @@ fun MoreScreen(onOpen: (String) -> Unit, onEditTabs: () -> Unit) {
         }
       }
     } else {
-      ReorderableGrid(shown, onMove = moveItem) { key, dragging ->
-        Tile(moreIcon(key), if (key == "pc_camera" && pcCameraBusy) "Taking…" else toolName(key), dragging) { open(key) }
-      }
+      BentoMoreContent(
+        shown = shown,
+        pcCameraBusy = pcCameraBusy,
+        onMoveSection = { section, from, to ->
+          val full = order.toMutableList()
+          val fromKey = section[from]
+          val toKey = section[to]
+          val a = full.indexOf(fromKey)
+          val b = full.indexOf(toKey)
+          if (a >= 0 && b >= 0) {
+            full.add(b, full.removeAt(a))
+            com.pairup.app.ui.app.prefs.setMoreOrder(full)
+          }
+        },
+        onOpen = { open(it) },
+      )
     }
   }
   if (editHidden) {
@@ -358,6 +380,441 @@ private val TILE_NAMES = mapOf(
 )
 
 internal fun toolName(key: String): String = TILE_NAMES[key] ?: key
+
+private val CAPTURE_CONTROL_KEYS = listOf("screenshot", "pc_camera", "clipboard", "phone_storage", "webcam", "gamepad")
+private val SYSTEM_PC_KEYS = listOf("terminal", "tasks", "windows", "mixer", "slides", "macros")
+private val QUICK_CONTROL_KEYS = setOf("media", "speaker", "voice")
+
+private val WORKSPACE_SUBTITLES = mapOf(
+  "terminal" to "Shells & commands",
+  "tasks" to "CPU & processes",
+  "windows" to "Apps & desktop",
+  "mixer" to "App volumes",
+  "slides" to "Remote & laser",
+  "macros" to "Key sequences",
+)
+
+@Composable
+private fun BentoSectionLabel(text: String) {
+  Text(
+    text,
+    style = MaterialTheme.typography.labelLarge,
+    fontWeight = FontWeight.SemiBold,
+    color = Jn.Muted,
+    modifier = Modifier.padding(start = 2.dp, top = 4.dp),
+  )
+}
+
+@Composable
+private fun BentoMoreContent(
+  shown: List<String>,
+  pcCameraBusy: Boolean,
+  onMoveSection: (section: List<String>, from: Int, to: Int) -> Unit,
+  onOpen: (String) -> Unit,
+) {
+  val hasMedia = "media" in shown
+  val hasSpeaker = "speaker" in shown
+  val hasVoice = "voice" in shown
+  // Respect the user's saved drag-and-drop order inside each Bento section.
+  val captureTools = shown.filter { it in CAPTURE_CONTROL_KEYS }
+  val systemTools = shown.filter { it in SYSTEM_PC_KEYS }
+  val otherTools = shown.filter {
+    it !in QUICK_CONTROL_KEYS && it !in CAPTURE_CONTROL_KEYS && it !in SYSTEM_PC_KEYS
+  }
+
+  Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (hasMedia || hasSpeaker || hasVoice) {
+      BentoSectionLabel("Quick controls")
+      if (hasMedia) {
+        BentoMediaCard(onOpen = { onOpen("media") })
+      }
+      if (hasSpeaker || hasVoice) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          if (hasSpeaker) {
+            BentoSpeakerCard(Modifier.weight(1f), onOpen = { onOpen("speaker") })
+          }
+          if (hasVoice) {
+            BentoVoiceCard(Modifier.weight(1f), onOpen = { onOpen("voice") })
+          }
+          if (hasSpeaker xor hasVoice) {
+            Spacer(Modifier.weight(1f))
+          }
+        }
+      }
+    }
+
+    if (captureTools.isNotEmpty()) {
+      BentoSectionLabel("Capture & control")
+      ReorderableBentoGrid(
+        items = captureTools,
+        columns = 3,
+        itemHeight = 96.dp,
+        onMove = { from, to -> onMoveSection(captureTools, from, to) },
+        modifier = Modifier.fillMaxWidth(),
+      ) { key, dragging ->
+        BentoActionTile(
+          icon = moreIcon(key),
+          label = if (key == "pc_camera" && pcCameraBusy) "Taking…" else toolName(key),
+          dragging = dragging,
+          modifier = Modifier.fillMaxSize(),
+          onClick = { onOpen(key) },
+        )
+      }
+    }
+
+    if (systemTools.isNotEmpty()) {
+      BentoSectionLabel("PC & system")
+      ReorderableBentoGrid(
+        items = systemTools,
+        columns = 2,
+        itemHeight = 64.dp,
+        onMove = { from, to -> onMoveSection(systemTools, from, to) },
+        modifier = Modifier.fillMaxWidth(),
+      ) { key, dragging ->
+        BentoWorkspaceCard(
+          icon = moreIcon(key),
+          title = toolName(key),
+          subtitle = WORKSPACE_SUBTITLES[key] ?: "",
+          dragging = dragging,
+          modifier = Modifier.fillMaxSize(),
+          onClick = { onOpen(key) },
+        )
+      }
+    }
+
+    if (otherTools.isNotEmpty()) {
+      BentoSectionLabel("Other")
+      ReorderableBentoGrid(
+        items = otherTools,
+        columns = 3,
+        itemHeight = 96.dp,
+        onMove = { from, to -> onMoveSection(otherTools, from, to) },
+        modifier = Modifier.fillMaxWidth(),
+      ) { key, dragging ->
+        BentoActionTile(
+          icon = moreIcon(key),
+          label = toolName(key),
+          dragging = dragging,
+          modifier = Modifier.fillMaxSize(),
+          onClick = { onOpen(key) },
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun BentoSurface(
+  modifier: Modifier = Modifier,
+  radius: Int = 20,
+  dragging: Boolean = false,
+  onClick: (() -> Unit)? = null,
+  content: @Composable () -> Unit,
+) {
+  val shape = RoundedCornerShape(radius.dp)
+  val view = LocalView.current
+  var center by remember { mutableStateOf<Offset?>(null) }
+  Box(
+    modifier
+      .onGloballyPositioned { coords ->
+        val pos = coords.positionInRoot()
+        center = Offset(pos.x + coords.size.width / 2f, pos.y + coords.size.height / 2f)
+      }
+      .clip(shape)
+      .background(if (dragging) Jn.Raised else Jn.Card)
+      .border(if (dragging) 1.5.dp else 1.dp, if (dragging) Jn.Red else Jn.Border, shape)
+      .then(
+        if (onClick != null) Modifier.clickable {
+          center?.let { c ->
+            val w = view.width.coerceAtLeast(1).toFloat()
+            val h = view.height.coerceAtLeast(1).toFloat()
+            MoreNav.tapOrigin = TransformOrigin(
+              (c.x / w).coerceIn(0.08f, 0.92f),
+              (c.y / h).coerceIn(0.08f, 0.92f),
+            )
+          }
+          onClick()
+        } else Modifier,
+      ),
+  ) {
+    content()
+  }
+}
+
+@Composable
+private fun BentoMediaCard(onOpen: () -> Unit) {
+  val conn = com.pairup.app.ui.app.conn
+  val media by conn.media.collectAsState()
+  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+  val scope = rememberCoroutineScope()
+  var draggingVolume by remember { mutableStateOf(false) }
+  var sliderVolume by remember { mutableFloatStateOf((media?.volume ?: 50).toFloat()) }
+  var optimisticPlaying by remember { mutableStateOf<Boolean?>(null) }
+
+  LaunchedEffect(Unit) {
+    lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+      while (true) {
+        conn.requestMediaInfo()
+        kotlinx.coroutines.delay(1500)
+      }
+    }
+  }
+  LaunchedEffect(media) { optimisticPlaying = null }
+  LaunchedEffect(media?.volume, draggingVolume) {
+    if (!draggingVolume) media?.volume?.let { sliderVolume = it.toFloat().coerceIn(0f, 100f) }
+  }
+
+  val playing = optimisticPlaying ?: (media?.playing == true)
+  val title = media?.title?.takeIf { it.isNotBlank() } ?: "Media"
+  val artist = media?.artist?.takeIf { it.isNotBlank() } ?: if (playing) "Playing on PC" else "Nothing playing"
+
+  fun sendMediaKey(vk: Int) {
+    ClickSound.play(ClickTone.ACTION)
+    if (vk == com.pairup.app.data.Vk.PLAY_PAUSE) optimisticPlaying = !playing
+    conn.tap(vk)
+    scope.launch {
+      kotlinx.coroutines.delay(150)
+      conn.requestMediaInfo()
+    }
+  }
+
+  BentoSurface(Modifier.fillMaxWidth(), radius = 20) {
+    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+          Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(Jn.Red.copy(alpha = 0.14f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(Icons.Outlined.MusicNote, null, tint = Jn.Red, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+          Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+          Text(artist, style = MaterialTheme.typography.bodySmall, color = Jn.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Spacer(Modifier.width(6.dp))
+        IconButton(onClick = { sendMediaKey(com.pairup.app.data.Vk.PREV_TRACK) }, modifier = Modifier.size(34.dp)) {
+          Icon(Icons.Filled.SkipPrevious, "Previous", tint = Jn.White, modifier = Modifier.size(20.dp))
+        }
+        Box(
+          Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(Jn.Red)
+            .clickable { sendMediaKey(com.pairup.app.data.Vk.PLAY_PAUSE) },
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(
+            if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+            if (playing) "Pause" else "Play",
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(20.dp),
+          )
+        }
+        IconButton(onClick = { sendMediaKey(com.pairup.app.data.Vk.NEXT_TRACK) }, modifier = Modifier.size(34.dp)) {
+          Icon(Icons.Filled.SkipNext, "Next", tint = Jn.White, modifier = Modifier.size(20.dp))
+        }
+      }
+      Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = Jn.Muted, modifier = Modifier.size(16.dp))
+        Slider(
+          value = sliderVolume,
+          onValueChange = { draggingVolume = true; sliderVolume = it },
+          onValueChangeFinished = {
+            draggingVolume = false
+            conn.setVolume(sliderVolume.toInt().coerceIn(0, 100))
+            conn.requestMediaInfo()
+          },
+          valueRange = 0f..100f,
+          modifier = Modifier.weight(1f).height(26.dp),
+          colors = SliderDefaults.colors(
+            thumbColor = Jn.Red,
+            activeTrackColor = Jn.Red,
+            inactiveTrackColor = Jn.Raised,
+          ),
+        )
+        Text(
+          "${sliderVolume.toInt()}%",
+          fontFamily = com.pairup.app.ui.dotFamily(),
+          style = MaterialTheme.typography.labelSmall,
+          color = Jn.Muted,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun BentoSpeakerCard(modifier: Modifier = Modifier, onOpen: () -> Unit) {
+  val context = LocalContext.current
+  val state by SpeakerService.state.collectAsState()
+  val on = state is SpeakerState.Playing || state is SpeakerState.Connecting
+  val askNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { SpeakerService.start(context) }
+  fun toggle(v: Boolean) {
+    ClickSound.play(ClickTone.SOFT)
+    if (!v) return SpeakerService.stop(context)
+    if (Build.VERSION.SDK_INT >= 33 &&
+      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else SpeakerService.start(context)
+  }
+  val status = when (val s = state) {
+    SpeakerState.Off -> "Off"
+    SpeakerState.Connecting -> "Connecting…"
+    is SpeakerState.Playing -> "Playing"
+    is SpeakerState.Error -> s.message
+  }
+  BentoSurface(modifier, radius = 20, onClick = onOpen) {
+    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+          Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Jn.Red.copy(alpha = if (on) 0.22f else 0.12f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(Icons.Filled.Speaker, null, tint = Jn.Red, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.weight(1f))
+        Switch(
+          checked = on,
+          onCheckedChange = ::toggle,
+          colors = androidx.compose.material3.SwitchDefaults.colors(
+            checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+            checkedTrackColor = Jn.Red,
+            uncheckedThumbColor = Jn.Muted,
+            uncheckedTrackColor = Jn.Raised,
+            uncheckedBorderColor = Jn.Border,
+          ),
+        )
+      }
+      Column {
+        Text("Speaker", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1)
+        Text(
+          status,
+          style = MaterialTheme.typography.bodySmall,
+          color = if (state is SpeakerState.Error) MaterialTheme.colorScheme.error else if (on) Jn.Red else Jn.Muted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun BentoVoiceCard(modifier: Modifier = Modifier, onOpen: () -> Unit) {
+  val listening by VoiceService.listening.collectAsState()
+  val talking by VoiceService.talking.collectAsState()
+  val active = listening == VoiceState.On || listening == VoiceState.Connecting || talking == VoiceState.On || talking == VoiceState.Connecting
+  val status = when {
+    listening == VoiceState.On && talking == VoiceState.On -> "Listen & speak"
+    listening == VoiceState.On || listening == VoiceState.Connecting -> "Listening…"
+    talking == VoiceState.On || talking == VoiceState.Connecting -> "Speaking…"
+    else -> "Ready"
+  }
+  BentoSurface(modifier, radius = 20, onClick = onOpen) {
+    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+          Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Jn.Red.copy(alpha = if (active) 0.22f else 0.12f)),
+          contentAlignment = Alignment.Center,
+        ) {
+          Icon(moreIcon("voice"), null, tint = Jn.Red, modifier = Modifier.size(19.dp))
+        }
+        Spacer(Modifier.weight(1f))
+        Box(
+          Modifier.size(10.dp).clip(CircleShape).background(if (active) Jn.Red else Jn.Border),
+        )
+      }
+      Column {
+        Text("Mic & voice", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = Jn.White, maxLines = 1)
+        Text(
+          status,
+          style = MaterialTheme.typography.bodySmall,
+          color = if (active) Jn.Red else Jn.Muted,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+
+@Composable
+private fun BentoActionTile(
+  icon: ImageVector,
+  label: String,
+  modifier: Modifier = Modifier,
+  dragging: Boolean = false,
+  onClick: () -> Unit,
+) {
+  BentoSurface(modifier, radius = 18, dragging = dragging, onClick = { ClickSound.play(ClickTone.SOFT); onClick() }) {
+    Column(
+      Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 12.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+    ) {
+      Box(
+        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(Jn.Red.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(icon, null, tint = Jn.Red, modifier = Modifier.size(20.dp))
+      }
+      androidx.compose.foundation.text.BasicText(
+        label,
+        style = androidx.compose.ui.text.TextStyle(color = Jn.White, fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+        maxLines = 1,
+        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 12.sp, stepSize = 0.5.sp),
+      )
+    }
+  }
+}
+
+@Composable
+private fun BentoWorkspaceCard(
+  icon: ImageVector,
+  title: String,
+  subtitle: String,
+  modifier: Modifier = Modifier,
+  dragging: Boolean = false,
+  onClick: () -> Unit,
+) {
+  BentoSurface(modifier, radius = 18, dragging = dragging, onClick = { ClickSound.play(ClickTone.SOFT); onClick() }) {
+    Row(
+      Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Box(
+        Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(Jn.Raised),
+        contentAlignment = Alignment.Center,
+      ) {
+        Icon(icon, null, tint = Jn.Red, modifier = Modifier.size(19.dp))
+      }
+      Column(Modifier.weight(1f)) {
+        Text(
+          title,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = Jn.White,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        if (subtitle.isNotEmpty()) {
+          Text(
+            subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = Jn.Muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      }
+    }
+  }
+}
 
 /** One of the wide cards as a page of its own, when it is a main tab. */
 @Composable

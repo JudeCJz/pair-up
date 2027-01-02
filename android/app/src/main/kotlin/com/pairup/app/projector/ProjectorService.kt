@@ -26,6 +26,9 @@ import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
@@ -258,6 +261,10 @@ class ProjectorService : Service() {
     @Volatile private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var reader: ImageReader? = null
+    private var encoder: MediaCodec? = null
+    private var h264ConfigBytes: ByteArray? = null
+    private var useH264 = false
+    private val drainRunnable = Runnable { drainEncoder() }
     private var width = 0
     private var height = 0
     private var bitmap: Bitmap? = null
@@ -297,6 +304,18 @@ class ProjectorService : Service() {
     override fun onLinked(l: ProjectorLink) {
       val p = projection ?: return selfStop("Screen sharing was not allowed")
       val (w, h, dpi) = target()
+      val surface = startH264Encoder(w, h, l)
+      if (surface != null) {
+        try {
+          display = p.createVirtualDisplay("Pair Up", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, handler)
+          useH264 = true
+          runCatching { dm?.registerDisplayListener(displayListener, handler) }
+          handler.post(drainRunnable)
+          return
+        } catch (_: Exception) {
+          stopH264Encoder()
+        }
+      }
       val r = newReader(w, h)
       try {
         display = p.createVirtualDisplay("Pair Up", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, r.surface, null, handler)
@@ -306,6 +325,78 @@ class ProjectorService : Service() {
         return selfStop("Screen sharing was not allowed")
       }
       runCatching { dm?.registerDisplayListener(displayListener, handler) }
+    }
+
+    private fun startH264Encoder(w: Int, h: Int, l: ProjectorLink): android.view.Surface? {
+      return runCatching {
+        val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+          setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+          setInteger(MediaFormat.KEY_BIT_RATE, 4_000_000)
+          setInteger(MediaFormat.KEY_FRAME_RATE, 60)
+          setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+          }
+        }
+        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val inputSurface = enc.createInputSurface()
+        enc.start()
+        encoder = enc
+        width = w
+        height = h
+        h264ConfigBytes = null
+        l.sendVideoConfig(w, h)
+        inputSurface
+      }.getOrNull()
+    }
+
+    private fun stopH264Encoder() {
+      handler.removeCallbacks(drainRunnable)
+      encoder?.let { enc ->
+        runCatching { enc.stop() }
+        runCatching { enc.release() }
+      }
+      encoder = null
+      h264ConfigBytes = null
+      useH264 = false
+    }
+
+    private fun drainEncoder() {
+      if (stopped || !useH264) return
+      val enc = encoder ?: return
+      val l = link ?: return
+      val info = MediaCodec.BufferInfo()
+      while (!stopped) {
+        val idx = try { enc.dequeueOutputBuffer(info, 0) } catch (_: Exception) { break }
+        if (idx < 0) break
+        try {
+          val buf = enc.getOutputBuffer(idx) ?: continue
+          if (info.size <= 0) continue
+          buf.position(info.offset)
+          buf.limit(info.offset + info.size)
+          val data = ByteArray(info.size)
+          buf.get(data)
+          val isConfig = (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+          val isKey = (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0
+          if (isConfig) {
+            h264ConfigBytes = data
+            continue
+          }
+          val cfg = if (isKey) h264ConfigBytes else null
+          val extra = cfg?.size ?: 0
+          val pkt = ByteArray(2 + extra + data.size)
+          pkt[0] = 4
+          pkt[1] = if (isKey) 1 else 0
+          if (cfg != null) System.arraycopy(cfg, 0, pkt, 2, cfg.size)
+          System.arraycopy(data, 0, pkt, 2 + extra, data.size)
+          l.sendH264(pkt, pkt.size)
+          lastSent = SystemClock.uptimeMillis()
+        } finally {
+          runCatching { enc.releaseOutputBuffer(idx, false) }
+        }
+      }
+      handler.postDelayed(drainRunnable, 16)
     }
 
     private fun newReader(w: Int, h: Int): ImageReader {
@@ -337,6 +428,22 @@ class ProjectorService : Service() {
       if (stopped) return
       val (w, h, dpi) = target()
       if (w == width && h == height) return
+      if (useH264) {
+        val l = link ?: return
+        stopH264Encoder()
+        val surface = startH264Encoder(w, h, l)
+        if (surface != null) {
+          try {
+            d.resize(w, h, dpi)
+            d.surface = surface
+            useH264 = true
+            handler.post(drainRunnable)
+            return
+          } catch (_: Exception) {
+            stopH264Encoder()
+          }
+        }
+      }
       val old = reader
       val oldW = width
       val oldH = height
@@ -431,6 +538,7 @@ class ProjectorService : Service() {
 
     override fun release() {
       handler.removeCallbacks(flush)
+      stopH264Encoder()
       dropHeld()
       runCatching { dm?.unregisterDisplayListener(displayListener) }
       runCatching { display?.release() }

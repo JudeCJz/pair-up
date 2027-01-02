@@ -13,6 +13,7 @@ const MAX_ITEM_BYTES: usize = 64 * 1024;
 
 static HISTORY: OnceLock<Mutex<VecDeque<String>>> = OnceLock::new();
 static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
+static WRITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn history_lock() -> &'static Mutex<VecDeque<String>> {
     HISTORY.get_or_init(|| Mutex::new(VecDeque::with_capacity(MAX_HISTORY)))
@@ -41,10 +42,15 @@ fn record(text: &str) {
 
 /// Checks if the Windows clipboard sequence changed and records the latest text.
 pub fn poll_now() {
+    if WRITING.load(Ordering::Acquire) {
+        return;
+    }
     let seq = unsafe { GetClipboardSequenceNumber() };
     if seq != 0 && seq != LAST_SEQ.swap(seq, Ordering::AcqRel) {
         if let Some(t) = get() {
-            record(&t);
+            if !WRITING.load(Ordering::Acquire) {
+                record(&t);
+            }
         }
     }
 }
@@ -100,8 +106,9 @@ pub fn get() -> Option<String> {
             if p.is_null() {
                 None
             } else {
+                let max_u16 = GlobalSize(h as _) / 2;
                 let mut n = 0;
-                while *p.add(n) != 0 {
+                while n < max_u16 && *p.add(n) != 0 {
                     n += 1;
                 }
                 let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
@@ -116,22 +123,37 @@ pub fn get() -> Option<String> {
 
 pub fn set(text: &str) {
     record(text);
+    write_raw(text);
+}
+
+/// Writes sensitive text (such as a one-time code) to the clipboard without keeping it in history.
+pub fn set_secret(text: &str) {
+    write_raw(text);
+}
+
+fn write_raw(text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     if !open() {
         return;
     }
+    WRITING.store(true, Ordering::Release);
     unsafe {
         EmptyClipboard();
         let h = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
         if !h.is_null() {
             let p = GlobalLock(h) as *mut u16;
-            std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
-            GlobalUnlock(h);
-            if SetClipboardData(CF_UNICODETEXT, h as HANDLE).is_null() {
+            if !p.is_null() {
+                std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
+                GlobalUnlock(h);
+                if SetClipboardData(CF_UNICODETEXT, h as HANDLE).is_null() {
+                    GlobalFree(h);
+                }
+            } else {
                 GlobalFree(h);
             }
         }
         CloseClipboard();
     }
     LAST_SEQ.store(unsafe { GetClipboardSequenceNumber() }, Ordering::Release);
+    WRITING.store(false, Ordering::Release);
 }

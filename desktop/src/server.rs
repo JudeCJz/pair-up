@@ -51,6 +51,8 @@ struct Session {
     ordered: crate::ordered::Ordered,
     /// Last packet that came straight, not through the relay.
     straight: Option<Instant>,
+    /// Last release version hinted to this phone session via UPDATE_HINT.
+    hinted_version: Option<String>,
 }
 
 /// Records `seq` for `k` and returns true if it is newer than anything seen for that key.
@@ -82,6 +84,7 @@ impl Session {
             laser_seq: None,
             ordered: Default::default(),
             straight: None,
+            hinted_version: None,
         }
     }
 
@@ -125,7 +128,7 @@ const TICK_IDLE: Duration = Duration::from_millis(250);
 enum Side {
     Packet(SocketAddr, Vec<u8>),
     Answer { token: u64, peer: Peer, ty: u8, seq: u32, body: Vec<u8> },
-    UnlockDone { token: u64, peer: Peer, seq: u32, status: u8 },
+    Challenge { token: u64, session_id: u64, nonce: [u8; crate::unlock_key::CHALLENGE_NONCE_LEN] },
 }
 
 struct Server {
@@ -137,7 +140,7 @@ struct Server {
     pending: HashMap<Vec<u8>, (Ephemeral, Instant)>,
     pads: Pads,
     touch: crate::touch::Touch,
-    unlock_cache: crate::lockclient::UnlockCache,
+    // Legacy unlock_cache removed (replaced by NectarLink-style challenge-response).
     worker: crate::worker::Worker,
     direct: crate::direct::Direct,
     /// Packets from other threads: over IPv6, and finished answers of the worker.
@@ -188,7 +191,7 @@ fn signin_allowed(ty: u8) -> bool {
             | proto::TEXT
             | proto::COMBO
             | proto::SYSTEM
-            | proto::UNLOCK
+            | proto::UNLOCK_RESPONSE
             | proto::INPUT
     )
 }
@@ -257,11 +260,18 @@ pub fn run_signin(cfg: crate::config::Config) {
         error: None,
         balloons: Vec::new(),
         phone_notes: Vec::new(),
+        recent_notes: Vec::new(),
         revoke_all: false,
         outbox: Vec::new(),
         last_received: None,
         qr: None,
         qr_paired: false,
+        update_hint: None,
+        phone_info: None,
+        phone_media: None,
+        phone_cmds: Vec::new(),
+        phone_type_q: Vec::new(),
+        disconnect_req: false,
     }));
     run_mode(shared, true);
 }
@@ -309,7 +319,7 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
         pending: HashMap::new(),
         pads: Pads::new(),
         touch: crate::touch::Touch::new(),
-        unlock_cache: Default::default(),
+        // legacy unlock_cache removed
         worker: crate::worker::Worker::start(),
         direct: Default::default(),
         side_tx,
@@ -325,6 +335,14 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
     if !signin {
         let ok = srv.pads.available();
         srv.shared.lock().unwrap().gamepad_ok = ok;
+        let challenge_tx = srv.side_tx.clone();
+        crate::unlock_credprov::spawn_pipe_server(move |token, session_id, nonce| {
+            let sent = challenge_tx.send(Side::Challenge { token, session_id, nonce }).is_ok();
+            if sent {
+                wake();
+            }
+            sent
+        });
         notify_ui(NOTIFY_REFRESH);
     }
 
@@ -348,10 +366,14 @@ fn run_mode(shared: Arc<Mutex<Shared>>, signin: bool) {
                 Side::Packet(addr, data) if data.get(3) == Some(&proto::SEALED) => srv.handle(&data, Peer::Udp(addr)),
                 Side::Packet(..) => {}
                 Side::Answer { token, peer, ty, seq, body } => srv.reply(token, peer, ty, seq, &body),
-                Side::UnlockDone { token, peer, seq, status } => {
-                    crate::unlock::record_attempt(token, status);
-                    srv.unlock_cache.finish(token, seq, status);
-                    srv.reply(token, peer, proto::UNLOCK_REPLY, seq, &[status]);
+                Side::Challenge { token, session_id, nonce } => {
+                    if let Some(peer) = srv.sessions.get(&token).map(|s| s.peer) {
+                        let mut body = Vec::with_capacity(8 + 4 + nonce.len());
+                        body.extend_from_slice(&session_id.to_le_bytes());
+                        body.extend_from_slice(&(crate::unlock_key::CHALLENGE_TTL.as_millis() as u32).to_le_bytes());
+                        body.extend_from_slice(&nonce);
+                        srv.reply(token, peer, proto::UNLOCK_CHALLENGE, 0, &body);
+                    }
                 }
             }
         }
@@ -481,6 +503,53 @@ impl Server {
             .collect();
         for t in idle_pads {
             self.pads.neutral(t);
+        }
+        let (hint, cmds, type_q, want_disconnect) = {
+            let mut sh = self.shared.lock().unwrap();
+            let d = sh.disconnect_req;
+            sh.disconnect_req = false;
+            (sh.update_hint.clone(), std::mem::take(&mut sh.phone_cmds), std::mem::take(&mut sh.phone_type_q), d)
+        };
+        if want_disconnect {
+            let tokens: Vec<(u64, Peer)> = self.sessions.iter().map(|(&t, s)| (t, s.peer)).collect();
+            for (token, peer) in tokens {
+                self.reply(token, peer, proto::BYE, 0, &[]);
+                self.drop_session(token);
+            }
+            changed = true;
+            let mut sh = self.shared.lock().unwrap();
+            sh.phone_info = None;
+            sh.phone_media = None;
+            sh.phone_cmds.clear();
+            sh.phone_type_q.clear();
+        }
+        if let Some(ver) = hint {
+            let to_hint: Vec<(u64, Peer)> = self
+                .sessions
+                .iter_mut()
+                .filter(|(_, s)| s.hinted_version.as_deref() != Some(ver.as_str()))
+                .map(|(&t, s)| {
+                    s.hinted_version = Some(ver.clone());
+                    (t, s.peer)
+                })
+                .collect();
+            for (token, peer) in to_hint {
+                self.reply(token, peer, proto::UPDATE_HINT, 0, ver.as_bytes());
+            }
+        }
+        if !cmds.is_empty() || !type_q.is_empty() {
+            if let Some((&token, s)) = self.sessions.iter().next() {
+                let peer = s.peer;
+                for (cmd, val) in cmds {
+                    self.reply(token, peer, proto::PHONE_CMD, 0, &[cmd, val]);
+                }
+                for (kind, data) in type_q {
+                    let mut buf = Vec::with_capacity(1 + data.len());
+                    buf.push(kind);
+                    buf.extend_from_slice(&data);
+                    self.reply(token, peer, proto::PHONE_TYPE, 0, &buf);
+                }
+            }
         }
         if changed {
             self.publish_sessions();
@@ -886,12 +955,30 @@ impl Server {
                     crate::laser::update(spot);
                 }
             }
+            proto::PHONE_INFO => {
+                if let Some(info) = proto::PhoneInfo::parse(payload) {
+                    self.shared.lock().unwrap().phone_info = Some(info);
+                    notify_ui(NOTIFY_REFRESH);
+                }
+            }
+            proto::PHONE_MEDIA => {
+                if let Some(pm) = proto::PhoneMedia::parse(payload) {
+                    self.shared.lock().unwrap().phone_media = Some(pm);
+                    notify_ui(NOTIFY_REFRESH);
+                }
+            }
             proto::NOTIFY => {
                 if let Some(note) = parse_note(payload) {
                     let mut sh = self.shared.lock().unwrap();
-                    // The tray empties this at once; the limit only stops a flood.
-                    if sh.cfg.notify_allowed && sh.phone_notes.len() < 8 {
-                        sh.phone_notes.push(note);
+                    if sh.cfg.notify_allowed {
+                        sh.recent_notes.insert(0, note.clone());
+                        if sh.recent_notes.len() > 30 {
+                            sh.recent_notes.truncate(30);
+                        }
+                        // The tray empties this at once; the limit only stops a flood.
+                        if sh.phone_notes.len() < 8 {
+                            sh.phone_notes.push(note);
+                        }
                         drop(sh);
                         notify_ui(NOTIFY_REFRESH);
                     }
@@ -947,39 +1034,44 @@ impl Server {
                     }
                 }
             }
-            proto::UNLOCK => {
+            proto::UNLOCK_ENROLL => {
                 let local_ok = match peer {
                     Peer::Udp(addr) => crate::unlock::is_local_ip(addr.ip()),
                     Peer::Relay(_) => false,
                 };
                 if !local_ok {
-                    self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[crate::unlock::ST_NOT_LOCAL]);
+                    self.reply(token, peer, proto::UNLOCK_ENROLL_REPLY, seq, &[crate::unlock_key::ENROLL_NOT_LOCAL]);
                     return;
                 }
-                if !crate::unlock::post_boot_ready() {
-                    self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[crate::unlock::ST_PASSWORD_FIRST]);
+                if payload.len() < crate::unlock_key::PUBKEY_SEC1_LEN {
+                    self.reply(token, peer, proto::UNLOCK_ENROLL_REPLY, seq, &[crate::unlock_key::ENROLL_FAILED]);
                     return;
                 }
-                if crate::unlock::rate_limited(token) {
-                    self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[crate::unlock::ST_RATE_LIMITED]);
+                let pk = &payload[..crate::unlock_key::PUBKEY_SEC1_LEN];
+                let label = std::str::from_utf8(&payload[crate::unlock_key::PUBKEY_SEC1_LEN..]).unwrap_or("");
+                let status = crate::unlock_key::enroll_key(token, pk, label);
+                self.reply(token, peer, proto::UNLOCK_ENROLL_REPLY, seq, &[status]);
+            }
+            proto::UNLOCK_RESPONSE => {
+                let local_ok = match peer {
+                    Peer::Udp(addr) => crate::unlock::is_local_ip(addr.ip()),
+                    Peer::Relay(_) => false,
+                };
+                if !local_ok || payload.len() < 10 {
                     return;
                 }
-                match self.unlock_cache.begin(token, seq) {
-                    crate::lockclient::Decision::Cached(st) => {
-                        self.reply(token, peer, proto::UNLOCK_REPLY, seq, &[st]);
-                    }
-                    crate::lockclient::Decision::Ignore => {}
-                    crate::lockclient::Decision::Start => {
-                        let mut secret = payload.to_vec();
-                        let tx = self.side_tx.clone();
-                        std::thread::spawn(move || {
-                            let status = crate::lockclient::unlock(&secret);
-                            crate::unlock::wipe(&mut secret);
-                            let _ = tx.send(Side::UnlockDone { token, peer, seq, status });
-                            wake();
-                        });
-                    }
+                let session_id = u64::from_le_bytes(payload[0..8].try_into().unwrap_or([0; 8]));
+                let status = payload[8];
+                let sig_len = payload[9] as usize;
+                if payload.len() < 10 + sig_len {
+                    return;
                 }
+                let sig = &payload[10..10 + sig_len];
+                let _ = crate::unlock_key::handle_response(token, session_id, status, sig);
+            }
+            proto::UNLOCK_REMOVE => {
+                crate::unlock_key::remove_key(token);
+                self.reply(token, peer, proto::ACK, seq, &[]);
             }
             _ => {}
         }

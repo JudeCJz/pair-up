@@ -6,7 +6,6 @@
 
 use crate::lockinput::Ev;
 use crate::unlock::{self, wipe, ST_FAILED, ST_NOT_SET_UP};
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Mutex, OnceLock};
@@ -15,8 +14,6 @@ use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::Pipes::{GetNamedPipeServerProcessId, WaitNamedPipeW};
 use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, OpenInputDesktop, DESKTOP_READOBJECTS};
-use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-use windows_sys::Win32::System::IO::{CancelIo, GetOverlappedResult, OVERLAPPED};
 
 /// Set in the helper process: it injects input itself and must never route it back.
 static DIRECT: AtomicBool = AtomicBool::new(false);
@@ -240,140 +237,13 @@ fn connect(overlapped: bool) -> Result<Pipe, u8> {
     Ok(p)
 }
 
-/// One overlapped read or write with a deadline. Returns bytes moved.
-fn io(h: HANDLE, write: bool, buf: &mut [u8], timeout_ms: u32) -> Option<u32> {
-    unsafe {
-        let ev = CreateEventW(std::ptr::null(), 1, 0, std::ptr::null());
-        if ev.is_null() {
-            return None;
-        }
-        let mut ov: OVERLAPPED = std::mem::zeroed();
-        ov.hEvent = ev;
-        let ok = if write {
-            WriteFile(h, buf.as_ptr(), buf.len() as u32, std::ptr::null_mut(), &mut ov)
-        } else {
-            ReadFile(h, buf.as_mut_ptr(), buf.len() as u32, std::ptr::null_mut(), &mut ov)
-        };
-        let mut n = 0u32;
-        let res = if ok == 0 && GetLastError() != ERROR_IO_PENDING {
-            None
-        } else if WaitForSingleObject(ev, timeout_ms) != WAIT_OBJECT_0 {
-            CancelIo(h);
-            GetOverlappedResult(h, &ov, &mut n, 1); // wait for the cancel before `buf` goes away
-            None
-        } else if GetOverlappedResult(h, &ov, &mut n, 0) != 0 {
-            Some(n)
-        } else {
-            None
-        };
-        CloseHandle(ev);
-        res
-    }
-}
-
-/// Types the PIN / password on the lock screen (blocking, up to ~15 s). Returns a UNLOCK_REPLY
-/// status: 0 typed, 1 not locked, 2 not set up, 3 failed.
-pub fn unlock(secret: &[u8]) -> u8 {
-    let Some(mut req) = unlock::PipeRequest::unlock(secret) else {
-        return ST_FAILED;
-    };
-    if !signin_mode() && !unlock::service_installed() {
-        wipe(&mut req.secret);
-        return ST_NOT_SET_UP;
-    }
-    let p = match connect(true) {
-        Ok(p) => p,
-        Err(s) => {
-            wipe(&mut req.secret);
-            return s;
-        }
-    };
-    let mut msg = req.to_bytes();
-    wipe(&mut req.secret);
-    let sent = io(p.0, true, &mut msg, 3000) == Some(msg.len() as u32);
-    wipe(&mut msg);
-    if !sent {
-        return ST_FAILED;
-    }
-    let mut reply = [ST_FAILED];
-    match io(p.0, false, &mut reply, 15_000) {
-        Some(1) if reply[0] <= ST_FAILED => reply[0],
-        _ => ST_FAILED,
-    }
-}
-
-// ---------- UNLOCK resend handling ----------
-
-#[derive(Debug, PartialEq)]
-pub enum Decision {
-    /// New request: type it.
-    Start,
-    /// Resend of a finished request: answer with the same status, type nothing.
-    Cached(u8),
-    /// Resend while it's still typing, or an old reordered packet: say nothing.
-    Ignore,
-}
-
-/// Last UNLOCK seq per phone and its status, so a resend is never typed twice.
-#[derive(Default)]
-pub struct UnlockCache {
-    last: HashMap<u64, (u32, Option<u8>)>,
-}
-
-impl UnlockCache {
-    pub fn begin(&mut self, token: u64, seq: u32) -> Decision {
-        match self.last.get(&token) {
-            Some(&(s, st)) if s == seq => st.map_or(Decision::Ignore, Decision::Cached),
-            Some(&(s, _)) if (seq.wrapping_sub(s) as i32) < 0 => Decision::Ignore,
-            _ => {
-                self.last.insert(token, (seq, None));
-                Decision::Start
-            }
-        }
-    }
-
-    pub fn finish(&mut self, token: u64, seq: u32, status: u8) {
-        if let Some(e) = self.last.get_mut(&token) {
-            if e.0 == seq {
-                e.1 = Some(status);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn unlock_dedupe() {
-        let mut c = UnlockCache::default();
-        assert_eq!(c.begin(1, 10), Decision::Start);
-        assert_eq!(c.begin(1, 10), Decision::Ignore); // still typing
-        c.finish(1, 10, 0);
-        assert_eq!(c.begin(1, 10), Decision::Cached(0)); // resend: same answer, not typed again
-        assert_eq!(c.begin(1, 9), Decision::Ignore); // older packet arriving late
-        assert_eq!(c.begin(2, 10), Decision::Start); // another phone is separate
-        assert_eq!(c.begin(1, 11), Decision::Start);
-        c.finish(1, 10, 3); // stale finish doesn't overwrite the newer request
-        assert_eq!(c.begin(1, 11), Decision::Ignore);
-        c.finish(1, 11, 1);
-        assert_eq!(c.begin(1, 11), Decision::Cached(1));
-        // seq wraps around
-        assert_eq!(c.begin(3, u32::MAX), Decision::Start);
-        assert_eq!(c.begin(3, 0), Decision::Start);
-    }
-
-    #[test]
     fn not_routed_when_unlocked() {
         // The test runner's session isn't locked: input must go the normal way.
         assert!(!route(|| Ev::Tap(0x41)));
-    }
-
-    #[test]
-    fn unlock_rejects_bad_input() {
-        assert_eq!(unlock(b""), ST_FAILED);
-        assert_eq!(unlock(&[0xFF, 0xFE]), ST_FAILED);
-        assert_eq!(unlock(&[b'1'; 200]), ST_FAILED);
     }
 }

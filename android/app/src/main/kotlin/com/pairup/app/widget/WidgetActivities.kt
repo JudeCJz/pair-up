@@ -80,8 +80,15 @@ class ClipActivity : ComponentActivity() {
     lifecycleScope.launch {
       val msg = try {
         if (toPc) {
-          val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@ClipActivity)?.toString()
-          if (text.isNullOrEmpty()) "Phone clipboard is empty"
+          val clip = cm?.primaryClip
+          val sensitive = if (Build.VERSION.SDK_INT >= 33) {
+            clip?.description?.extras?.getBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+          } else {
+            clip?.description?.extras?.getBoolean("android.content.extra.IS_SENSITIVE", false) == true
+          }
+          val text = if (sensitive) null else clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this@ClipActivity)?.toString()
+          if (sensitive) "Sensitive clipboard content was not sent"
+          else if (text.isNullOrEmpty()) "Phone clipboard is empty"
           else {
             withContext(Dispatchers.IO) { Streams.setPcClipboard(this@ClipActivity, text) }
             "Copied to the PC"

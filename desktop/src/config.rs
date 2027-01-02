@@ -40,6 +40,10 @@ pub struct Config {
     pub first_run: bool,
     /// Page of the first-start setup that is open; 0 = done (setup.rs).
     pub setup: u8,
+    /// Desktop UI color theme preset (0..=4), matching Android's AppThemes.
+    pub theme: u8,
+    /// Optional custom display name for the paired phone shown in the Hero Card.
+    pub phone_name: String,
 }
 
 pub fn random_bytes(buf: &mut [u8]) {
@@ -122,6 +126,8 @@ impl Config {
             devices: Vec::new(),
             first_run: false,
             setup: 0,
+            theme: 0,
+            phone_name: String::new(),
         }
     }
 
@@ -139,6 +145,8 @@ impl Config {
                 "ai" => cfg.ai_mode = v.trim().parse::<u8>().unwrap_or(0).min(2),
                 "notify" => cfg.notify_allowed = v.trim() == "1",
                 "setup" => cfg.setup = v.trim().parse().unwrap_or(0),
+                "theme" => cfg.theme = v.trim().parse::<u8>().unwrap_or(0).min(4),
+                "phone_name" => cfg.phone_name = v.trim().to_string(),
                 "autoupdate" => cfg.auto_update = v.trim() == "1",
                 "relay" => cfg.relay_enabled = v.trim() == "1",
                 "relay_id" => cfg.relay_id = v.trim().to_string(),
@@ -259,7 +267,7 @@ impl Config {
 
     pub fn save(&self) {
         let mut out = format!(
-            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nai={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\nsetup={}\n",
+            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nai={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\nsetup={}\ntheme={}\nphone_name={}\n",
             self.pin,
             self.power_allowed as u8,
             self.files_allowed as u8,
@@ -272,6 +280,8 @@ impl Config {
             self.notify_allowed as u8,
             self.auto_update as u8,
             self.setup,
+            self.theme,
+            self.phone_name.replace(['\r', '\n'], ""),
         );
         let mut signin_out = String::new();
         for d in &self.devices {

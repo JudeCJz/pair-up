@@ -58,7 +58,6 @@ import com.pairup.app.actions.DeviceAuth
 import com.pairup.app.net.LinkState
 import com.pairup.app.net.Proto
 import com.pairup.app.net.SystemAction
-import com.pairup.app.ui.screens.SetPcPinDialog
 import kotlinx.coroutines.delay
 
 private data class PowerAction(
@@ -101,7 +100,7 @@ fun PowerBar(
   val pcLocked by conn.pcLocked.collectAsState()
   val state by conn.state.collectAsState()
   val pc by app.prefs.pc.collectAsState()
-  val hasUnlockSecret by app.prefs.unlockSecretSet.collectAsState()
+  val unlockEnrolled by app.prefs.unlockEnrolled.collectAsState()
   val online = state is LinkState.Online
   val allowed = caps and Proto.CAP_POWER != 0
   val unlockReady = caps and Proto.CAP_UNLOCK != 0
@@ -112,39 +111,7 @@ fun PowerBar(
   var notAllowed by remember { mutableStateOf(false) }
   var unlockServiceMissing by remember { mutableStateOf(false) }
   var unlockNoPhoneLock by remember { mutableStateOf(false) }
-  var showSetPin by remember { mutableStateOf(false) }
-  var awaitingUnlockReply by remember { mutableStateOf(false) }
   var secondsLeft by remember { mutableIntStateOf(0) }
-
-  LaunchedEffect(awaitingUnlockReply) {
-    if (!awaitingUnlockReply) return@LaunchedEffect
-    delay(6000)
-    if (awaitingUnlockReply) {
-      awaitingUnlockReply = false
-      Toast.makeText(context, "No unlock response from PC — make sure PairUp Desktop is updated", Toast.LENGTH_LONG).show()
-    }
-  }
-
-  LaunchedEffect(Unit) {
-    conn.unlockReply.collect { st ->
-      awaitingUnlockReply = false
-      when (st) {
-        Proto.UNLOCK_TYPED -> app.prefs.recordUnlockSuccess()
-        Proto.UNLOCK_FAILED -> app.prefs.recordUnlockFailure()
-      }
-      val msg = when (st) {
-        Proto.UNLOCK_TYPED -> "Unlock sent to ${pc?.name ?: "PC"}"
-        Proto.UNLOCK_NOT_LOCKED -> "PC is already unlocked"
-        Proto.UNLOCK_NOT_SET_UP -> "Lock screen service is not set up on PC"
-        Proto.UNLOCK_RATE_LIMITED -> "Too many failed attempts — try again in 15 min"
-        Proto.UNLOCK_NOT_LOCAL -> "Unlock works only on local Wi-Fi or USB"
-        Proto.UNLOCK_PASSWORD_FIRST -> "Unlock PC once after boot before using phone unlock"
-        else -> "Could not type on PC lock screen"
-      }
-      Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-      if (st == Proto.UNLOCK_TYPED || st == Proto.UNLOCK_NOT_LOCKED) onDismiss()
-    }
-  }
 
   LaunchedEffect(secondsLeft > 0) {
     while (secondsLeft > 0) {
@@ -198,29 +165,20 @@ fun PowerBar(
                   isUnlockAction -> {
                     when {
                       !unlockReady -> unlockServiceMissing = true
-                      app.prefs.unlockLockoutRemainingMs() > 0L -> {
-                        val mins = ((app.prefs.unlockLockoutRemainingMs() + 59_999L) / 60_000L).coerceAtLeast(1L)
-                        Toast.makeText(context, "Too many failed attempts — try again in ${mins}m", Toast.LENGTH_SHORT).show()
-                      }
                       !DeviceAuth.available(context) -> unlockNoPhoneLock = true
-                      !hasUnlockSecret -> {
-                        activity?.promptAuth("Save Windows PIN / password", "Verify with your phone's lock") { r ->
-                          if (r == DeviceAuth.Result.OK) showSetPin = true
-                        }
+                      !unlockEnrolled -> {
+                        Toast.makeText(
+                          context,
+                          "Enroll fingerprint unlock in Settings -> Security & Unlock",
+                          Toast.LENGTH_LONG,
+                        ).show()
                       }
                       else -> {
-                        activity?.promptAuth("Unlock ${pc?.name ?: "PC"}", "Use fingerprint to unlock your PC") { r ->
-                          if (r == DeviceAuth.Result.OK) {
-                            val secret = app.prefs.loadUnlockSecret()
-                            if (secret != null) {
-                              awaitingUnlockReply = true
-                              conn.unlock(secret)
-                              secret.fill(0)
-                            } else {
-                              showSetPin = true
-                            }
-                          }
-                        }
+                        Toast.makeText(
+                          context,
+                          "Tap the \"Pair Up Fingerprint\" tile on your Windows lock screen",
+                          Toast.LENGTH_LONG,
+                        ).show()
                       }
                     }
                   }
@@ -296,21 +254,7 @@ fun PowerBar(
       confirmButton = { TextButton(onClick = { unlockNoPhoneLock = false }) { Text("OK") } },
     )
   }
-  if (showSetPin && pc != null) {
-    SetPcPinDialog(
-      pcName = pc!!.name,
-      hasExisting = hasUnlockSecret,
-      onDismiss = { showSetPin = false },
-      onSaved = {
-        val secret = app.prefs.loadUnlockSecret()
-        if (secret != null) {
-          awaitingUnlockReply = true
-          conn.unlock(secret)
-          secret.fill(0)
-        }
-      },
-    )
-  }
+
 }
 
 /** Compact power controls: one row of small icon buttons. */

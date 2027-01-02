@@ -184,6 +184,17 @@ internal class ProjectorLink private constructor(private val socket: SecureSocke
   /** Camera mode: [2, 1] = PC mirrors the picture left-right (front camera), [2, 0] = not. */
   fun sendMirror(on: Boolean): Boolean = send(byteArrayOf(2, if (on) 1 else 0), 2)
 
+  /** Screen mode (H.264): [3, w u16 LE, h u16 LE] configures the PC's decoder. */
+  fun sendVideoConfig(w: Int, h: Int): Boolean =
+    send(byteArrayOf(3, (w and 0xFF).toByte(), ((w shr 8) and 0xFF).toByte(), (h and 0xFF).toByte(), ((h shr 8) and 0xFF).toByte()), 5)
+
+  /** Screen mode (H.264): [4, flags, annex-b...] sends one encoded video frame. */
+  fun sendH264(packet: ByteArray, len: Int): Boolean {
+    if (ended.get()) return false
+    credits.updateAndGet { maxOf(it - 1, 0) }
+    return send(packet, len)
+  }
+
   private fun send(data: ByteArray, len: Int): Boolean = try {
     socket.send(data, 0, len)
     true

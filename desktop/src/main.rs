@@ -42,6 +42,8 @@ mod transfer;
 mod tray;
 mod ui;
 mod unlock;
+mod unlock_credprov;
+mod unlock_key;
 mod update;
 mod voice;
 mod web;
@@ -64,6 +66,8 @@ pub struct Shared {
     pub balloons: Vec<(String, String)>,
     /// Notifications from the phone, (title, text), shown like `balloons`.
     pub phone_notes: Vec<(String, String)>,
+    /// Recent phone notifications kept in memory for the Messages tab (newest first).
+    pub recent_notes: Vec<(String, String)>,
     /// Set by "Forget all phones"; the server drops live sessions on its next tick.
     pub revoke_all: bool,
     /// Files waiting for the phone to pick up ("Send a file to the phone…").
@@ -74,6 +78,18 @@ pub struct Shared {
     pub qr: Option<(String, std::time::Instant)>,
     /// Set when a phone pairs, so the QR window can close itself.
     pub qr_paired: bool,
+    /// Latest release version seen by the PC updater, hinted once per session to paired phones.
+    pub update_hint: Option<String>,
+    /// Latest live telemetry snapshot reported by the connected phone.
+    pub phone_info: Option<proto::PhoneInfo>,
+    /// Latest active phone media session from PHONE_MEDIA (0x64).
+    pub phone_media: Option<proto::PhoneMedia>,
+    /// Outgoing coalesced phone control commands `[cmd, val]` flushed by server housekeeping.
+    pub phone_cmds: Vec<(u8, u8)>,
+    /// Outgoing live typing packets `[kind, bytes...]` flushed by server housekeeping.
+    pub phone_type_q: Vec<(u8, Vec<u8>)>,
+    /// Set by UI Disconnect pill; cleared by server housekeeping().
+    pub disconnect_req: bool,
 }
 
 /// A Shared for unit tests that only need the settings.
@@ -89,11 +105,18 @@ pub fn test_shared(ai_mode: u8) -> Shared {
         error: None,
         balloons: Vec::new(),
         phone_notes: Vec::new(),
+        recent_notes: Vec::new(),
         revoke_all: false,
         outbox: Vec::new(),
         last_received: None,
         qr: None,
         qr_paired: false,
+        update_hint: None,
+        phone_info: None,
+        phone_media: None,
+        phone_cmds: Vec::new(),
+        phone_type_q: Vec::new(),
+        disconnect_req: false,
     }
 }
 
@@ -138,6 +161,7 @@ pub fn trim_memory_soon() {
 fn main() {
     // Lock screen control modes (see unlock.rs). These never touch the tray, the config or
     // the network, and must be checked before anything else.
+    let mut initial_outbox: Vec<std::path::PathBuf> = Vec::new();
     if let Some(mode) = std::env::args().nth(1) {
         match mode.as_str() {
             unlock::ARG_SERVICE => return unlock::run_service(),
@@ -149,6 +173,17 @@ fn main() {
             mcp::ARG => return mcp::run_stdio(),
             term::ARG_VIEW => return term::run_viewer(&std::env::args().nth(2).unwrap_or_default()),
             term::ARG_SNATCH => return term::run_snatch(&std::env::args().nth(2).unwrap_or_default()),
+            tray::ARG_SEND => {
+                let paths: Vec<String> = std::env::args().skip(2).collect();
+                if paths.is_empty() || tray::send_to_running(&paths) {
+                    return;
+                }
+                initial_outbox = paths
+                    .into_iter()
+                    .map(std::path::PathBuf::from)
+                    .filter(|p| p.is_file())
+                    .collect();
+            }
             update::ARG_APPLY => {
                 let target = std::env::args_os().nth(2).unwrap_or_default();
                 std::process::exit(update::apply(std::path::Path::new(&target)) as i32)
@@ -170,11 +205,18 @@ fn main() {
         error: None,
         balloons: Vec::new(),
         phone_notes: Vec::new(),
+        recent_notes: Vec::new(),
         revoke_all: false,
-        outbox: Vec::new(),
+        outbox: initial_outbox,
         last_received: None,
         qr: None,
         qr_paired: false,
+        update_hint: None,
+        phone_info: None,
+        phone_media: None,
+        phone_cmds: Vec::new(),
+        phone_type_q: Vec::new(),
+        disconnect_req: false,
     }));
     if proto::test_port().is_some() {
         // Leaves this PC's startup settings alone.
@@ -190,7 +232,7 @@ fn main() {
     let autostart = std::env::args().any(|a| a == tray::ARG_AUTOSTART);
     let setup_pending = shared.lock().unwrap().cfg.setup != setup::DONE;
     let start_visible = !autostart;
-    let start_tab = if setup_pending { ui::Tab::Pair } else { ui::Tab::Chat };
+    let start_tab = if setup_pending { ui::Tab::Pair } else { ui::Tab::Home };
 
     let tray_shared = shared.clone();
     std::thread::Builder::new()
