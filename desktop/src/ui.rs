@@ -358,6 +358,12 @@ struct PairUpApp {
     confirm_wifi_off: bool,
     renaming_device: bool,
     custom_device_name: String,
+    media_source_pc: bool,
+    media_show_remaining: bool,
+    media_expanded: bool,
+    media_popout: bool,
+    pc_media_state: Arc<Mutex<Option<crate::media::PcMedia>>>,
+    pc_media_art_tex: Option<(String, TextureHandle)>,
 }
 
 impl PairUpApp {
@@ -366,6 +372,32 @@ impl PairUpApp {
             let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
             ctx.load_texture("pairup-logo", img, egui::TextureOptions::LINEAR)
         });
+        let pc_media_state = Arc::new(Mutex::new(None));
+        let pc_media_art_key = Arc::new(Mutex::new(String::new()));
+        {
+            let st = pc_media_state.clone();
+            let ak = pc_media_art_key.clone();
+            let c = ctx.clone();
+            std::thread::spawn(move || loop {
+                let key_snapshot = ak.lock().unwrap().clone();
+                let next = crate::media::pc_media(if key_snapshot.is_empty() {
+                    None
+                } else {
+                    Some(key_snapshot.as_str())
+                });
+                if let Some(ref pm) = next {
+                    let k = format!("{}|{}", pm.title, pm.artist);
+                    if pm.art.is_some() {
+                        *ak.lock().unwrap() = k;
+                    }
+                } else {
+                    *ak.lock().unwrap() = String::new();
+                }
+                *st.lock().unwrap() = next;
+                c.request_repaint();
+                std::thread::sleep(std::time::Duration::from_millis(900));
+            });
+        }
         Self {
             shared,
             tab: start_tab,
@@ -399,6 +431,12 @@ impl PairUpApp {
             confirm_wifi_off: false,
             renaming_device: false,
             custom_device_name: String::new(),
+            media_source_pc: true,
+            media_show_remaining: true,
+            media_expanded: false,
+            media_popout: false,
+            pc_media_state,
+            pc_media_art_tex: None,
         }
     }
 
@@ -785,6 +823,89 @@ impl eframe::App for PairUpApp {
             });
 
         // Help & About "How to use" modal (matching phone HelpDialog)
+        if self.media_popout {
+            let mut open = self.media_popout;
+            let pc_media = self.pc_media_state.lock().unwrap().clone();
+            let pmedia = self.shared.lock().unwrap().phone_media.clone();
+            let use_pc = self.media_source_pc && (pc_media.as_ref().is_some_and(|m| !m.title.is_empty()) || pmedia.as_ref().is_none_or(|m| m.title.is_empty()));
+            let (m_playing, m_title, m_artist, m_pos, m_dur) = if use_pc {
+                if let Some(ref pm) = pc_media {
+                    (pm.playing, pm.title.as_str(), pm.artist.as_str(), pm.pos_ms, pm.dur_ms)
+                } else {
+                    (false, "Nothing playing", "", 0, 0)
+                }
+            } else {
+                let playing = pmedia.as_ref().is_some_and(|m| m.playing);
+                let title = pmedia.as_ref().map(|m| m.title.as_str()).filter(|s| !s.is_empty()).unwrap_or("Nothing playing");
+                let artist = pmedia.as_ref().map(|m| m.artist.as_str()).unwrap_or("");
+                (playing, title, artist, 0, 0)
+            };
+            egui::Window::new("Now playing")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(false)
+                .default_width(320.0)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        let (ar, _) = ui.allocate_exact_size(Vec2::splat(52.0), egui::Sense::hover());
+                        if use_pc {
+                            if let Some((_, ref tex)) = self.pc_media_art_tex {
+                                ui.painter().image(tex.id(), ar, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                            } else {
+                                ui.painter().rect_filled(ar, CornerRadius::same(10), p.raised);
+                            }
+                        } else {
+                            ui.painter().rect_filled(ar, CornerRadius::same(10), p.raised);
+                        }
+                        ui.vertical(|ui| {
+                            ui.add(egui::Label::new(RichText::new(m_title).strong().size(14.0).color(p.ink)).truncate());
+                            if !m_artist.is_empty() {
+                                ui.add(egui::Label::new(RichText::new(m_artist).size(12.0).color(p.muted)).truncate());
+                            }
+                            ui.label(RichText::new(if use_pc { "This PC" } else { "Phone" }).size(11.0).color(p.red));
+                        });
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        let (pr, pr_resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+                        draw_media_skip(ui.painter(), pr.center(), true, if pr_resp.hovered() { p.red } else { p.ink });
+                        if pr_resp.clicked() {
+                            if use_pc {
+                                std::thread::spawn(|| crate::media::control(2));
+                            } else {
+                                self.send_phone_cmd(17, 1);
+                            }
+                        }
+                        let (pp, pp_resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
+                        ui.painter().circle_filled(pp.center(), 17.0, if pp_resp.hovered() { mix_color(p.raised, p.red, 0.35) } else { p.raised });
+                        draw_media_play_pause(ui.painter(), pp.center(), m_playing, p.ink);
+                        if pp_resp.clicked() {
+                            if use_pc {
+                                std::thread::spawn(|| crate::media::control(0));
+                            } else {
+                                self.send_phone_cmd(15, 1);
+                            }
+                        }
+                        let (nx, nx_resp) = ui.allocate_exact_size(Vec2::splat(28.0), egui::Sense::click());
+                        draw_media_skip(ui.painter(), nx.center(), false, if nx_resp.hovered() { p.red } else { p.ink });
+                        if nx_resp.clicked() {
+                            if use_pc {
+                                std::thread::spawn(|| crate::media::control(1));
+                            } else {
+                                self.send_phone_cmd(16, 1);
+                            }
+                        }
+                        if m_dur > 0 {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(RichText::new(format!("{} / {}", fmt_media_time(m_pos), fmt_media_time(m_dur))).size(11.0).color(p.muted));
+                            });
+                        }
+                    });
+                });
+            self.media_popout = open;
+        }
+
         if self.show_help {
             if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.show_help = false;
@@ -1067,12 +1188,11 @@ impl PairUpApp {
     fn draw_home(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: Palette, connected: &[String]) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let total_w = ui.available_width().min(1060.0);
-            let left_w = ((total_w - 16.0) * 0.57).max(320.0);
+            let total_w = ui.available_width().min(1180.0);
+            let left_w = ((total_w - 16.0) * 0.59).max(320.0);
             let right_w = (total_w - 16.0 - left_w).max(270.0);
             let device_name = connected.first().cloned().unwrap_or_else(|| "No phone connected".to_string());
             let is_connected = !connected.is_empty();
-            let ip_text = tray::local_ips().into_iter().next().unwrap_or_else(|| "No LAN IP".to_string());
 
             ui.vertical_centered(|ui| {
                 ui.allocate_ui_with_layout(Vec2::new(total_w, 0.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
@@ -1084,10 +1204,16 @@ impl PairUpApp {
                 ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
                     ui.set_width(left_w);
 
-                    // NectarLink-style Hero Card: halo phone mockup | device identity & pills | divider | Phone Media player
-                    let (pinfo, pmedia, saved_phone_name) = {
-                        let sh = self.shared.lock().unwrap();
-                        (sh.phone_info.clone(), sh.phone_media.clone(), sh.cfg.phone_name.clone())
+                    // NectarLink-style Hero Card: halo phone mockup | device identity & pills | divider | Media player
+                    let (pinfo, pmedia, saved_phone_name, saved_phone_os) = {
+                        let mut sh = self.shared.lock().unwrap();
+                        if let Some(ref pi) = sh.phone_info {
+                            if !pi.os_ver.is_empty() && sh.cfg.phone_os != pi.os_ver {
+                                sh.cfg.phone_os = pi.os_ver.clone();
+                                sh.cfg.save();
+                            }
+                        }
+                        (sh.phone_info.clone(), sh.phone_media.clone(), sh.cfg.phone_name.clone(), sh.cfg.phone_os.clone())
                     };
                     let display_name = if !saved_phone_name.trim().is_empty() {
                         saved_phone_name.trim().to_string()
@@ -1106,7 +1232,15 @@ impl PairUpApp {
                             }
                         })
                         .filter(|m| !m.is_empty())
-                        .unwrap_or_else(|| ip_text.clone());
+                        .unwrap_or_else(|| {
+                            if !saved_phone_os.trim().is_empty() {
+                                format!("Android {}", saved_phone_os.trim())
+                            } else if is_connected {
+                                "Android".to_string()
+                            } else {
+                                "Android".to_string()
+                            }
+                        });
                     let hero_fill = mix_color(p.card, p.red, if p.light { 0.08 } else { 0.14 });
                     let hero_halo = mix_color(hero_fill, p.ink, if p.light { 0.06 } else { 0.09 });
                     let hero_pill = if p.light { p.pressed } else { mix_color(Color32::BLACK, p.card, 0.45) };
@@ -1131,16 +1265,20 @@ impl PairUpApp {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 18.0;
 
-                                // 1. Realistic vertical phone mockup inside soft outer halo
-                                let (halo_r, _) = ui.allocate_exact_size(Vec2::new(88.0, 144.0), egui::Sense::hover());
+                                // 1. Realistic vertical phone mockup inside soft outer halo (click to open Screen Mirror)
+                                let (halo_r, halo_resp) = ui.allocate_exact_size(Vec2::new(88.0, 144.0), egui::Sense::click());
+                                if halo_resp.on_hover_text("Open screen mirror").clicked() {
+                                    self.tab = Tab::Apps;
+                                }
                                 let pt = ui.painter();
                                 pt.rect_filled(halo_r, CornerRadius::same(20), hero_halo);
 
                                 let pf = Rect::from_center_size(halo_r.center(), Vec2::new(68.0, 124.0));
                                 pt.rect_filled(pf, CornerRadius::same(13), Color32::from_rgb(20, 22, 32));
-                                // Wallpaper color ambient circles from Android WallpaperManager.getWallpaperColors()
-                                pt.circle_filled(Pos2::new(pf.left() + 18.0, pf.top() + 34.0), 26.0, mix_color(wp1, Color32::from_rgb(20, 22, 32), 0.58));
-                                pt.circle_filled(Pos2::new(pf.right() - 12.0, pf.bottom() - 28.0), 24.0, mix_color(wp2, Color32::from_rgb(20, 22, 32), 0.65));
+                                // Wallpaper color ambient circles clipped strictly inside the phone screen
+                                let screen_pt = pt.with_clip_rect(pf.shrink(1.5));
+                                screen_pt.circle_filled(Pos2::new(pf.left() + 20.0, pf.top() + 34.0), 24.0, mix_color(wp1, Color32::from_rgb(20, 22, 32), 0.58));
+                                screen_pt.circle_filled(Pos2::new(pf.right() - 16.0, pf.bottom() - 28.0), 22.0, mix_color(wp2, Color32::from_rgb(20, 22, 32), 0.65));
                                 pt.rect_stroke(pf, CornerRadius::same(13), Stroke::new(1.4_f32, mix_color(p.ink, p.muted, 0.52)), egui::StrokeKind::Inside);
 
                                 // Top status bar: LTE + signal bars, punch-hole camera, Wi-Fi dot
@@ -1152,7 +1290,11 @@ impl PairUpApp {
                                 }
                                 pt.text(Pos2::new(pf.left() + 17.5, sb_y), egui::Align2::LEFT_CENTER, "LTE", egui::FontId::proportional(5.5), Color32::from_white_alpha(195));
                                 pt.circle_filled(Pos2::new(pf.center().x, sb_y), 1.8, Color32::from_black_alpha(210));
-                                pt.circle_stroke(Pos2::new(pf.right() - 10.0, sb_y + 1.0), 3.0, Stroke::new(1.0_f32, Color32::from_white_alpha(195)));
+                                // Top-right Wi-Fi arcs
+                                let wc = Pos2::new(pf.right() - 10.0, sb_y + 2.0);
+                                pt.circle_filled(wc, 0.9, Color32::from_white_alpha(200));
+                                draw_arc(pt, wc, 2.8, -135.0, -45.0, 5, Stroke::new(1.0_f32, Color32::from_white_alpha(195)));
+                                draw_arc(pt, wc, 4.8, -135.0, -45.0, 6, Stroke::new(1.0_f32, Color32::from_white_alpha(180)));
 
                                 // Battery progress ring with real %
                                 let pct = pinfo.as_ref().filter(|x| x.battery <= 100).map(|x| x.battery);
@@ -1205,7 +1347,7 @@ impl PairUpApp {
                                 pt.rect_filled(Rect::from_center_size(Pos2::new(pf.center().x, pf.bottom() - 6.0), Vec2::new(24.0, 2.2)), CornerRadius::same(2), Color32::from_white_alpha(140));
 
                                 // 2. Middle section: device identity + persisted inline rename + live route/RTT + Disconnect
-                                let mid_w = ((ui.available_width() - 55.0) * 0.54).clamp(150.0, 260.0);
+                                let mid_w = ((ui.available_width() - 36.0) * 0.44).clamp(180.0, 320.0);
                                 ui.allocate_ui_with_layout(Vec2::new(mid_w, 144.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     ui.vertical(|ui| {
                                         ui.add_space(28.0);
@@ -1231,9 +1373,7 @@ impl PairUpApp {
                                                 ui.add(egui::Label::new(RichText::new(&display_name).strong().size(18.0).color(p.ink)).truncate());
                                                 let (er, eresp) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::click());
                                                 let ec = if eresp.hovered() { p.red } else { p.muted };
-                                                let c = er.center();
-                                                ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 4.5), Pos2::new(c.x + 3.5, c.y - 3.5)], Stroke::new(1.5_f32, ec));
-                                                ui.painter().line_segment([Pos2::new(c.x - 4.5, c.y + 4.5), Pos2::new(c.x - 1.5, c.y + 4.5)], Stroke::new(1.3_f32, ec));
+                                                draw_pencil_icon(ui.painter(), er.center(), ec);
                                                 if eresp.on_hover_text("Rename device").clicked() {
                                                     self.custom_device_name = display_name.clone();
                                                     self.renaming_device = true;
@@ -1246,8 +1386,9 @@ impl PairUpApp {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 8.0;
                                             // Real route + RTT pill
+                                            let route_id = pinfo.as_ref().map(|x| x.route).unwrap_or(0);
                                             let conn_txt = if is_connected {
-                                                let route_name = match pinfo.as_ref().map(|x| x.route).unwrap_or(0) {
+                                                let route_name = match route_id {
                                                     1 => "Direct",
                                                     2 => "Relay",
                                                     _ => "Wi-Fi",
@@ -1261,18 +1402,29 @@ impl PairUpApp {
                                             } else {
                                                 "Unlinked".to_string()
                                             };
-                                            egui::Frame::NONE
-                                                .fill(hero_pill)
-                                                .corner_radius(16.0)
-                                                .inner_margin(Margin::symmetric(12, 6))
-                                                .show(ui, |ui| {
-                                                    ui.horizontal(|ui| {
-                                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(7.0), egui::Sense::hover());
-                                                        ui.painter().circle_filled(dr.center(), 3.5, if is_connected { p.ok } else { p.muted });
-                                                        ui.label(RichText::new(conn_txt).size(11.5).strong().color(p.ink));
-                                                    });
-                                                });
+                                            let text_w = ui.painter().layout_no_wrap(
+                                                conn_txt.clone(),
+                                                egui::FontId::proportional(11.5),
+                                                p.ink,
+                                            ).size().x;
+                                            let pill_w = (text_w + 36.0).max(86.0);
+                                            let (rr, _) = ui.allocate_exact_size(Vec2::new(pill_w, 28.0), egui::Sense::hover());
+                                            ui.painter().rect_filled(rr, CornerRadius::same(14), hero_pill);
+                                            let icon_c = Pos2::new(rr.left() + 16.0, rr.center().y);
+                                            if !is_connected {
+                                                ui.painter().circle_filled(icon_c, 3.5, p.muted);
+                                            } else if route_id == 1 {
+                                                draw_plug_icon(ui.painter(), icon_c, p.ink);
+                                            } else {
+                                                draw_wifi_small(ui.painter(), icon_c, p.ink);
+                                            }
+                                            ui.painter().text(
+                                                Pos2::new(rr.left() + 28.0, rr.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                &conn_txt,
+                                                egui::FontId::proportional(11.5),
+                                                p.ink,
+                                            );
                                             // Real Disconnect pill when connected, Pair phone when unlinked
                                             let act_lbl = if is_connected { "Disconnect" } else { "Pair phone" };
                                             let (pr, presp) = ui.allocate_exact_size(Vec2::new(86.0, 28.0), egui::Sense::click());
@@ -1301,77 +1453,310 @@ impl PairUpApp {
                                     Stroke::new(1.0_f32, mix_color(p.line, p.ink, 0.14)),
                                 );
 
-                                // 4. Right section: Phone Media player (from Android MediaSessionManager)
-                                let pm_playing = pmedia.as_ref().is_some_and(|m| m.playing);
-                                let pm_title = pmedia.as_ref().map(|m| m.title.as_str()).unwrap_or("");
-                                let pm_artist = pmedia.as_ref().map(|m| m.artist.as_str()).unwrap_or("");
-                                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 144.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 12.0;
-                                        let (mr, _) = ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::hover());
-                                        ui.painter().rect_filled(mr, CornerRadius::same(14), hero_halo);
-                                        let mc = mr.center();
-                                        let nc = if pm_playing { p.red } else { p.ink };
-                                        ui.painter().circle_filled(Pos2::new(mc.x - 3.5, mc.y + 4.5), 3.0, nc);
-                                        ui.painter().circle_filled(Pos2::new(mc.x + 5.5, mc.y + 2.5), 3.0, nc);
-                                        ui.painter().line_segment([Pos2::new(mc.x - 1.0, mc.y + 4.5), Pos2::new(mc.x - 1.0, mc.y - 6.0)], Stroke::new(1.6_f32, nc));
-                                        ui.painter().line_segment([Pos2::new(mc.x + 8.0, mc.y + 2.5), Pos2::new(mc.x + 8.0, mc.y - 8.0)], Stroke::new(1.6_f32, nc));
-                                        ui.painter().line_segment([Pos2::new(mc.x - 1.0, mc.y - 6.0), Pos2::new(mc.x + 8.0, mc.y - 8.0)], Stroke::new(2.0_f32, nc));
+                                // 4. Right section: NectarLink Media Player (This PC GSMTC <-> Phone MediaSession)
+                                let pc_media = self.pc_media_state.lock().unwrap().clone();
+                                if let Some(ref pm) = pc_media {
+                                    let k = format!("{}|{}", pm.title, pm.artist);
+                                    if self.pc_media_art_tex.as_ref().is_none_or(|(tk, _)| tk != &k) {
+                                        if let Some(ref bytes) = pm.art {
+                                            if let Ok(img) = image::load_from_memory(bytes) {
+                                            let mut rgba = img.to_rgba8();
+                                                round_rgba_corners(&mut rgba, 0.22);
+                                                let ci = ColorImage::from_rgba_unmultiplied(
+                                                    [rgba.width() as usize, rgba.height() as usize],
+                                                    rgba.as_raw(),
+                                                );
+                                                let tex = ctx.load_texture(format!("pc-art-{k}"), ci, egui::TextureOptions::LINEAR);
+                                                self.pc_media_art_tex = Some((k, tex));
+                                            }
+                                        } else {
+                                            self.pc_media_art_tex = None;
+                                        }
+                                    }
+                                }
+                                let has_pc_media = pc_media.as_ref().is_some_and(|m| !m.title.is_empty());
+                                let has_phone_media = pmedia.as_ref().is_some_and(|m| !m.title.is_empty());
+                                let use_pc = if self.media_source_pc {
+                                    has_pc_media || !has_phone_media
+                                } else {
+                                    !has_phone_media && has_pc_media
+                                };
+                                let (m_playing, m_title, m_artist, m_app, m_pos, m_dur) = if use_pc {
+                                    if let Some(ref pm) = pc_media {
+                                        (pm.playing, pm.title.as_str(), pm.artist.as_str(), pm.app.as_str(), pm.pos_ms, pm.dur_ms)
+                                    } else {
+                                        (false, "", "", "", 0, 0)
+                                    }
+                                } else {
+                                    let pm_playing = pmedia.as_ref().is_some_and(|m| m.playing);
+                                    let pm_title = pmedia.as_ref().map(|m| m.title.as_str()).unwrap_or("");
+                                    let pm_artist = pmedia.as_ref().map(|m| m.artist.as_str()).unwrap_or("");
+                                    (pm_playing, pm_title, pm_artist, "Phone", 0, 0)
+                                };
 
+                                ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 144.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    if m_title.is_empty() {
+                                        // Exact NectarLink empty state: centered music note box + "Media player" / "Nothing playing"
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 12.0;
+                                            let (mr, _) = ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::hover());
+                                            ui.painter().rect_filled(mr, CornerRadius::same(12), hero_halo);
+                                            let mc = mr.center();
+                                            ui.painter().circle_filled(Pos2::new(mc.x - 3.5, mc.y + 4.5), 3.0, p.ink);
+                                            ui.painter().circle_filled(Pos2::new(mc.x + 5.5, mc.y + 2.5), 3.0, p.ink);
+                                            ui.painter().line_segment([Pos2::new(mc.x - 1.0, mc.y + 4.5), Pos2::new(mc.x - 1.0, mc.y - 6.0)], Stroke::new(1.6_f32, p.ink));
+                                            ui.painter().line_segment([Pos2::new(mc.x + 8.0, mc.y + 2.5), Pos2::new(mc.x + 8.0, mc.y - 8.0)], Stroke::new(1.6_f32, p.ink));
+                                            ui.painter().line_segment([Pos2::new(mc.x - 1.0, mc.y - 6.0), Pos2::new(mc.x + 8.0, mc.y - 8.0)], Stroke::new(2.0_f32, p.ink));
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 2.0;
+                                                ui.label(RichText::new("Media player").strong().size(13.5).color(p.ink));
+                                                ui.label(RichText::new("Nothing playing").size(11.5).color(p.muted));
+                                            });
+                                        });
+                                    } else {
                                         ui.vertical(|ui| {
-                                            ui.spacing_mut().item_spacing.y = 2.0;
-                                            ui.label(RichText::new("Media player").strong().size(13.5).color(p.ink));
-                                            let track = if pm_title.is_empty() {
-                                                "Nothing playing".to_string()
-                                            } else if pm_artist.is_empty() {
-                                                pm_title.to_string()
-                                            } else {
-                                                format!("{pm_title} — {pm_artist}")
-                                            };
-                                            ui.add(egui::Label::new(RichText::new(track).size(11.5).color(p.muted)).truncate());
-                                            if !pm_title.is_empty() {
-                                                ui.add_space(4.0);
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                                    if ui.small_button("Prev").clicked() {
+                                            ui.add_space(10.0);
+                                            ui.spacing_mut().item_spacing.y = 9.0;
+
+                                            // Top row: status dots/EQ + compact source pill + app name | 4 right action icons
+                                            ui.horizontal(|ui| {
+                                                let row_w = ui.available_width();
+                                                let right_icons_w = 104.0_f32;
+                                                let left_slot_w = (row_w - right_icons_w).max(90.0);
+                                                ui.allocate_ui_with_layout(Vec2::new(left_slot_w, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    let (eq_r, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
+                                                    if m_playing {
+                                                        draw_eq_bars(ui.painter(), eq_r.center(), p.red, true);
+                                                    } else {
+                                                        draw_dots_icon(ui.painter(), eq_r.center(), p.ink);
+                                                    }
+
+                                                    let src_lbl = if use_pc { "This PC" } else { "Phone" };
+                                                    let src_tw = ui.painter().layout_no_wrap(src_lbl.to_string(), egui::FontId::proportional(11.0), p.ink).size().x;
+                                                    let (src_r, src_resp) = ui.allocate_exact_size(Vec2::new(src_tw + 28.0, 22.0), egui::Sense::click());
+                                                    let src_bg = if src_resp.hovered() { mix_color(hero_pill, p.red, 0.25) } else { hero_pill };
+                                                    ui.painter().rect_filled(src_r, CornerRadius::same(11), src_bg);
+                                                    let ic_pos = Pos2::new(src_r.left() + 13.0, src_r.center().y);
+                                                    if use_pc {
+                                                        draw_monitor_small(ui.painter(), ic_pos, p.ink);
+                                                    } else {
+                                                        draw_phone_small(ui.painter(), ic_pos, p.ink);
+                                                    }
+                                                    ui.painter().text(
+                                                        Pos2::new(src_r.left() + 23.0, src_r.center().y),
+                                                        egui::Align2::LEFT_CENTER,
+                                                        src_lbl,
+                                                        egui::FontId::proportional(11.0),
+                                                        p.ink,
+                                                    );
+                                                    if src_resp.on_hover_text("Switch media source (This PC / Phone)").clicked() {
+                                                        self.media_source_pc = !self.media_source_pc;
+                                                    }
+
+                                                    if !m_app.is_empty() && use_pc {
+                                                        ui.add(egui::Label::new(RichText::new(m_app).size(11.5).color(p.muted)).truncate());
+                                                    }
+                                                });
+
+                                                // Push 4 action icons to the right
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                                    let (chev_r, chev_resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+                                                    draw_chevron_icon(ui.painter(), chev_r.center(), self.media_expanded, if chev_resp.hovered() { p.red } else { p.muted });
+                                                    if chev_resp.on_hover_text("Toggle details").clicked() {
+                                                        self.media_expanded = !self.media_expanded;
+                                                    }
+
+                                                    let (venn_r, venn_resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+                                                    draw_venn_icon(ui.painter(), venn_r.center(), if venn_resp.hovered() { p.red } else { p.muted });
+                                                    if venn_resp.on_hover_text("Sound & display").clicked() {
+                                                        self.sound_display_open = !self.sound_display_open;
+                                                    }
+
+                                                    let (dev_r, dev_resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+                                                    draw_phone_small(ui.painter(), dev_r.center(), if !use_pc || dev_resp.hovered() { p.red } else { p.muted });
+                                                    if dev_resp.on_hover_text(if use_pc { "Switch to Phone media" } else { "Switch to This PC media" }).clicked() {
+                                                        self.media_source_pc = !self.media_source_pc;
+                                                    }
+
+                                                    let (pop_r, pop_resp) = ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::click());
+                                                    draw_open_in_new_icon(ui.painter(), pop_r.center(), if self.media_popout || pop_resp.hovered() { p.red } else { p.muted });
+                                                    if pop_resp.on_hover_text("Pop out Now playing").clicked() {
+                                                        self.media_popout = !self.media_popout;
+                                                    }
+                                                });
+                                            });
+
+                                            // Middle row: album art | title & artist | Prev / Play-Pause / Next
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 10.0;
+                                                let (mr, _) = ui.allocate_exact_size(Vec2::splat(42.0), egui::Sense::hover());
+                                                if use_pc {
+                                                    if let Some((_, ref tex)) = self.pc_media_art_tex {
+                                                        ui.painter().image(
+                                                            tex.id(),
+                                                            mr,
+                                                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                                            Color32::WHITE,
+                                                        );
+                                                    } else {
+                                                        ui.painter().rect_filled(mr, CornerRadius::same(10), hero_halo);
+                                                        let mc = mr.center();
+                                                        let nc = if m_playing { p.red } else { p.ink };
+                                                        ui.painter().circle_filled(Pos2::new(mc.x - 3.5, mc.y + 4.5), 3.0, nc);
+                                                        ui.painter().circle_filled(Pos2::new(mc.x + 5.5, mc.y + 2.5), 3.0, nc);
+                                                        ui.painter().line_segment([Pos2::new(mc.x - 1.0, mc.y + 4.5), Pos2::new(mc.x - 1.0, mc.y - 6.0)], Stroke::new(1.6_f32, nc));
+                                                        ui.painter().line_segment([Pos2::new(mc.x + 8.0, mc.y + 2.5), Pos2::new(mc.x + 8.0, mc.y - 8.0)], Stroke::new(1.6_f32, nc));
+                                                        ui.painter().line_segment([Pos2::new(mc.x - 1.0, mc.y - 6.0), Pos2::new(mc.x + 8.0, mc.y - 8.0)], Stroke::new(2.0_f32, nc));
+                                                    }
+                                                } else {
+                                                    ui.painter().rect_filled(mr, CornerRadius::same(10), hero_halo);
+                                                    let mc = mr.center();
+                                                    let nc = if m_playing { p.red } else { p.ink };
+                                                    ui.painter().circle_filled(Pos2::new(mc.x - 3.5, mc.y + 4.5), 3.0, nc);
+                                                    ui.painter().circle_filled(Pos2::new(mc.x + 5.5, mc.y + 2.5), 3.0, nc);
+                                                    ui.painter().line_segment([Pos2::new(mc.x - 1.0, mc.y + 4.5), Pos2::new(mc.x - 1.0, mc.y - 6.0)], Stroke::new(1.6_f32, nc));
+                                                    ui.painter().line_segment([Pos2::new(mc.x + 8.0, mc.y + 2.5), Pos2::new(mc.x + 8.0, mc.y - 8.0)], Stroke::new(1.6_f32, nc));
+                                                    ui.painter().line_segment([Pos2::new(mc.x - 1.0, mc.y - 6.0), Pos2::new(mc.x + 8.0, mc.y - 8.0)], Stroke::new(2.0_f32, nc));
+                                                }
+
+                                                let text_w = (ui.available_width() - 104.0).max(60.0);
+                                                ui.allocate_ui_with_layout(Vec2::new(text_w, 42.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                                    ui.add_space(3.0);
+                                                    ui.add(egui::Label::new(RichText::new(m_title).strong().size(13.0).color(p.ink)).truncate());
+                                                    let sub_lbl = if !m_artist.is_empty() {
+                                                        m_artist
+                                                    } else if use_pc {
+                                                        "Windows media"
+                                                    } else {
+                                                        "Phone media"
+                                                    };
+                                                    ui.add(egui::Label::new(RichText::new(sub_lbl).size(11.5).color(p.muted)).truncate());
+                                                });
+
+                                                let (prev_r, prev_resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                                                draw_media_skip(ui.painter(), prev_r.center(), true, if prev_resp.hovered() { p.red } else { p.ink });
+                                                if prev_resp.on_hover_text("Previous").clicked() {
+                                                    if use_pc {
+                                                        std::thread::spawn(|| crate::media::control(2));
+                                                    } else {
                                                         self.send_phone_cmd(17, 1);
                                                     }
-                                                    if ui.small_button(if pm_playing { "Pause" } else { "Play" }).clicked() {
+                                                }
+
+                                                let (pp_r, pp_resp) = ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::click());
+                                                let pp_fill = if pp_resp.hovered() { mix_color(hero_pill, p.red, 0.35) } else { hero_pill };
+                                                ui.painter().circle_filled(pp_r.center(), 17.0, pp_fill);
+                                                draw_media_play_pause(ui.painter(), pp_r.center(), m_playing, p.ink);
+                                                if pp_resp.on_hover_text(if m_playing { "Pause" } else { "Play" }).clicked() {
+                                                    if use_pc {
+                                                        std::thread::spawn(|| crate::media::control(0));
+                                                    } else {
                                                         self.send_phone_cmd(15, 1);
                                                     }
-                                                    if ui.small_button("Next").clicked() {
+                                                }
+
+                                                let (next_r, next_resp) = ui.allocate_exact_size(Vec2::splat(26.0), egui::Sense::click());
+                                                draw_media_skip(ui.painter(), next_r.center(), false, if next_resp.hovered() { p.red } else { p.ink });
+                                                if next_resp.on_hover_text("Next").clicked() {
+                                                    if use_pc {
+                                                        std::thread::spawn(|| crate::media::control(1));
+                                                    } else {
                                                         self.send_phone_cmd(16, 1);
                                                     }
+                                                }
+                                            });
+
+                                            // Bottom progress bar + timestamps (0:23 / -1:46)
+                                            let frac = if m_dur > 0 {
+                                                (m_pos as f32 / m_dur as f32).clamp(0.0, 1.0)
+                                            } else if m_playing {
+                                                0.35
+                                            } else {
+                                                0.0
+                                            };
+                                            let (bar_r, bar_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 10.0), egui::Sense::click());
+                                            let track_r = Rect::from_center_size(bar_r.center(), Vec2::new(bar_r.width(), 3.5));
+                                            ui.painter().rect_filled(track_r, CornerRadius::same(2), mix_color(p.line, p.ink, 0.14));
+                                            if frac > 0.0 {
+                                                let fill_r = Rect::from_min_size(track_r.min, Vec2::new(track_r.width() * frac, 3.5));
+                                                ui.painter().rect_filled(fill_r, CornerRadius::same(2), p.red);
+                                                if m_dur > 0 {
+                                                    ui.painter().circle_filled(Pos2::new(fill_r.right(), fill_r.center().y), 3.2, Color32::WHITE);
+                                                    ui.painter().circle_stroke(Pos2::new(fill_r.right(), fill_r.center().y), 3.2, Stroke::new(1.2_f32, p.red));
+                                                }
+                                            }
+                                            if use_pc && m_dur > 0 && bar_resp.clicked() {
+                                                if let Some(pos) = bar_resp.interact_pointer_pos() {
+                                                    let rel = ((pos.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0);
+                                                    let target_ms = (rel as f64 * m_dur as f64) as u64;
+                                                    std::thread::spawn(move || crate::media::seek(target_ms));
+                                                }
+                                            }
+
+                                            if m_dur > 0 {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(RichText::new(fmt_media_time(m_pos)).size(10.5).color(p.muted));
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        let right_txt = if self.media_show_remaining {
+                                                            format!("-{}", fmt_media_time(m_dur.saturating_sub(m_pos)))
+                                                        } else {
+                                                            fmt_media_time(m_dur)
+                                                        };
+                                                        if ui
+                                                            .add(egui::Label::new(RichText::new(right_txt).size(10.5).color(p.muted)).sense(egui::Sense::click()))
+                                                            .on_hover_text("Toggle remaining / total time")
+                                                            .clicked()
+                                                        {
+                                                            self.media_show_remaining = !self.media_show_remaining;
+                                                        }
+                                                    });
+                                                });
+                                            }
+
+                                            if self.media_expanded {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                    let (sp_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                                                    draw_speaker_shape(ui.painter(), sp_r.center(), Stroke::new(1.3_f32, p.muted));
+                                                    let mut pc_vol = crate::media::info().volume as f32;
+                                                    if ui.add(egui::Slider::new(&mut pc_vol, 0.0..=100.0).show_value(false)).changed() {
+                                                        let v = pc_vol.round() as u8;
+                                                        std::thread::spawn(move || crate::media::set_volume(v));
+                                                    }
+                                                    ui.label(RichText::new(format!("{}%", pc_vol.round() as u8)).size(10.5).color(p.muted));
                                                 });
                                             }
                                         });
-                                    });
+                                    }
                                 });
                             });
                         });
 
                     ui.add_space(16.0);
 
-                    // Quick actions 3x2 grid — dual-action tiles matching NectarLink reference
+                    // Quick actions 4x2 grid — dual-action tiles matching NectarLink reference
                     card_frame(ui, p, |ui| {
                         ui.label(head_text("Quick actions", 14.0, p.ink));
                         ui.add_space(12.0);
-                        let gap = 12.0;
-                        let tile_w = ((ui.available_width() - gap * 2.0) / 3.0).max(96.0);
+                        let gap = 10.0;
+                        let tile_w = ((ui.available_width() - gap * 3.0) / 4.0).max(88.0);
                         let tile_h = 98.0;
-                        let actions = [
-                            ("Mirror screen", 0u8, true),
-                            ("Send files", 1u8, true),
-                            ("Send clipboard", 2u8, true),
-                            ("Find phone", 3u8, true),
-                            ("Lock PC", 4u8, false),
-                            ("Check updates", 5u8, false),
+                        let actions: [(&str, Option<&str>, u8, bool); 6] = [
+                            ("Mirror screen", None, 0, true),
+                            ("Send files", None, 1, true),
+                            ("Send clipboard", None, 2, true),
+                            ("Find phone", None, 3, true),
+                            ("Take photo", None, 4, true),
+                            ("Phone as webcam", Some("Phone camera"), 5, true),
                         ];
                         for row in 0..2 {
+                            let count = if row == 0 { 4 } else { 2 };
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
-                                for col in 0..3 {
-                                    let (title, kind, has_secondary) = actions[row * 3 + col];
+                                for col in 0..count {
+                                    let (title, sub, kind, has_secondary) = actions[row * 4 + col];
                                     let (r, _) = ui.allocate_exact_size(Vec2::new(tile_w, tile_h), egui::Sense::hover());
                                     let sec_r = Rect::from_center_size(Pos2::new(r.right() - 22.0, r.top() + 26.0), Vec2::splat(28.0));
                                     let sec_resp = if has_secondary {
@@ -1405,14 +1790,24 @@ impl PairUpApp {
                                         draw_action_secondary_icon(ui.painter(), sec_r.center(), kind, sc);
                                     }
 
-                                    // Single clean bottom-left label
+                                    // Bottom-left label (with optional subtitle like "Phone camera")
+                                    let title_y = if sub.is_some() { r.bottom() - 28.0 } else { r.bottom() - 20.0 };
                                     ui.painter().text(
-                                        Pos2::new(r.left() + 14.0, r.bottom() - 20.0),
+                                        Pos2::new(r.left() + 14.0, title_y),
                                         egui::Align2::LEFT_CENTER,
                                         title,
-                                        egui::FontId::proportional(12.5),
+                                        egui::FontId::proportional(12.2),
                                         p.ink,
                                     );
+                                    if let Some(sub_txt) = sub {
+                                        ui.painter().text(
+                                            Pos2::new(r.left() + 14.0, r.bottom() - 13.0),
+                                            egui::Align2::LEFT_CENTER,
+                                            sub_txt,
+                                            egui::FontId::proportional(10.5),
+                                            p.muted,
+                                        );
+                                    }
 
                                     if let Some(sr) = sec_resp {
                                         if sr.clicked() {
@@ -1424,6 +1819,8 @@ impl PairUpApp {
                                                     self.send_phone_cmd(10, 0);
                                                     self.toast("Stopped ringing phone");
                                                 }
+                                                4 => tray::open_received(),
+                                                5 => self.tab = Tab::Settings,
                                                 _ => {}
                                             }
                                             continue;
@@ -1446,12 +1843,28 @@ impl PairUpApp {
                                                 self.toast("Ringing phone… (tap top-right icon to stop)");
                                             }
                                             4 => {
-                                                crate::input::system(1, true);
-                                                self.toast("Locking PC…");
+                                                let sh = self.shared.clone();
+                                                std::thread::spawn(move || {
+                                                    if let Ok(png) = crate::camera::capture_png_timeout(std::time::Duration::from_secs(5)) {
+                                                        let dir = crate::files::download_dir();
+                                                        let _ = std::fs::create_dir_all(&dir);
+                                                        let ts = std::time::SystemTime::now()
+                                                            .duration_since(std::time::UNIX_EPOCH)
+                                                            .map(|d| d.as_secs())
+                                                            .unwrap_or(0);
+                                                        let path = dir.join(format!("photo_{ts}.png"));
+                                                        if std::fs::write(&path, &png).is_ok() {
+                                                            let _ = chat::add_local_file("pc", &chat::pc_name(), &path, "", None);
+                                                        }
+                                                    }
+                                                    let _ = sh;
+                                                });
+                                                self.toast("Capturing photo…");
                                             }
                                             5 => {
-                                                update::check_now(self.shared.clone());
-                                                self.toast("Checking for updates…");
+                                                self.send_phone_cmd(19, 1);
+                                                self.tab = Tab::Apps;
+                                                self.toast("Requested Phone as webcam (open More > Webcam on phone if needed)");
                                             }
                                             _ => {}
                                         }
@@ -1520,6 +1933,11 @@ impl PairUpApp {
                                     };
                                     draw_control_icon(ui.painter(), Pos2::new(r.center().x, r.top() + 21.0), idx as u8, col_fg);
                                     ui.painter().text(Pos2::new(r.center().x, r.bottom() - 14.0), egui::Align2::CENTER_CENTER, lbl, egui::FontId::proportional(10.0), col_fg);
+                                    let resp = if idx == 7 && !enabled {
+                                        resp.on_hover_text("Play a video on this PC first")
+                                    } else {
+                                        resp
+                                    };
                                     if resp.clicked() && enabled {
                                         self.phone_toggles[idx] = !self.phone_toggles[idx];
                                         let on = self.phone_toggles[idx];
@@ -1550,6 +1968,14 @@ impl PairUpApp {
                                                     self.confirm_wifi_off = false;
                                                     self.toast(format!("Start Elevated helper on phone Settings to toggle {lbl}"));
                                                 }
+                                            }
+                                            6 => {
+                                                self.send_phone_cmd(18, on as u8);
+                                                self.toast(if on { "Speaker streaming requested" } else { "Speaker streaming stopped" });
+                                            }
+                                            8 => {
+                                                std::thread::spawn(move || crate::media::set_muted(on));
+                                                self.toast(if on { "PC audio muted for phone sound" } else { "PC audio unmuted" });
                                             }
                                             9 => {
                                                 let mut s = self.shared.lock().unwrap();
@@ -1795,11 +2221,20 @@ impl PairUpApp {
                                 }
                             });
                         });
-                        ui.add_space(6.0);
-                        let msg = if is_connected { format!("Write a note to {device_name}") } else { "Open Phone ↔ PC chat".to_string() };
-                        if ui.add(egui::Label::new(RichText::new(msg).size(12.5).color(p.muted)).sense(egui::Sense::click())).clicked() {
-                            self.tab = Tab::Chat;
-                        }
+                        ui.add_space(8.0);
+                        let chat_name = {
+                            let pn = self.shared.lock().unwrap().cfg.phone_name.clone();
+                            if !pn.trim().is_empty() { pn } else { device_name.clone() }
+                        };
+                        let msg = if is_connected { format!("Write a note to {chat_name}") } else { "Open Phone ↔ PC chat".to_string() };
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let (cr, _) = ui.allocate_exact_size(Vec2::splat(16.0), egui::Sense::hover());
+                            draw_chat_note_icon(ui.painter(), cr.center(), p.muted);
+                            if ui.add(egui::Label::new(RichText::new(msg).size(12.5).color(p.muted)).sense(egui::Sense::click())).clicked() {
+                                self.tab = Tab::Chat;
+                            }
+                        });
                     });
                 });
                     });
@@ -2527,62 +2962,327 @@ impl PairUpApp {
 }
 
 fn draw_action_icon(painter: &egui::Painter, c: Pos2, kind: u8, col: Color32) {
-    let s = Stroke::new(1.65_f32, col);
+    let s = Stroke::new(1.55_f32, col);
     match kind {
-        0 => { // Mirror screen (monitor + tiny phone)
-            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x - 1.5, c.y - 1.0), Vec2::new(11.0, 8.5)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
-            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x + 5.0, c.y + 2.0), Vec2::new(4.5, 7.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        0 => { // Mirror screen (Material `devices`: monitor + stand + overlapping phone)
+            let monitor = vec![
+                Pos2::new(c.x + 1.8, c.y + 2.2),
+                Pos2::new(c.x - 6.8, c.y + 2.2),
+                Pos2::new(c.x - 6.8, c.y - 5.5),
+                Pos2::new(c.x + 5.2, c.y - 5.5),
+                Pos2::new(c.x + 5.2, c.y - 1.2),
+            ];
+            painter.add(egui::Shape::line(monitor, s));
+            painter.line_segment([Pos2::new(c.x - 1.2, c.y + 2.2), Pos2::new(c.x - 1.2, c.y + 4.8)], s);
+            painter.line_segment([Pos2::new(c.x - 4.0, c.y + 4.8), Pos2::new(c.x + 1.2, c.y + 4.8)], s);
+            painter.rect_stroke(
+                Rect::from_min_max(Pos2::new(c.x + 1.8, c.y - 1.2), Pos2::new(c.x + 6.8, c.y + 5.8)),
+                CornerRadius::same(1),
+                s,
+                egui::StrokeKind::Middle,
+            );
         }
-        1 => { // Send files (paper plane)
-            painter.line_segment([Pos2::new(c.x - 6.0, c.y + 1.0), Pos2::new(c.x + 6.0, c.y - 5.0)], s);
-            painter.line_segment([Pos2::new(c.x + 6.0, c.y - 5.0), Pos2::new(c.x + 1.0, c.y + 6.0)], s);
-            painter.line_segment([Pos2::new(c.x - 6.0, c.y + 1.0), Pos2::new(c.x - 0.5, c.y + 2.0)], s);
-            painter.line_segment([Pos2::new(c.x - 0.5, c.y + 2.0), Pos2::new(c.x + 1.0, c.y + 6.0)], s);
+        1 => { // Send files (Material `send`: paper plane)
+            let plane = vec![
+                Pos2::new(c.x - 6.0, c.y - 1.2),
+                Pos2::new(c.x + 6.2, c.y - 4.8),
+                Pos2::new(c.x + 1.2, c.y + 5.8),
+                Pos2::new(c.x - 1.2, c.y + 0.8),
+                Pos2::new(c.x - 6.0, c.y - 1.2),
+            ];
+            painter.add(egui::Shape::line(plane, s));
+            painter.line_segment([Pos2::new(c.x - 1.2, c.y + 0.8), Pos2::new(c.x + 2.8, c.y - 2.0)], s);
         }
-        2 => { // Clipboard
-            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x, c.y + 1.0), Vec2::new(10.5, 12.0)), CornerRadius::same(2), s, egui::StrokeKind::Middle);
-            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x, c.y - 5.0), Vec2::new(5.5, 3.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        2 => { // Send clipboard (Material `content_paste`: clipboard)
+            let board = vec![
+                Pos2::new(c.x - 2.4, c.y - 4.2),
+                Pos2::new(c.x - 4.8, c.y - 4.2),
+                Pos2::new(c.x - 4.8, c.y + 6.2),
+                Pos2::new(c.x + 4.8, c.y + 6.2),
+                Pos2::new(c.x + 4.8, c.y - 4.2),
+                Pos2::new(c.x + 2.4, c.y - 4.2),
+            ];
+            painter.add(egui::Shape::line(board, s));
+            painter.rect_stroke(
+                Rect::from_min_max(Pos2::new(c.x - 2.4, c.y - 6.2), Pos2::new(c.x + 2.4, c.y - 3.2)),
+                CornerRadius::same(1),
+                s,
+                egui::StrokeKind::Middle,
+            );
         }
-        3 => { // Find phone (bell)
-            painter.circle_stroke(Pos2::new(c.x, c.y - 1.0), 4.8, s);
-            painter.line_segment([Pos2::new(c.x - 6.0, c.y + 4.5), Pos2::new(c.x + 6.0, c.y + 4.5)], s);
+        3 => { // Find phone (ringing bell)
+            draw_bell_shape(painter, c, s, true);
         }
-        4 => { // Lock
-            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x, c.y + 2.5), Vec2::new(11.5, 8.5)), CornerRadius::same(2), s, egui::StrokeKind::Middle);
-            painter.circle_stroke(Pos2::new(c.x, c.y - 3.0), 3.6, s);
+        4 => { // Take photo (Material `photo_camera`)
+            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x, c.y + 1.0), Vec2::new(13.0, 9.0)), CornerRadius::same(2), s, egui::StrokeKind::Middle);
+            painter.line_segment([Pos2::new(c.x - 3.0, c.y - 3.5), Pos2::new(c.x - 2.0, c.y - 5.5)], s);
+            painter.line_segment([Pos2::new(c.x - 2.0, c.y - 5.5), Pos2::new(c.x + 2.0, c.y - 5.5)], s);
+            painter.line_segment([Pos2::new(c.x + 2.0, c.y - 5.5), Pos2::new(c.x + 3.0, c.y - 3.5)], s);
+            painter.circle_stroke(Pos2::new(c.x, c.y + 1.0), 2.5, s);
         }
-        _ => { // Check updates (download arrow)
-            painter.line_segment([Pos2::new(c.x, c.y - 6.0), Pos2::new(c.x, c.y + 3.5)], s);
-            painter.line_segment([Pos2::new(c.x - 4.2, c.y - 0.5), Pos2::new(c.x, c.y + 3.5)], s);
-            painter.line_segment([Pos2::new(c.x + 4.2, c.y - 0.5), Pos2::new(c.x, c.y + 3.5)], s);
-            painter.line_segment([Pos2::new(c.x - 5.5, c.y + 6.5), Pos2::new(c.x + 5.5, c.y + 6.5)], s);
+        _ => { // Phone as webcam (Material `videocam`)
+            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x - 1.8, c.y), Vec2::new(9.5, 8.0)), CornerRadius::same(2), s, egui::StrokeKind::Middle);
+            let lens = vec![
+                Pos2::new(c.x + 3.2, c.y - 1.2),
+                Pos2::new(c.x + 6.8, c.y - 3.5),
+                Pos2::new(c.x + 6.8, c.y + 3.5),
+                Pos2::new(c.x + 3.2, c.y + 1.2),
+            ];
+            painter.add(egui::Shape::line(lens, s));
         }
     }
 }
 
 fn draw_action_secondary_icon(painter: &egui::Painter, c: Pos2, kind: u8, col: Color32) {
-    let s = Stroke::new(1.5_f32, col);
+    let s = Stroke::new(1.45_f32, col);
     match kind {
-        0 => { // Apps (small triangle + square + circle)
-            painter.circle_stroke(Pos2::new(c.x + 3.2, c.y + 3.2), 2.5, s);
-            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x - 3.2, c.y + 3.2), Vec2::splat(4.5)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
-            painter.line_segment([Pos2::new(c.x, c.y - 5.0), Pos2::new(c.x - 3.2, c.y - 0.5)], s);
-            painter.line_segment([Pos2::new(c.x, c.y - 5.0), Pos2::new(c.x + 3.2, c.y - 0.5)], s);
-            painter.line_segment([Pos2::new(c.x - 3.2, c.y - 0.5), Pos2::new(c.x + 3.2, c.y - 0.5)], s);
+        0 => { // Apps (Material `category`: triangle + square + circle)
+            painter.circle_stroke(Pos2::new(c.x + 3.2, c.y + 3.2), 2.3, s);
+            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x - 3.2, c.y + 3.2), Vec2::splat(4.4)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            let tri = vec![
+                Pos2::new(c.x, c.y - 5.4),
+                Pos2::new(c.x - 3.2, c.y - 0.6),
+                Pos2::new(c.x + 3.2, c.y - 0.6),
+                Pos2::new(c.x, c.y - 5.4),
+            ];
+            painter.add(egui::Shape::line(tri, s));
         }
-        1 => { // Folder
-            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x, c.y + 1.0), Vec2::new(12.0, 8.5)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
-            painter.line_segment([Pos2::new(c.x - 6.0, c.y - 3.2), Pos2::new(c.x - 1.0, c.y - 3.2)], s);
+        1 => { // Folder (Material `folder`: folder with top-left tab)
+            let folder = vec![
+                Pos2::new(c.x - 6.2, c.y - 4.2),
+                Pos2::new(c.x - 1.5, c.y - 4.2),
+                Pos2::new(c.x + 0.2, c.y - 2.5),
+                Pos2::new(c.x + 6.2, c.y - 2.5),
+                Pos2::new(c.x + 6.2, c.y + 4.5),
+                Pos2::new(c.x - 6.2, c.y + 4.5),
+                Pos2::new(c.x - 6.2, c.y - 4.2),
+            ];
+            painter.add(egui::Shape::line(folder, s));
         }
-        2 => { // History list
-            for dy in [-3.5_f32, 0.0, 3.5] {
-                painter.line_segment([Pos2::new(c.x - 4.5, c.y + dy), Pos2::new(c.x + 4.5, c.y + dy)], s);
-            }
+        2 => { // Clipboard history (Material `assignment`: clipboard with 3 lines)
+            let board = vec![
+                Pos2::new(c.x - 2.0, c.y - 4.5),
+                Pos2::new(c.x - 4.8, c.y - 4.5),
+                Pos2::new(c.x - 4.8, c.y + 5.8),
+                Pos2::new(c.x + 4.8, c.y + 5.8),
+                Pos2::new(c.x + 4.8, c.y - 4.5),
+                Pos2::new(c.x + 2.0, c.y - 4.5),
+            ];
+            painter.add(egui::Shape::line(board, s));
+            painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x, c.y - 4.8), Vec2::new(4.0, 2.2)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+            painter.line_segment([Pos2::new(c.x - 2.6, c.y - 1.2), Pos2::new(c.x + 2.6, c.y - 1.2)], s);
+            painter.line_segment([Pos2::new(c.x - 2.6, c.y + 1.1), Pos2::new(c.x + 2.6, c.y + 1.1)], s);
+            painter.line_segment([Pos2::new(c.x - 2.6, c.y + 3.4), Pos2::new(c.x + 1.0, c.y + 3.4)], s);
         }
-        _ => { // Stop square (for Find phone)
-            painter.rect_stroke(Rect::from_center_size(c, Vec2::splat(8.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        3 => { // Stop/mute bell (for Find phone)
+            draw_bell_shape(painter, c, s, false);
+            painter.line_segment([Pos2::new(c.x - 5.5, c.y - 5.5), Pos2::new(c.x + 5.5, c.y + 5.5)], s);
+        }
+        4 => { // Viewfinder frame (for Take photo)
+            let d = 5.0_f32;
+            let l = 2.6_f32;
+            painter.line_segment([Pos2::new(c.x - d, c.y - d + l), Pos2::new(c.x - d, c.y - d)], s);
+            painter.line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x - d + l, c.y - d)], s);
+            painter.line_segment([Pos2::new(c.x + d - l, c.y - d), Pos2::new(c.x + d, c.y - d)], s);
+            painter.line_segment([Pos2::new(c.x + d, c.y - d), Pos2::new(c.x + d, c.y - d + l)], s);
+            painter.line_segment([Pos2::new(c.x - d, c.y + d - l), Pos2::new(c.x - d, c.y + d)], s);
+            painter.line_segment([Pos2::new(c.x - d, c.y + d), Pos2::new(c.x - d + l, c.y + d)], s);
+            painter.line_segment([Pos2::new(c.x + d - l, c.y + d), Pos2::new(c.x + d, c.y + d)], s);
+            painter.line_segment([Pos2::new(c.x + d, c.y + d), Pos2::new(c.x + d, c.y + d - l)], s);
+            painter.circle_stroke(c, 2.0, s);
+        }
+        _ => { // Flip/switch camera (for Phone as webcam)
+            draw_arc(painter, c, 4.8, -160.0, -20.0, 8, s);
+            draw_arc(painter, c, 4.8, 20.0, 160.0, 8, s);
+            painter.circle_stroke(c, 1.8, s);
         }
     }
+}
+
+fn draw_pencil_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.3_f32, col);
+    let body = vec![
+        Pos2::new(c.x - 5.0, c.y + 5.0),
+        Pos2::new(c.x - 4.4, c.y + 2.0),
+        Pos2::new(c.x + 2.6, c.y - 5.0),
+        Pos2::new(c.x + 5.0, c.y - 2.6),
+        Pos2::new(c.x - 2.0, c.y + 4.4),
+        Pos2::new(c.x - 5.0, c.y + 5.0),
+    ];
+    painter.add(egui::Shape::line(body, s));
+    painter.line_segment([Pos2::new(c.x + 1.2, c.y - 3.6), Pos2::new(c.x + 3.6, c.y - 1.2)], s);
+}
+
+fn draw_eq_bars(painter: &egui::Painter, c: Pos2, col: Color32, active: bool) {
+    let heights = if active { [5.0_f32, 9.5, 7.0] } else { [3.5_f32, 5.5, 4.0] };
+    for (i, h) in heights.iter().enumerate() {
+        let x = c.x - 4.0 + i as f32 * 4.0;
+        let y_bot = c.y + 4.5;
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(x - 1.1, y_bot - h), Pos2::new(x + 1.1, y_bot)),
+            CornerRadius::same(1),
+            col,
+        );
+    }
+}
+
+fn draw_media_skip(painter: &egui::Painter, c: Pos2, prev: bool, col: Color32) {
+    let s = Stroke::new(1.45_f32, col);
+    if prev {
+        painter.line_segment([Pos2::new(c.x - 4.5, c.y - 5.0), Pos2::new(c.x - 4.5, c.y + 5.0)], s);
+        let tri = vec![
+            Pos2::new(c.x - 2.5, c.y),
+            Pos2::new(c.x + 4.5, c.y - 5.0),
+            Pos2::new(c.x + 4.5, c.y + 5.0),
+            Pos2::new(c.x - 2.5, c.y),
+        ];
+        painter.add(egui::Shape::line(tri, s));
+    } else {
+        let tri = vec![
+            Pos2::new(c.x + 2.5, c.y),
+            Pos2::new(c.x - 4.5, c.y - 5.0),
+            Pos2::new(c.x - 4.5, c.y + 5.0),
+            Pos2::new(c.x + 2.5, c.y),
+        ];
+        painter.add(egui::Shape::line(tri, s));
+        painter.line_segment([Pos2::new(c.x + 4.5, c.y - 5.0), Pos2::new(c.x + 4.5, c.y + 5.0)], s);
+    }
+}
+
+fn draw_media_play_pause(painter: &egui::Painter, c: Pos2, playing: bool, col: Color32) {
+    let s = Stroke::new(1.5_f32, col);
+    if playing {
+        painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x - 3.0, c.y), Vec2::new(3.2, 10.5)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+        painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x + 3.0, c.y), Vec2::new(3.2, 10.5)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+    } else {
+        let tri = vec![
+            Pos2::new(c.x - 3.2, c.y - 5.2),
+            Pos2::new(c.x + 5.2, c.y),
+            Pos2::new(c.x - 3.2, c.y + 5.2),
+            Pos2::new(c.x - 3.2, c.y - 5.2),
+        ];
+        painter.add(egui::Shape::line(tri, s));
+    }
+}
+
+fn round_rgba_corners(rgba: &mut image::RgbaImage, radius_frac: f32) {
+    let (w, h) = rgba.dimensions();
+    let r = (w.min(h) as f32 * radius_frac).max(1.0);
+    for y in 0..h {
+        for x in 0..w {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            let cx = if fx < r {
+                Some(r)
+            } else if fx > w as f32 - r {
+                Some(w as f32 - r)
+            } else {
+                None
+            };
+            let cy = if fy < r {
+                Some(r)
+            } else if fy > h as f32 - r {
+                Some(h as f32 - r)
+            } else {
+                None
+            };
+            if let (Some(cx), Some(cy)) = (cx, cy) {
+                let d = ((fx - cx).powi(2) + (fy - cy).powi(2)).sqrt();
+                if d > r + 0.5 {
+                    rgba.get_pixel_mut(x, y)[3] = 0;
+                } else if d > r - 0.5 {
+                    let alpha = ((r + 0.5 - d).clamp(0.0, 1.0) * 255.0) as u8;
+                    let p = rgba.get_pixel_mut(x, y);
+                    p[3] = p[3].min(alpha);
+                }
+            }
+        }
+    }
+}
+
+fn fmt_media_time(ms: u64) -> String {
+    let total = ms / 1000;
+    let m = total / 60;
+    let s = total % 60;
+    format!("{m}:{s:02}")
+}
+
+fn draw_plug_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.25_f32, col);
+    painter.line_segment([Pos2::new(c.x - 2.0, c.y - 5.2), Pos2::new(c.x - 2.0, c.y - 2.5)], s);
+    painter.line_segment([Pos2::new(c.x + 2.0, c.y - 5.2), Pos2::new(c.x + 2.0, c.y - 2.5)], s);
+    painter.rect_stroke(Rect::from_min_max(Pos2::new(c.x - 3.6, c.y - 2.5), Pos2::new(c.x + 3.6, c.y + 2.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+    painter.line_segment([Pos2::new(c.x, c.y + 2.0), Pos2::new(c.x, c.y + 5.2)], s);
+}
+
+fn draw_wifi_small(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.25_f32, col);
+    painter.circle_filled(Pos2::new(c.x, c.y + 3.2), 1.0, col);
+    draw_arc(painter, Pos2::new(c.x, c.y + 3.2), 3.4, -135.0, -45.0, 5, s);
+    draw_arc(painter, Pos2::new(c.x, c.y + 3.2), 5.8, -135.0, -45.0, 6, s);
+}
+
+fn draw_dots_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    for dx in [-3.8_f32, 0.0, 3.8] {
+        painter.circle_filled(Pos2::new(c.x + dx, c.y), 1.2, col);
+    }
+}
+
+fn draw_monitor_small(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.2_f32, col);
+    painter.rect_stroke(Rect::from_center_size(Pos2::new(c.x, c.y - 1.0), Vec2::new(10.0, 7.0)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+    painter.line_segment([Pos2::new(c.x - 2.5, c.y + 4.0), Pos2::new(c.x + 2.5, c.y + 4.0)], s);
+}
+
+fn draw_phone_small(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.2_f32, col);
+    painter.rect_stroke(Rect::from_center_size(c, Vec2::new(7.5, 11.5)), CornerRadius::same(1), s, egui::StrokeKind::Middle);
+    painter.line_segment([Pos2::new(c.x - 1.5, c.y + 3.8), Pos2::new(c.x + 1.5, c.y + 3.8)], s);
+}
+
+fn draw_open_in_new_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.25_f32, col);
+    let box_pts = vec![
+        Pos2::new(c.x + 0.5, c.y - 4.5),
+        Pos2::new(c.x - 4.5, c.y - 4.5),
+        Pos2::new(c.x - 4.5, c.y + 4.5),
+        Pos2::new(c.x + 4.5, c.y + 4.5),
+        Pos2::new(c.x + 4.5, c.y - 0.5),
+    ];
+    painter.add(egui::Shape::line(box_pts, s));
+    painter.line_segment([Pos2::new(c.x - 0.5, c.y + 0.5), Pos2::new(c.x + 5.0, c.y - 5.0)], s);
+    painter.line_segment([Pos2::new(c.x + 2.0, c.y - 5.0), Pos2::new(c.x + 5.0, c.y - 5.0)], s);
+    painter.line_segment([Pos2::new(c.x + 5.0, c.y - 5.0), Pos2::new(c.x + 5.0, c.y - 2.0)], s);
+}
+
+fn draw_venn_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.15_f32, col);
+    painter.circle_stroke(Pos2::new(c.x, c.y - 2.2), 3.0, s);
+    painter.circle_stroke(Pos2::new(c.x - 2.2, c.y + 1.6), 3.0, s);
+    painter.circle_stroke(Pos2::new(c.x + 2.2, c.y + 1.6), 3.0, s);
+}
+
+fn draw_chevron_icon(painter: &egui::Painter, c: Pos2, up: bool, col: Color32) {
+    let s = Stroke::new(1.35_f32, col);
+    let dy = if up { 2.0_f32 } else { -2.0_f32 };
+    painter.line_segment([Pos2::new(c.x - 4.0, c.y + dy), Pos2::new(c.x, c.y - dy)], s);
+    painter.line_segment([Pos2::new(c.x, c.y - dy), Pos2::new(c.x + 4.0, c.y + dy)], s);
+}
+
+fn draw_chat_note_icon(painter: &egui::Painter, c: Pos2, col: Color32) {
+    let s = Stroke::new(1.25_f32, col);
+    let bubble = vec![
+        Pos2::new(c.x - 5.5, c.y - 4.5),
+        Pos2::new(c.x + 5.5, c.y - 4.5),
+        Pos2::new(c.x + 5.5, c.y + 3.0),
+        Pos2::new(c.x - 1.5, c.y + 3.0),
+        Pos2::new(c.x - 5.0, c.y + 5.5),
+        Pos2::new(c.x - 5.5, c.y + 3.0),
+        Pos2::new(c.x - 5.5, c.y - 4.5),
+    ];
+    painter.add(egui::Shape::line(bubble, s));
+    painter.line_segment([Pos2::new(c.x - 3.0, c.y - 1.8), Pos2::new(c.x + 3.0, c.y - 1.8)], s);
+    painter.line_segment([Pos2::new(c.x - 3.0, c.y + 0.6), Pos2::new(c.x + 1.5, c.y + 0.6)], s);
 }
 
 fn draw_arc(painter: &egui::Painter, c: Pos2, r: f32, start_deg: f32, end_deg: f32, segs: usize, s: Stroke) {

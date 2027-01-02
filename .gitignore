@@ -16,5 +16,8 @@ android/.kotlin/
 *.iml
 
 
+# Local reference
+nectarlink/
+
 .DS_Store
 Thumbs.db

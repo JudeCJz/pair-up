@@ -49,6 +49,8 @@ object PhoneControls {
   const val CMD_MEDIA_PLAY_PAUSE = 15
   const val CMD_MEDIA_NEXT = 16
   const val CMD_MEDIA_PREV = 17
+  const val CMD_SPEAKER = 18
+  const val CMD_WEBCAM = 19
 
   @Volatile private var torchOn = false
   @Volatile private var lastRing: Ringtone? = null

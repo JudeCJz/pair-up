@@ -44,6 +44,7 @@ pub struct Config {
     pub theme: u8,
     /// Optional custom display name for the paired phone shown in the Hero Card.
     pub phone_name: String,
+    pub phone_os: String,
 }
 
 pub fn random_bytes(buf: &mut [u8]) {
@@ -128,6 +129,7 @@ impl Config {
             setup: 0,
             theme: 0,
             phone_name: String::new(),
+            phone_os: String::new(),
         }
     }
 
@@ -147,6 +149,7 @@ impl Config {
                 "setup" => cfg.setup = v.trim().parse().unwrap_or(0),
                 "theme" => cfg.theme = v.trim().parse::<u8>().unwrap_or(0).min(4),
                 "phone_name" => cfg.phone_name = v.trim().to_string(),
+                "phone_os" => cfg.phone_os = v.trim().to_string(),
                 "autoupdate" => cfg.auto_update = v.trim() == "1",
                 "relay" => cfg.relay_enabled = v.trim() == "1",
                 "relay_id" => cfg.relay_id = v.trim().to_string(),
@@ -267,7 +270,7 @@ impl Config {
 
     pub fn save(&self) {
         let mut out = format!(
-            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nai={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\nsetup={}\ntheme={}\nphone_name={}\n",
+            "pin={}\npower={}\nfiles={}\ncamera={}\nmic={}\nai={}\nrelay={}\nrelay_id={}\nrelay_url={}\nnotify={}\nautoupdate={}\nsetup={}\ntheme={}\nphone_name={}\nphone_os={}\n",
             self.pin,
             self.power_allowed as u8,
             self.files_allowed as u8,
@@ -282,6 +285,7 @@ impl Config {
             self.setup,
             self.theme,
             self.phone_name.replace(['\r', '\n'], ""),
+            self.phone_os.replace(['\r', '\n'], ""),
         );
         let mut signin_out = String::new();
         for d in &self.devices {
